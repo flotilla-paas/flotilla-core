@@ -1,0 +1,180 @@
+# Flotilla v0
+
+**A single-VM PaaS control plane that delivers a Heroku-like experience, built with a
+swappable execution backend so the multi-node Kubernetes (K3s) backend can slot in later
+without touching the API, intent model, Console, or CLI.**
+
+This repository is the **v0 control plane**. It is real and deployed — not a
+mock. Every feature listed under "What works" below was exercised end-to-end over the live
+HTTP API against real Docker containers and public HTTPS subdomains.
+
+> **Note:** hostname allocation in v0 depends on a specific cloud platform's IMDS and
+> hostname-allocation API (see `internal/router/ingress.go`). Outside that platform the
+> control plane still runs; managed hostnames fall back to a configured DNS suffix that
+> you must route yourself. The architecture contract is in
+> [`docs/ARCHITECTURE-v0.md`](./docs/ARCHITECTURE-v0.md).
+
+> **New here / continuing development on another machine?** Read
+> **[`DEVELOPMENT.md`](./DEVELOPMENT.md)** — it is the complete build/run/extend guide,
+> including how to add the `K3sBackend` and swap SQLite for Postgres. The full HTTP
+> contract is in **[`API.md`](./API.md)**.
+
+---
+
+## What it does
+
+Flotilla turns a single Linux VM with Docker + nginx into a mini platform-as-a-service:
+
+- Create a **project** (an isolated namespace with its own Docker bridge network).
+- Add a **web service** from either a prebuilt **image** or a **git repo** (Dockerfile build,
+  or zero-config **Nixpacks** build for Node/Python/Go/… when there is no Dockerfile).
+- Get an automatic **`*.<your-domain>` HTTPS URL** within seconds (see the ingress caveat above).
+- **Scale** to N replicas, load-balanced across containers by nginx.
+- **Zero-downtime rolling deploys** with a health gate that **auto-aborts to the last-good
+  release** if the new one is unhealthy.
+- **Immutable releases** and **one-click rollback** that restores code *and* configuration.
+- **Env vars / secrets**, encrypted at rest; changing one triggers a safe rolling restart;
+  values are never returned in list responses or written to logs.
+- **Attach** one service to another (e.g. a database) to auto-populate a connection-string
+  env var; services reach each other by name over the project network.
+- **Self-heal**: a crashed/killed container is brought back automatically.
+- **Live logs** (SSE, aggregated across replicas) and **CPU/memory metrics** (SSE + REST).
+
+The control plane is a **single Go binary** running as a **systemd service**, with its
+SQLite intent store and encryption key kept under `$FLOTILLA_ROOT/data`
+(default `/home/ubuntu/flotilla`, configurable via the `FLOTILLA_ROOT` env var).
+
+---
+
+## Architecture at a glance
+
+```
+          REST + SSE  (/api/v0, 127.0.0.1:8099)
+                    │
+          ┌─────────▼───────────────────────────────────┐
+          │  Control plane (single Go binary, systemd)   │
+          │                                              │
+          │  api ──► reconciler/Controller ──► Backend   │  ← the K3s seam
+          │            │          │             (iface)  │
+          │   intent store      router          │        │
+          │   (SQLite, repo     (nginx +        │        │
+          │    interface)        hostname API)  ▼        │
+          │                               DockerBackend  │
+          └──────────────────────────────────┬──────────┘
+                                              │ Docker Engine API
+                    ┌─────────────────────────▼─────────────────────┐
+                    │  per-project bridge network                    │
+                    │  flotilla_<svc>_<release>_<idx> containers     │
+                    └────────────────────────────────────────────────┘
+                                              ▲
+             nginx (:80)  ──upstream──────────┘   TLS terminates at the edge;
+             *.<your-domain> vhosts              app sees X-Forwarded-Proto
+```
+
+- **Intent store** (desired state) is SQLite behind a `store.Store` repository interface, so
+  Postgres can replace it for HA.
+- **Reconciler** converges actual state → desired intent and only ever talks to the
+  `backend.Backend` interface — the single seam the future `K3sBackend` plugs into.
+- **DockerBackend** is the v0 implementation: replicas as containers on a per-project bridge
+  network; nginx upstream load-balances; rolling deploy with a health gate.
+- **Router** allocates `<sub>.<public-suffix>` subdomains and writes/reloads nginx vhosts.
+
+See [`DEVELOPMENT.md`](./DEVELOPMENT.md) for the full module map and the exact `Backend`
+interface contract.
+
+---
+
+## Quickstart
+
+To build and (re)start the control plane from source:
+
+```bash
+export PATH=$PATH:/usr/local/go/bin
+cd /path/to/flotilla                      # or set FLOTILLA_ROOT
+go build -o bin/flotillad ./cmd/flotillad
+sudo ./deploy/install.sh                  # builds, installs systemd unit + nginx map
+# or, if already installed:
+sudo systemctl restart flotillad
+curl -s http://127.0.0.1:8099/api/v0/health
+```
+
+Deploy a public image and get a live HTTPS URL:
+
+```bash
+API=http://127.0.0.1:8099/api/v0
+PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
+SID=$(curl -s -XPOST $API/projects/$PID/services \
+  -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
+curl -s -XPOST $API/services/$SID/deploy
+curl -s $API/services/$SID/domains        # -> hostname, live over https within seconds
+```
+
+Full curl walkthrough (git/Nixpacks build, scale, env, rollback, attach) is in
+[`API.md`](./API.md).
+
+---
+
+## What works (verified end-to-end on the live API)
+
+| Capability | Status | How it was verified |
+|---|---|---|
+| Project / service / release CRUD | ✅ | REST calls, SQLite persistence |
+| Deploy from prebuilt image | ✅ | `traefik/whoami` live over public HTTPS |
+| Deploy from git repo — Dockerfile | ✅ | BuildKit path in builder (Dockerfile detected) |
+| Deploy from git repo — **Nixpacks (no Dockerfile)** | ✅ | Node app built via Nixpacks, served over HTTPS |
+| Auto subdomain + HTTPS | ✅ | HTTP/2 200 over public HTTPS |
+| Scale to N + nginx load-balancing | ✅ | 3 replicas, 9 requests split across 3 backends |
+| Zero-downtime rolling deploy | ✅ | upstream swapped atomically, old drained |
+| Health gate + auto-abort to last-good | ✅ | bad port → health fails → aborts, last-good kept |
+| Immutable releases + rollback (code **and** config) | ✅ | env snapshot restored on rollback |
+| Env vars / secrets, masked in list responses | ✅ | values show `••••••`; change → rolling restart |
+| `.env` import | ✅ | bulk import endpoint |
+| Attach → connection-string injection | ✅ | `REDIS_URL` injected; reachable by slug (`+PONG`) |
+| Self-heal (restart policy + reconcile) | ✅ | `docker kill` → replica recreated by reconcile loop |
+| Live logs (SSE, multi-replica) | ✅ | streamed app stdout |
+| CPU/mem metrics (REST + SSE) | ✅ | `docker stats` one-shot + 2s stream |
+| Secrets encrypted at rest (envelope AES-256-GCM) | ✅ | key file `0600`, never logged/returned |
+| Runs as systemd unit, survives restarts | ✅ | `systemctl enable --now`, persistent log |
+
+## What is explicitly deferred (NOT faked — simply absent)
+
+Per the architecture contract, these are out of scope for v0. The interfaces anticipate
+them; nothing pretends they exist:
+
+- Multi-node scheduling / the `K3sBackend` (the `Backend` interface is the seam for it)
+- Longhorn distributed storage, HA Postgres operator, Cilium service mesh
+- Preview environments, autoscaling (HPA/KEDA), scale-to-zero
+- RBAC / SSO / audit log / teams
+- The **Console** (web UI) and **CLI** — next subtasks; the API is built to serve them
+- Blue-green / canary deploy strategies (only rolling is implemented)
+- Worker / Cron / Static / Function service types (only `web` and `database` in v0)
+
+See [`DEVELOPMENT.md` §"Known limitations & deferred work"](./DEVELOPMENT.md) for details
+and the intended path to each.
+
+---
+
+## Repository layout
+
+```
+flotilla-core/
+├── cmd/flotillad/        # main: wires config, store, backend, reconciler, API; graceful shutdown
+├── internal/
+│   ├── config/           # Config + env overrides (FLOTILLA_*)
+│   ├── crypto/           # envelope encryption (AES-256-GCM, per-secret DEK wrapped by KEK)
+│   ├── store/            # models, Store repository interface, SQLiteStore
+│   ├── backend/          # Backend interface + DockerBackend (the K3s seam)
+│   ├── build/            # git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image
+│   ├── router/           # ingress (hostname allocation) + nginx vhost manager
+│   ├── reconciler/       # Controller (orchestration) + reconcile Loop + log bus
+│   └── api/              # REST + SSE HTTP surface (/api/v0)
+├── deploy/               # install.sh, flotillad.service, shared nginx map
+│                         # (generated per-service vhosts land under $FLOTILLA_ROOT/deploy)
+├── data/                 # SQLite DB, secret.key (0600), flotillad.log   (runtime, git-ignored)
+├── docs/
+│   └── ARCHITECTURE-v0.md # architecture contract for v0 (K3s seam, deferred items)
+├── README.md             # this file
+├── DEVELOPMENT.md        # full build/run/extend guide — start here to continue dev
+├── API.md                # complete REST + SSE reference with curl examples
+└── testrepo/             # small Node demo app used to verify Nixpacks builds
+```

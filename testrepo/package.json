@@ -1,0 +1,8 @@
+{
+  "name": "flotilla-nixpacks-demo",
+  "version": "1.0.0",
+  "description": "Zero-config Node app to verify Flotilla nixpacks builds",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}

@@ -1,0 +1,32 @@
+# --- Build artifacts ---
+/bin/
+flotillad
+*.exe
+*.test
+*.out
+
+# --- Runtime state (created under $FLOTILLA_ROOT) ---
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+secret.key
+*.log
+
+# --- Generated nginx vhosts (deploy/flotillad writes these at runtime) ---
+/deploy/flotilla-svc-*.conf
+
+# --- Platform-private markers ---
+.abacus.donotdelete
+
+# --- Node test app ---
+testrepo/node_modules/
+npm-debug.log*
+
+# --- Editor / OS noise ---
+*~
+.DS_Store
+.idea/
+.vscode/

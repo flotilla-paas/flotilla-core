@@ -1,0 +1,461 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("not found")
+
+const schema = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  network TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  type TEXT NOT NULL,
+  source TEXT NOT NULL,
+  image TEXT,
+  repo_url TEXT,
+  git_ref TEXT,
+  build_path TEXT,
+  start_cmd TEXT,
+  container_port INTEGER NOT NULL DEFAULT 80,
+  health_path TEXT NOT NULL DEFAULT '/',
+  replicas INTEGER NOT NULL DEFAULT 1,
+  desired_release_id TEXT,
+  active_release_id TEXT,
+  engine TEXT,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL,
+  UNIQUE(project_id, slug)
+);
+CREATE TABLE IF NOT EXISTS releases (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  image TEXT NOT NULL,
+  source TEXT NOT NULL,
+  git_commit TEXT,
+  status TEXT NOT NULL,
+  message TEXT,
+  env_snapshot TEXT,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS env_vars (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  secret INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL,
+  UNIQUE(service_id, key)
+);
+CREATE TABLE IF NOT EXISTS domains (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  hostname TEXT NOT NULL UNIQUE,
+  managed INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  provider_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  env_key TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deploy_events (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  release_id TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  message TEXT,
+  created_at TIMESTAMP NOT NULL
+);
+`
+
+// SQLiteStore is the SQLite-backed implementation of Store.
+type SQLiteStore struct {
+	db *sql.DB
+}
+
+// Open opens (and migrates) a SQLite database at path.
+func Open(path string) (*SQLiteStore, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // serialize writes; SQLite is single-writer
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+// ---- Projects ----
+
+func (s *SQLiteStore) CreateProject(ctx context.Context, p *Project) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO projects (id,name,slug,network,created_at) VALUES (?,?,?,?,?)`,
+		p.ID, p.Name, p.Slug, p.Network, p.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) GetProject(ctx context.Context, id string) (*Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx,
+		`SELECT id,name,slug,network,created_at FROM projects WHERE id=?`, id))
+}
+
+func (s *SQLiteStore) GetProjectBySlug(ctx context.Context, slug string) (*Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx,
+		`SELECT id,name,slug,network,created_at FROM projects WHERE slug=?`, slug))
+}
+
+func (s *SQLiteStore) scanProject(row *sql.Row) (*Project, error) {
+	var p Project
+	err := row.Scan(&p.ID, &p.Name, &p.Slug, &p.Network, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *SQLiteStore) ListProjects(ctx context.Context) ([]*Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,slug,network,created_at FROM projects ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Project
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(&p.ID, &p.Name, &p.Slug, &p.Network, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeleteProject(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
+	return err
+}
+
+// ---- Services ----
+
+func (s *SQLiteStore) CreateService(ctx context.Context, sv *Service) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO services (id,project_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sv.ID, sv.ProjectID, sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.CreatedAt, sv.UpdatedAt)
+	return err
+}
+
+func (s *SQLiteStore) scanService(sc interface{ Scan(...any) error }) (*Service, error) {
+	var sv Service
+	var image, repo, ref, bpath, scmd, drel, arel, engine sql.NullString
+	err := sc.Scan(&sv.ID, &sv.ProjectID, &sv.Name, &sv.Slug, &sv.Type, &sv.Source,
+		&image, &repo, &ref, &bpath, &scmd, &sv.ContainerPort, &sv.HealthPath, &sv.Replicas,
+		&drel, &arel, &engine, &sv.CreatedAt, &sv.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd = image.String, repo.String, ref.String, bpath.String, scmd.String
+	sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine = drel.String, arel.String, engine.String
+	return &sv, nil
+}
+
+const svcCols = `id,project_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at`
+
+func (s *SQLiteStore) GetService(ctx context.Context, id string) (*Service, error) {
+	return s.scanService(s.db.QueryRowContext(ctx, `SELECT `+svcCols+` FROM services WHERE id=?`, id))
+}
+
+func (s *SQLiteStore) ListServices(ctx context.Context, projectID string) ([]*Service, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+svcCols+` FROM services WHERE project_id=? ORDER BY created_at`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return s.collectServices(rows)
+}
+
+func (s *SQLiteStore) ListAllServices(ctx context.Context) ([]*Service, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+svcCols+` FROM services ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return s.collectServices(rows)
+}
+
+func (s *SQLiteStore) collectServices(rows *sql.Rows) ([]*Service, error) {
+	var out []*Service
+	for rows.Next() {
+		sv, err := s.scanService(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sv)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateService(ctx context.Context, sv *Service) error {
+	sv.UpdatedAt = time.Now().UTC()
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,updated_at=? WHERE id=?`,
+		sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.UpdatedAt, sv.ID)
+	return err
+}
+
+func (s *SQLiteStore) DeleteService(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM services WHERE id=?`, id)
+	return err
+}
+
+// ---- Releases ----
+
+func (s *SQLiteStore) CreateRelease(ctx context.Context, r *Release) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO releases (id,service_id,image,source,git_commit,status,message,env_snapshot,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.ServiceID, r.Image, r.Source, r.GitCommit, r.Status, r.Message, r.EnvSnapshot, r.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) GetRelease(ctx context.Context, id string) (*Release, error) {
+	var r Release
+	var commit, msg, env sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE id=?`, id).
+		Scan(&r.ID, &r.ServiceID, &r.Image, &r.Source, &commit, &r.Status, &msg, &env, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.GitCommit, r.Message, r.EnvSnapshot = commit.String, msg.String, env.String
+	return &r, nil
+}
+
+func (s *SQLiteStore) ListReleases(ctx context.Context, serviceID string) ([]*Release, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE service_id=? ORDER BY created_at DESC`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Release
+	for rows.Next() {
+		var r Release
+		var commit, msg, env sql.NullString
+		if err := rows.Scan(&r.ID, &r.ServiceID, &r.Image, &r.Source, &commit, &r.Status, &msg, &env, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		r.GitCommit, r.Message, r.EnvSnapshot = commit.String, msg.String, env.String
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateRelease(ctx context.Context, r *Release) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE releases SET image=?,status=?,message=?,git_commit=?,env_snapshot=? WHERE id=?`,
+		r.Image, r.Status, r.Message, r.GitCommit, r.EnvSnapshot, r.ID)
+	return err
+}
+
+// ---- Env vars ----
+
+func (s *SQLiteStore) UpsertEnvVar(ctx context.Context, e *EnvVar) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)
+		 ON CONFLICT(service_id,key) DO UPDATE SET sealed=excluded.sealed, secret=excluded.secret, updated_at=excluded.updated_at`,
+		e.ID, e.ServiceID, e.Key, e.Sealed, boolToInt(e.Secret), e.UpdatedAt)
+	return err
+}
+
+func (s *SQLiteStore) GetEnvVar(ctx context.Context, serviceID, key string) (*EnvVar, error) {
+	var e EnvVar
+	var secret int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id,service_id,key,sealed,secret,updated_at FROM env_vars WHERE service_id=? AND key=?`, serviceID, key).
+		Scan(&e.ID, &e.ServiceID, &e.Key, &e.Sealed, &secret, &e.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.Secret = secret != 0
+	return &e, nil
+}
+
+func (s *SQLiteStore) ListEnvVars(ctx context.Context, serviceID string) ([]*EnvVar, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,service_id,key,sealed,secret,updated_at FROM env_vars WHERE service_id=? ORDER BY key`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*EnvVar
+	for rows.Next() {
+		var e EnvVar
+		var secret int
+		if err := rows.Scan(&e.ID, &e.ServiceID, &e.Key, &e.Sealed, &secret, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.Secret = secret != 0
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeleteEnvVar(ctx context.Context, serviceID, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM env_vars WHERE service_id=? AND key=?`, serviceID, key)
+	return err
+}
+
+// ---- Domains ----
+
+func (s *SQLiteStore) CreateDomain(ctx context.Context, d *Domain) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO domains (id,service_id,hostname,managed,created_at) VALUES (?,?,?,?,?)`,
+		d.ID, d.ServiceID, d.Hostname, boolToInt(d.Managed), d.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID string) ([]*Domain, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,service_id,hostname,managed,created_at FROM domains WHERE service_id=? ORDER BY created_at`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectDomains(rows)
+}
+
+func (s *SQLiteStore) ListAllDomains(ctx context.Context) ([]*Domain, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,hostname,managed,created_at FROM domains ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectDomains(rows)
+}
+
+func collectDomains(rows *sql.Rows) ([]*Domain, error) {
+	var out []*Domain
+	for rows.Next() {
+		var d Domain
+		var managed int
+		if err := rows.Scan(&d.ID, &d.ServiceID, &d.Hostname, &managed, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		d.Managed = managed != 0
+		out = append(out, &d)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeleteDomain(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM domains WHERE id=?`, id)
+	return err
+}
+
+// ---- Attachments ----
+
+func (s *SQLiteStore) CreateAttachment(ctx context.Context, a *Attachment) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO attachments (id,service_id,provider_id,env_key,created_at) VALUES (?,?,?,?,?)`,
+		a.ID, a.ServiceID, a.ProviderID, a.EnvKey, a.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) ListAttachments(ctx context.Context, serviceID string) ([]*Attachment, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,service_id,provider_id,env_key,created_at FROM attachments WHERE service_id=? ORDER BY created_at`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Attachment
+	for rows.Next() {
+		var a Attachment
+		if err := rows.Scan(&a.ID, &a.ServiceID, &a.ProviderID, &a.EnvKey, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &a)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeleteAttachment(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM attachments WHERE id=?`, id)
+	return err
+}
+
+// ---- Deploy events ----
+
+func (s *SQLiteStore) CreateEvent(ctx context.Context, e *DeployEvent) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO deploy_events (id,service_id,release_id,kind,status,message,created_at) VALUES (?,?,?,?,?,?,?)`,
+		e.ID, e.ServiceID, e.ReleaseID, e.Kind, e.Status, e.Message, e.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID string, limit int) ([]*DeployEvent, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,service_id,release_id,kind,status,message,created_at FROM deploy_events WHERE service_id=? ORDER BY created_at DESC LIMIT ?`, serviceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*DeployEvent
+	for rows.Next() {
+		var e DeployEvent
+		var rel, msg sql.NullString
+		if err := rows.Scan(&e.ID, &e.ServiceID, &rel, &e.Kind, &e.Status, &msg, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.ReleaseID, e.Message = rel.String, msg.String
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
