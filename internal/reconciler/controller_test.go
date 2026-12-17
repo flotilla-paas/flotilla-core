@@ -16,10 +16,14 @@ import (
 type fakeBackend struct {
 	reconcileCalls int
 	failReconcile  bool
+	onReconcile    func()
 }
 
 func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
 	f.reconcileCalls++
+	if f.onReconcile != nil {
+		f.onReconcile()
+	}
 	if f.failReconcile {
 		return backend.ServiceState{}, errors.New("reconcile failed")
 	}
@@ -42,7 +46,7 @@ func (f *fakeBackend) Rollback(context.Context, string, string) error { return n
 
 func (f *fakeBackend) Destroy(context.Context, string) error { return nil }
 
-func newTestController(t *testing.T) (*Controller, *fakeBackend) {
+func newTestFixture(t *testing.T) (*Controller, *fakeBackend) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "flotilla.db"))
@@ -85,7 +89,7 @@ func newTestService(t *testing.T, ctrl *Controller) *store.Service {
 
 func TestFailedFirstDeployClearsDesiredRelease(t *testing.T) {
 	ctx := context.Background()
-	ctrl, be := newTestController(t)
+	ctrl, be := newTestFixture(t)
 	sv := newTestService(t, ctrl)
 	be.failReconcile = true
 
@@ -116,7 +120,7 @@ func TestFailedFirstDeployClearsDesiredRelease(t *testing.T) {
 
 func TestReconcileLoopSkipsFailedRelease(t *testing.T) {
 	ctx := context.Background()
-	ctrl, be := newTestController(t)
+	ctrl, be := newTestFixture(t)
 	sv := newTestService(t, ctrl)
 	be.failReconcile = true
 
@@ -139,11 +143,74 @@ func TestReconcileLoopSkipsFailedRelease(t *testing.T) {
 	if be.reconcileCalls != calls {
 		t.Fatalf("reconcile calls = %d, want %d", be.reconcileCalls, calls)
 	}
+
+	gotSvc, err = ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service after tick: %v", err)
+	}
+	if gotSvc.DesiredReleaseID != "" {
+		t.Fatalf("desired release after tick = %q, want empty", gotSvc.DesiredReleaseID)
+	}
+}
+
+func TestFailedDeployDoesNotOverwriteNewerDesiredRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestFixture(t)
+	sv := newTestService(t, ctrl)
+
+	newer := &store.Release{
+		ID:        NewID("rel"),
+		ServiceID: sv.ID,
+		Source:    store.SourceImage,
+		Image:     "busybox:latest",
+		Status:    store.ReleaseBuilt,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := ctrl.Store().CreateRelease(ctx, newer); err != nil {
+		t.Fatalf("create newer release: %v", err)
+	}
+
+	be.failReconcile = true
+	be.onReconcile = func() {
+		be.onReconcile = nil
+		cur, err := ctrl.Store().GetService(ctx, sv.ID)
+		if err != nil {
+			t.Fatalf("get service during reconcile: %v", err)
+		}
+		cur.DesiredReleaseID = newer.ID
+		if err := ctrl.Store().UpdateService(ctx, cur); err != nil {
+			t.Fatalf("update service during reconcile: %v", err)
+		}
+	}
+
+	failed, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.DesiredReleaseID != newer.ID {
+		t.Fatalf("desired release = %q, want %q", gotSvc.DesiredReleaseID, newer.ID)
+	}
+	if gotSvc.ActiveReleaseID != "" {
+		t.Fatalf("active release = %q, want empty", gotSvc.ActiveReleaseID)
+	}
+
+	gotFailed, err := ctrl.Store().GetRelease(ctx, failed.ID)
+	if err != nil {
+		t.Fatalf("get failed release: %v", err)
+	}
+	if gotFailed.Status != store.ReleaseFailed {
+		t.Fatalf("failed release status = %q, want %q", gotFailed.Status, store.ReleaseFailed)
+	}
 }
 
 func TestFailedDeployKeepsOlderActiveRelease(t *testing.T) {
 	ctx := context.Background()
-	ctrl, be := newTestController(t)
+	ctrl, be := newTestFixture(t)
 	sv := newTestService(t, ctrl)
 
 	first, err := ctrl.Deploy(ctx, sv.ID)
@@ -187,7 +254,7 @@ func TestFailedDeployKeepsOlderActiveRelease(t *testing.T) {
 
 func TestDeployAfterFailedFirstDeploySucceeds(t *testing.T) {
 	ctx := context.Background()
-	ctrl, be := newTestController(t)
+	ctrl, be := newTestFixture(t)
 	sv := newTestService(t, ctrl)
 	be.failReconcile = true
 

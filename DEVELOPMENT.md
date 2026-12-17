@@ -124,8 +124,9 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
    - **Health-gate**: poll `http://<ip>:<port><healthPath>` until all healthy (60s timeout).
    - On success: atomically swap the nginx upstream to the new containers, drain + remove old.
    - **On failure: ABORT** — leave the last-good containers + upstream serving, record a
-     failed deploy event. (`Controller.Deploy` then resets `DesiredReleaseID` back to the
-     active release so the self-heal loop doesn't retry the broken one.)
+     failed deploy event. (`Controller.Deploy` then marks the release failed and resets
+     `DesiredReleaseID` back to the active release, or clears it when the service has no
+     active release, so the self-heal loop doesn't retry the broken one.)
 6. **Reconcile `Loop`** (every 30s): re-asserts routing/containers for every web service to
    correct drift (e.g. a container IP changed, nginx config lost after an image update), and
    promotes a successfully-converged desired release to active (finalizes an interrupted

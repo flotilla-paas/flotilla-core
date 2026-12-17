@@ -363,16 +363,11 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		rel.Status = store.ReleaseFailed
 		rel.Message = err.Error()
 		_ = c.st.UpdateRelease(ctx, rel)
-		// Keep last-good serving: point desired back at the active release so the
-		// self-heal loop does not keep retrying the broken release forever.
-		if sv.ActiveReleaseID != "" {
-			if sv.DesiredReleaseID != sv.ActiveReleaseID {
-				sv.DesiredReleaseID = sv.ActiveReleaseID
-				_ = c.st.UpdateService(ctx, sv)
-			}
-		} else if sv.DesiredReleaseID != "" {
-			sv.DesiredReleaseID = ""
-			if uerr := c.st.UpdateService(ctx, sv); uerr != nil {
+		if fresh, gerr := c.st.GetService(ctx, serviceID); gerr != nil {
+			c.logf("reload service after failed deploy: %v", gerr)
+		} else if fresh.DesiredReleaseID == rel.ID && fresh.DesiredReleaseID != fresh.ActiveReleaseID {
+			fresh.DesiredReleaseID = fresh.ActiveReleaseID
+			if uerr := c.st.UpdateService(ctx, fresh); uerr != nil {
 				c.logf("clear desired release: %v", uerr)
 			}
 		}
@@ -774,6 +769,12 @@ func (l *Loop) tick(ctx context.Context) {
 			continue
 		}
 		if rel.Status == store.ReleaseFailed {
+			if fresh, gerr := l.c.st.GetService(ctx, sv.ID); gerr == nil && fresh.DesiredReleaseID == rel.ID && fresh.DesiredReleaseID != fresh.ActiveReleaseID {
+				fresh.DesiredReleaseID = fresh.ActiveReleaseID
+				if uerr := l.c.st.UpdateService(ctx, fresh); uerr != nil {
+					l.c.logf("clear failed desired release: %v", uerr)
+				}
+			}
 			continue
 		}
 		env, err := l.c.envMap(ctx, sv.ID)
