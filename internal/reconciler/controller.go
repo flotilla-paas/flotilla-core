@@ -354,9 +354,8 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		_ = c.st.UpdateRelease(ctx, rel)
 	}
 
-	// Point desired release at this one and reconcile.
 	sv.DesiredReleaseID = rel.ID
-	if err := c.st.UpdateService(ctx, sv); err != nil {
+	if err := c.st.SetDesiredRelease(ctx, sv, rel); err != nil {
 		return rel, err
 	}
 	if rerr := c.reconcileService(ctx, sv, rel); rerr != nil {
@@ -365,8 +364,6 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		failed, ferr := c.st.MarkReleaseFailed(bctx, rel)
 		if ferr != nil {
 			c.logf("mark release %s failed: %v", rel.ID, ferr)
-			rel.Status = store.ReleaseFailed
-			c.clearFailedRelease(bctx, sv, rel)
 			c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
 			return rel, fmt.Errorf("%w (mark release failed: %v)", rerr, ferr)
 		}
@@ -773,15 +770,38 @@ func (l *Loop) tick(ctx context.Context) {
 	// Deterministic order.
 	sort.Slice(svcs, func(i, j int) bool { return svcs[i].ID < svcs[j].ID })
 	for _, sv := range svcs {
-		if sv.DesiredReleaseID == "" || sv.Type != store.TypeWeb {
+		if sv.Type != store.TypeWeb || (sv.DesiredReleaseID == "" && sv.ActiveReleaseID == "") {
 			continue
 		}
-		rel, err := l.c.st.GetRelease(ctx, sv.DesiredReleaseID)
-		if err != nil {
-			continue
-		}
-		if rel.Status == store.ReleaseFailed {
-			l.c.clearFailedRelease(ctx, sv, rel)
+		var rel *store.Release
+		if sv.DesiredReleaseID != "" {
+			loaded, err := l.c.st.GetRelease(ctx, sv.DesiredReleaseID)
+			if err != nil {
+				continue
+			}
+			if loaded.Status == store.ReleaseFailed {
+				if sv.ActiveReleaseID == loaded.ID {
+					if derr := l.c.be.Destroy(ctx, sv.ID); derr != nil {
+						l.c.logf("destroy failed active release %s: %v", loaded.ID, derr)
+						continue
+					}
+				}
+				l.c.clearFailedRelease(ctx, sv, loaded)
+				continue
+			}
+			rel = loaded
+		} else {
+			active, err := l.c.st.GetRelease(ctx, sv.ActiveReleaseID)
+			if err != nil {
+				continue
+			}
+			if active.Status == store.ReleaseFailed {
+				if derr := l.c.be.Destroy(ctx, sv.ID); derr != nil {
+					l.c.logf("destroy failed active release %s: %v", active.ID, derr)
+					continue
+				}
+				l.c.clearFailedRelease(ctx, sv, active)
+			}
 			continue
 		}
 		env, err := l.c.envMap(ctx, sv.ID)

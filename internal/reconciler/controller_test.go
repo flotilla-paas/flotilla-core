@@ -15,6 +15,7 @@ import (
 
 type fakeBackend struct {
 	reconcileCalls int
+	destroyCalls   int
 	failReconcile  bool
 	onReconcile    func()
 }
@@ -44,7 +45,10 @@ func (f *fakeBackend) Metrics(context.Context, string) (backend.ResourceStats, e
 
 func (f *fakeBackend) Rollback(context.Context, string, string) error { return nil }
 
-func (f *fakeBackend) Destroy(context.Context, string) error { return nil }
+func (f *fakeBackend) Destroy(context.Context, string) error {
+	f.destroyCalls++
+	return nil
+}
 
 func newTestController(t *testing.T) (*Controller, *fakeBackend) {
 	t.Helper()
@@ -422,5 +426,75 @@ func TestFailedDeployDoesNotRestoreFailedActiveReleaseAsDesired(t *testing.T) {
 	}
 	if gotSecond.Status != store.ReleaseFailed {
 		t.Fatalf("second release status = %q, want %q", gotSecond.Status, store.ReleaseFailed)
+	}
+}
+
+func TestReconcileLoopDestroysFailedActiveRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	rel.Status = store.ReleaseFailed
+	if err := ctrl.Store().UpdateRelease(ctx, rel); err != nil {
+		t.Fatalf("mark release failed: %v", err)
+	}
+
+	calls := be.reconcileCalls
+	NewLoop(ctrl, time.Hour).tick(ctx)
+	if be.reconcileCalls != calls {
+		t.Fatalf("reconcile calls = %d, want %d", be.reconcileCalls, calls)
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service after tick: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != "" {
+		t.Fatalf("active release after tick = %q, want empty", gotSvc.ActiveReleaseID)
+	}
+	if gotSvc.DesiredReleaseID != "" {
+		t.Fatalf("desired release after tick = %q, want empty", gotSvc.DesiredReleaseID)
+	}
+}
+
+func TestReconcileLoopDestroysFailedActiveReleaseWithEmptyDesired(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	rel.Status = store.ReleaseFailed
+	if err := ctrl.Store().UpdateRelease(ctx, rel); err != nil {
+		t.Fatalf("mark release failed: %v", err)
+	}
+	sv, err = ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	sv.DesiredReleaseID = ""
+	if err := ctrl.Store().UpdateService(ctx, sv); err != nil {
+		t.Fatalf("clear desired: %v", err)
+	}
+
+	NewLoop(ctrl, time.Hour).tick(ctx)
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service after tick: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != "" {
+		t.Fatalf("active release after tick = %q, want empty", gotSvc.ActiveReleaseID)
 	}
 }
