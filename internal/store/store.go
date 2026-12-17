@@ -18,6 +18,7 @@ type Store interface {
 	ListServices(ctx context.Context, projectID string) ([]*Service, error)
 	ListAllServices(ctx context.Context) ([]*Service, error)
 	UpdateService(ctx context.Context, s *Service) error
+	ClearFailedRelease(ctx context.Context, sv *Service, rel *Release) error
 	DeleteService(ctx context.Context, id string) error
 
 	// Releases

@@ -359,22 +359,23 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 	if err := c.st.UpdateService(ctx, sv); err != nil {
 		return rel, err
 	}
-	if err := c.reconcileService(ctx, sv, rel); err != nil {
+	if rerr := c.reconcileService(ctx, sv, rel); rerr != nil {
+		bctx := context.WithoutCancel(ctx)
 		rel.Status = store.ReleaseFailed
-		rel.Message = err.Error()
-		_ = c.st.UpdateRelease(ctx, rel)
-		if fresh, gerr := c.st.GetService(ctx, serviceID); gerr != nil {
-			c.logf("reload service after failed deploy: %v", gerr)
-		} else if fresh.DesiredReleaseID == rel.ID && fresh.DesiredReleaseID != fresh.ActiveReleaseID {
-			fresh.DesiredReleaseID = fresh.ActiveReleaseID
-			if uerr := c.st.UpdateService(ctx, fresh); uerr != nil {
-				c.logf("clear desired release: %v", uerr)
-			}
-		}
-		c.event(ctx, serviceID, rel.ID, "deploy", "failed", err.Error())
-		return rel, err
+		rel.Message = rerr.Error()
+		_ = c.st.UpdateRelease(bctx, rel)
+		c.clearFailedRelease(bctx, sv, rel)
+		c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
+		return rel, rerr
 	}
 	return rel, nil
+}
+
+func (c *Controller) clearFailedRelease(ctx context.Context, sv *store.Service, rel *store.Release) {
+	ctx = context.WithoutCancel(ctx)
+	if err := c.st.ClearFailedRelease(ctx, sv, rel); err != nil {
+		c.logf("clear failed release %s from service %s: %v", rel.ID, sv.ID, err)
+	}
 }
 
 func (c *Controller) sealedEnvSnapshot(ctx context.Context, serviceID string) (string, error) {
@@ -769,12 +770,7 @@ func (l *Loop) tick(ctx context.Context) {
 			continue
 		}
 		if rel.Status == store.ReleaseFailed {
-			if fresh, gerr := l.c.st.GetService(ctx, sv.ID); gerr == nil && fresh.DesiredReleaseID == rel.ID && fresh.DesiredReleaseID != fresh.ActiveReleaseID {
-				fresh.DesiredReleaseID = fresh.ActiveReleaseID
-				if uerr := l.c.st.UpdateService(ctx, fresh); uerr != nil {
-					l.c.logf("clear failed desired release: %v", uerr)
-				}
-			}
+			l.c.clearFailedRelease(ctx, sv, rel)
 			continue
 		}
 		env, err := l.c.envMap(ctx, sv.ID)

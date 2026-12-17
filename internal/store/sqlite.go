@@ -234,6 +234,13 @@ func (s *SQLiteStore) UpdateService(ctx context.Context, sv *Service) error {
 	return err
 }
 
+func (s *SQLiteStore) ClearFailedRelease(ctx context.Context, sv *Service, rel *Release) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE services SET active_release_id=CASE WHEN active_release_id=? THEN '' ELSE active_release_id END,desired_release_id=CASE WHEN desired_release_id=? THEN CASE WHEN active_release_id=? THEN '' ELSE COALESCE(active_release_id,'') END ELSE desired_release_id END,updated_at=? WHERE id=? AND (active_release_id=? OR desired_release_id=?)`,
+		rel.ID, rel.ID, rel.ID, time.Now().UTC(), sv.ID, rel.ID, rel.ID)
+	return err
+}
+
 func (s *SQLiteStore) DeleteService(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM services WHERE id=?`, id)
 	return err
