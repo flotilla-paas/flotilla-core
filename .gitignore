@@ -1,6 +1,6 @@
 # --- Build artifacts ---
 /bin/
-flotillad
+/flotillad
 *.exe
 *.test
 *.out
@@ -30,3 +30,4 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
+__pycache__/
