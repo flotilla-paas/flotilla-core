@@ -119,6 +119,10 @@ Candidates, ordered after v1.0 unless pulled forward:
   retention replacing v1.0 local bounded buffers.
 - **Additional service types**: worker, cron, static, and function, plus the
   schema/API/CLI/Console/backend changes each requires.
+- **Deploy-only git remote (discussion)**: evaluate a narrow `git push`
+  deploy transport against the v1.0 provider-webhook path; explicitly not a
+  general code host. See
+  [`docs/future/0003-deploy-only-git-remote.md`](./docs/future/0003-deploy-only-git-remote.md).
 - **Environment promotion/preview**: cloned environments, database branch/
   seed flows, PR previews.
 - **Platform boundaries**: HA Postgres/operators, object storage/CDN,
@@ -140,6 +144,7 @@ explicit migrations rather than ad hoc changes:
 | Observability backend migration | v1.x | API history/stream interfaces separate from local storage |
 | Additional service types (worker/cron/static/function) | v1.x | Service type enum and backend intent boundaries kept extensible |
 | Docker single-VM → K3s fleet backend | v1.x | Backend interface + intent model remain the only execution boundary |
+| Deploy-only git remote / embedded git server | v1.x+ discussion | Keep build/deploy pipeline independent of source trigger; no code-host features |
 | HA Postgres, object storage, preview environments, autoscaling, billing | v1.x+ | Explicit versioned schema migrations and capability flags |
 
 Scope and acceptance criteria should be refined per milestone before
