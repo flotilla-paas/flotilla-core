@@ -25,6 +25,15 @@ if [ -z "$(git -C "$WORKTREE" diff "$BASE_REF"...HEAD --stat)" ]; then
   echo "review diff is empty" >&2
   exit 2
 fi
+REVIEW_DIR="$ARTIFACTS/review-worktree-$ROUND"
+if [ -e "$REVIEW_DIR" ]; then
+  git -C "$WORKTREE" worktree remove --force "$REVIEW_DIR" >/dev/null 2>&1 || rm -rf "$REVIEW_DIR"
+fi
+git -C "$WORKTREE" worktree add --detach "$REVIEW_DIR" "$BEFORE" >/dev/null 2>&1
+cleanup() {
+  git -C "$WORKTREE" worktree remove --force "$REVIEW_DIR" >/dev/null 2>&1 || rm -rf "$REVIEW_DIR"
+}
+trap cleanup EXIT
 
 TOOLING="Verification gate job ran before review. See $ARTIFACTS/verify-report.json and $ARTIFACTS/verify.log for current results."
 STANDARDS_FILES="$(cd "$WORKTREE" && for f in README.md DEVELOPMENT.md ROADMAP-v0.md .golangci.yml verify.sh; do [ -f "$f" ] && printf '%s\n' "$f"; done)"
@@ -68,16 +77,16 @@ run_axis() {
   local rcfile="$ARTIFACTS/$axis-round-$ROUND.rc"
   set +e
   if command -v timeout >/dev/null 2>&1; then
-    timeout "${PIPELINE_AXIS_TIMEOUT:-1800}" \
+    (cd "$REVIEW_DIR" && timeout "${PIPELINE_AXIS_TIMEOUT:-1800}" \
       env -u PI_MODEL -u PI_PROVIDER /usr/bin/pi \
       --print --no-session --no-skills --no-extensions --no-mcp --no-context-files --tools read,bash \
       --provider "$PROVIDER" --model "$MODEL" \
-      -p "Read $brief and follow its instructions exactly." >"$out" 2>&1
+      -p "Read $brief and follow its instructions exactly.") >"$out" 2>&1
   else
-    env -u PI_MODEL -u PI_PROVIDER /usr/bin/pi \
+    (cd "$REVIEW_DIR" && env -u PI_MODEL -u PI_PROVIDER /usr/bin/pi \
       --print --no-session --no-skills --no-extensions --no-mcp --no-context-files --tools read,bash \
       --provider "$PROVIDER" --model "$MODEL" \
-      -p "Read $brief and follow its instructions exactly." >"$out" 2>&1
+      -p "Read $brief and follow its instructions exactly.") >"$out" 2>&1
   fi
   echo $? >"$rcfile"
   set -e

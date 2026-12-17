@@ -6,6 +6,10 @@ set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$ROOT"
 
+if [ -x "$HOME/go/bin/golangci-lint" ]; then
+  export PATH="$HOME/go/bin:$PATH"
+fi
+
 failures=()
 fail() {
   failures+=("$1")
