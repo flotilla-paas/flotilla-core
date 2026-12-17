@@ -365,7 +365,12 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		failed, ferr := c.st.MarkReleaseFailed(bctx, rel)
 		if ferr != nil {
 			c.logf("mark release %s failed: %v", rel.ID, ferr)
-		} else if failed {
+			rel.Status = store.ReleaseFailed
+			c.clearFailedRelease(bctx, sv, rel)
+			c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
+			return rel, fmt.Errorf("%w (mark release failed: %v)", rerr, ferr)
+		}
+		if failed {
 			rel.Status = store.ReleaseFailed
 			c.clearFailedRelease(bctx, sv, rel)
 		} else if cur, gerr := c.st.GetRelease(bctx, rel.ID); gerr == nil {

@@ -187,46 +187,6 @@ func TestReconcileLoopSkipsFailedRelease(t *testing.T) {
 	}
 }
 
-func TestReconcileLoopClearsFailedActiveRelease(t *testing.T) {
-	ctx := context.Background()
-	ctrl, be := newTestController(t)
-	sv := newTestService(t, ctrl)
-
-	rel, err := ctrl.Deploy(ctx, sv.ID)
-	if err != nil {
-		t.Fatalf("deploy: %v", err)
-	}
-	rel.Status = store.ReleaseFailed
-	if err := ctrl.Store().UpdateRelease(ctx, rel); err != nil {
-		t.Fatalf("mark release failed: %v", err)
-	}
-
-	calls := be.reconcileCalls
-	NewLoop(ctrl, time.Hour).tick(ctx)
-	if be.reconcileCalls != calls {
-		t.Fatalf("reconcile calls = %d, want %d", be.reconcileCalls, calls)
-	}
-
-	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
-	if err != nil {
-		t.Fatalf("get service after tick: %v", err)
-	}
-	if gotSvc.ActiveReleaseID != "" {
-		t.Fatalf("active release after tick = %q, want empty", gotSvc.ActiveReleaseID)
-	}
-	if gotSvc.DesiredReleaseID != "" {
-		t.Fatalf("desired release after tick = %q, want empty", gotSvc.DesiredReleaseID)
-	}
-
-	gotRel, err := ctrl.Store().GetRelease(ctx, rel.ID)
-	if err != nil {
-		t.Fatalf("get release after tick: %v", err)
-	}
-	if gotRel.Status != store.ReleaseFailed {
-		t.Fatalf("release status after tick = %q, want %q", gotRel.Status, store.ReleaseFailed)
-	}
-}
-
 func TestFailedDeployDoesNotOverwriteNewerDesiredRelease(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
@@ -422,5 +382,45 @@ func TestFailedDeployDoesNotClearConcurrentlyPromotedRelease(t *testing.T) {
 	}
 	if gotRel.Status != store.ReleaseActive {
 		t.Fatalf("release status = %q, want %q", gotRel.Status, store.ReleaseActive)
+	}
+}
+
+func TestFailedDeployDoesNotRestoreFailedActiveReleaseAsDesired(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	first.Status = store.ReleaseFailed
+	if err := ctrl.Store().UpdateRelease(ctx, first); err != nil {
+		t.Fatalf("mark first release failed: %v", err)
+	}
+
+	be.failReconcile = true
+	second, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected second deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.DesiredReleaseID != "" {
+		t.Fatalf("desired release = %q, want empty", gotSvc.DesiredReleaseID)
+	}
+	if gotSvc.ActiveReleaseID != first.ID {
+		t.Fatalf("active release = %q, want %q", gotSvc.ActiveReleaseID, first.ID)
+	}
+
+	gotSecond, err := ctrl.Store().GetRelease(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("get second release: %v", err)
+	}
+	if gotSecond.Status != store.ReleaseFailed {
+		t.Fatalf("second release status = %q, want %q", gotSecond.Status, store.ReleaseFailed)
 	}
 }
