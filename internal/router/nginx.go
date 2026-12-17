@@ -12,11 +12,11 @@ import (
 // NginxManager generates per-service vhosts into the project deploy dir and
 // symlinks them into the nginx conf.d dir, then validates and reloads nginx.
 type NginxManager struct {
-	deployDir    string
-	confDir      string
-	publicSfx    string
-	internalSfx  string
-	mu           sync.Mutex
+	deployDir   string
+	confDir     string
+	publicSfx   string
+	internalSfx string
+	mu          sync.Mutex
 }
 
 // NewNginxManager constructs a manager and ensures the shared map file exists.

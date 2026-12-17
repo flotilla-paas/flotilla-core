@@ -47,12 +47,12 @@ type Service struct {
 	Slug      string      `json:"slug"`
 	Type      ServiceType `json:"type"`
 
-	Source     SourceType `json:"source"`
-	Image      string     `json:"image,omitempty"`       // for SourceImage: base image:tag
-	RepoURL    string     `json:"repo_url,omitempty"`    // for SourceGit
-	GitRef     string     `json:"git_ref,omitempty"`     // branch/ref
-	BuildPath  string     `json:"build_path,omitempty"`  // subdir within repo
-	StartCmd   string     `json:"start_cmd,omitempty"`   // optional command override
+	Source    SourceType `json:"source"`
+	Image     string     `json:"image,omitempty"`      // for SourceImage: base image:tag
+	RepoURL   string     `json:"repo_url,omitempty"`   // for SourceGit
+	GitRef    string     `json:"git_ref,omitempty"`    // branch/ref
+	BuildPath string     `json:"build_path,omitempty"` // subdir within repo
+	StartCmd  string     `json:"start_cmd,omitempty"`  // optional command override
 
 	ContainerPort int    `json:"container_port"` // port the app listens on
 	HealthPath    string `json:"health_path"`    // HTTP health check path

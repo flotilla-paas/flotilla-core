@@ -23,10 +23,10 @@ type Ingress struct {
 }
 
 type metadata struct {
-	APIBaseURL  string `json:"api_base_url"`
-	APIKey      string `json:"abacus_api_key"`
-	PacID       string `json:"personal_agent_computer_id"`
-	Ingress     struct {
+	APIBaseURL string `json:"api_base_url"`
+	APIKey     string `json:"abacus_api_key"`
+	PacID      string `json:"personal_agent_computer_id"`
+	Ingress    struct {
 		Port      int      `json:"port"`
 		Hostnames []string `json:"hostnames"`
 	} `json:"http_ingress_settings"`
