@@ -60,10 +60,14 @@ def run_verify(repo, verify_script, log_path):
         raise RuntimeError(f"verify script not found: {script}")
     timeout = int(os.environ.get("PIPELINE_VERIFY_TIMEOUT", "1800"))
     started = time.time()
+    env = os.environ.copy()
+    go_bin = os.path.join(os.path.expanduser("~"), "go", "bin")
+    env["PATH"] = go_bin + ":" + env.get("PATH", "")
     try:
         proc = subprocess.run(
             ["/bin/bash", script],
             cwd=repo,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
