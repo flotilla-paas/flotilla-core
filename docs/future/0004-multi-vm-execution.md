@@ -1,7 +1,8 @@
 # 0004 — Multi-VM execution with worker agents
 
-Status: future candidate for v1.1 (tentative). Not planned for v1.0; evaluate
-after the v1.0 dogfood release and a dedicated design spike.
+Status: future candidate for v1.1 (tentative); first intended personal
+deployment target. Not planned for v1.0; evaluate after the v1.0 self-host
+release and a dedicated design spike.
 
 ## Context
 
@@ -13,7 +14,9 @@ across more than one VM without adopting a full Kubernetes platform.
 
 Multi-VM execution is a real architecture milestone, not a small extension of
 the Docker backend. It should be scoped after v1.0 proves the Console/CLI,
-operations, release, storage, and ingress seams.
+operations, release, storage, and ingress seams. The first intended personal
+run is a Proxmox host with a few VMs; v1.0 dogfooding remains engineering
+verification on a development machine.
 
 ## Idea
 
@@ -36,6 +39,9 @@ of thought in the Console, CLI, and API.
 - Shared ingress/routing and cross-machine attachments need a deliberate
   private-network approach (for example WireGuard/Tailscale) rather than a new
   overlay network built into Flotilla.
+- First validation target is a Proxmox host plus a few VMs on the existing
+  private network; Proxmox is the concrete first environment, not a hard
+  product dependency.
 - Single-VM remains the default deployment mode and must not gain mandatory
   machine/agent concepts.
 - Console/CLI expose placement as an advanced capability without turning
@@ -63,6 +69,9 @@ later backend option behind the same execution seam.
   valid before serving.
 - Whether attachments require same-machine placement initially or a configured
   private network between selected machines.
+- Proxmox networking and storage layout: bridged interfaces, private
+  network/WireGuard/Tailscale choice, VM vs LXC placement, and local disk vs
+  attached storage for volumes and backups.
 
 ## Decision filter
 
@@ -76,11 +85,12 @@ later backend option behind the same execution seam.
 4. **Optional/reversible:** Yes, if single-VM remains the default and placement
    is behind the Backend seam; no machine-specific IDs belong in portable
    intent.
-5. **Evidence:** Speculative until v1.0 dogfooding; the hodge-podge-machine
-   need is concrete, but scope should be validated after v1.0 usage.
+5. **Evidence:** Speculative until v1.0 self-host validation; the concrete
+   Proxmox-plus-VMs personal target supports v1.1, but scope should still be
+   validated after v1.0 usage.
 6. **Guidepost violation:** Avoided if Service stays the unit of thought,
    Kubernetes vocabulary stays out of the default UX, secrets remain
    control-plane owned, and API/CLI/Console parity holds.
 
-Verdict: defer to a tentative v1.1 milestone and design spike after v1.0
-dogfood; do not add multi-VM implementation work to v1.0.
+Verdict: defer to a tentative v1.1 milestone and design spike after the v1.0
+self-host release; do not add multi-VM implementation work to v1.0.

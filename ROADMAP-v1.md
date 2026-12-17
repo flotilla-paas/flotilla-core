@@ -106,6 +106,23 @@ Teams/RBAC/SSO/audit enterprise controls, billing/usage metering, marketplace,
 autoscaling, preview environments, HA databases, object storage, multi-region
 routing, alerting, full traces, and multi-node K3s execution.
 
+### Release path
+
+1. **Internal dogfood pass**: local `.test` stack and the full verification and
+   dogfood checklist from [`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md).
+   Engineering verification on a development machine; no external promise.
+2. **v1.0.0 self-host release**: after `v1.0.0-rc.1`, publish a tagged GitHub
+   release with Linux `amd64`/`arm64` binaries, checksums, a pinned
+   `curl | sh` installer, Console OCI image plus static assets,
+   upgrade/uninstall docs, and a clean-host install smoke test. Intended for
+   personal use and early self-hosters; production TLD and commercial launch
+   are not required. Personal daily-use dogfooding is expected to begin with
+   the v1.1 multi-VM release on a Proxmox host plus a few VMs.
+3. **Commercial launch**: separate later gate covering production TLD, expanded
+   marketing site (pricing/trust/legal/changelog), real public DNS + Let's
+   Encrypt issuance + live GitHub webhook delivery, and support/announcement
+   planning. Not required to tag `v1.0.0`.
+
 ## v1.x — fleet and platform expansion
 
 Candidates, ordered after v1.0 unless pulled forward:
@@ -113,7 +130,8 @@ Candidates, ordered after v1.0 unless pulled forward:
 - **Multi-VM execution (tentative v1.1)**: single control plane plus
   outbound-connecting worker agents driving local Docker on registered VMs;
   explicit placement first, single-VM remains the default; no HA control plane,
-  live stateful migration, or overlay networking. See
+  live stateful migration, or overlay networking. First personal deployment
+  target is a Proxmox host plus a few VMs. See
   [`docs/future/0004-multi-vm-execution.md`](./docs/future/0004-multi-vm-execution.md).
   `K3sBackend` remains a later backend option behind the same seam.
 - **Subsystem-by-subsystem statechart refactors (post-v1.1)**: extend the v1.0

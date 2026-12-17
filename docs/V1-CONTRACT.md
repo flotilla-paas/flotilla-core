@@ -6,7 +6,8 @@ refines [`ROADMAP-v1.md`](../ROADMAP-v1.md) and builds on
 
 ## Scope and invariants
 
-v1.0 is the Console and CLI dogfood release. It includes:
+v1.0 is the Console and CLI self-host release, validated first by an internal
+dogfood pass. It includes:
 
 - Console MVP and `flotilla` CLI over the public API.
 - Single-admin authentication, sessions, and API tokens.
@@ -274,7 +275,8 @@ Projects and services:
   managed project service.
 
 The v1.0 website surface is a minimal landing page, Login link, and docs.
-Pricing, trust/legal, and changelog pages are deferred until public launch.
+Pricing, trust/legal, and changelog pages are deferred until commercial
+launch.
 
 ## Verification and release gate
 
@@ -291,7 +293,8 @@ GitHub CI runs all three local scripts. A Playwright browser smoke against the
 live local `.test` stack is part of the dogfood checklist initially and moves
 into CI only once stable.
 
-`v1.0.0` is tagged only after the local dogfood checklist passes:
+`v1.0.0-rc.1` is tagged after the local dogfood checklist passes, and
+`v1.0.0` after the clean-host installer/release smoke also passes:
 
 - v0 database migration and `/api/v1` behavior.
 - Admin setup/login, Console `444` gate, and CLI token login.
@@ -308,7 +311,21 @@ into CI only once stable.
 - CLI/API parity with no Console-only endpoints.
 - Updated README, API, DEVELOPMENT, architecture, and release notes.
 - All three gate scripts green.
+- Release packaging, checksums, pinned installer, and clean-host install smoke
+  test pass.
 
-Public DNS, real Let's Encrypt issuance, and live GitHub webhook delivery remain
-the public-launch smoke test once a production TLD is chosen. They do not block
-tagging the local v1.0.0 dogfood release.
+### Release gates
+
+- **Internal dogfood pass**: local `.test` stack and checklist above; engineering
+  verification on a development machine.
+- **v1.0.0 self-host release**: tagged GitHub release with Linux `amd64`/`arm64`
+  binaries, checksums, pinned `curl | sh` installer, Console OCI image plus
+  static assets, upgrade/uninstall docs, and clean-host install smoke test.
+  Intended for personal use and early self-hosters; no production TLD or
+  commercial launch is required. Personal daily-use dogfooding is expected to
+  begin on the v1.1 multi-VM release (Proxmox host plus a few VMs).
+- **Commercial launch**: separate later gate covering a production TLD, expanded
+  marketing site (pricing/trust/legal/changelog), real public DNS + Let's
+  Encrypt issuance + live GitHub webhook delivery, and support/announcement
+  planning. It is not required to tag `v1.0.0` and does not block the
+  self-host release.
