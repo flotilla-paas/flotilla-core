@@ -10,7 +10,7 @@ for the HTTP contract.
 
 | Tool | Version used | Notes |
 |---|---|---|
-| Go | 1.23.4 | pure-Go SQLite (`modernc.org/sqlite`) — **no cgo required** |
+| Go | 1.26+ (module declares 1.26.0) | pure-Go SQLite (`modernc.org/sqlite`) — **no cgo required** |
 | Docker Engine | 24+ (tested 29.x) | the user running `flotillad` must access the Docker socket |
 | nginx | 1.18+ (tested 1.31) | the VM's gateway on port 80 |
 | git | any | used by the git-source builder |
@@ -20,7 +20,7 @@ Install Go and Nixpacks on a new machine:
 
 ```bash
 # Go
-curl -fsSL https://go.dev/dl/go1.23.4.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
+curl -fsSL https://go.dev/dl/go1.26.0.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
 echo 'export PATH=$PATH:/usr/local/go/bin' | sudo tee /etc/profile.d/go.sh
 export PATH=$PATH:/usr/local/go/bin
 # Nixpacks
@@ -52,13 +52,12 @@ go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
 
 ## 3. Run (systemd, the supported way)
 
-The unit lives in the project (`deploy/flotillad.service`) and is symlinked into
-`/etc/systemd/system/`.
+The unit template lives in the project (`deploy/flotillad.service`). `deploy/install.sh`
+renders it with the checkout path and configured state/listen values into
+`/etc/systemd/system/flotillad.service`; it is not tied to `/home/ubuntu`.
 
 ```bash
-sudo ln -sf "$(pwd)/deploy/flotillad.service" /etc/systemd/system/flotillad.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now flotillad
+sudo ./deploy/install.sh
 systemctl status flotillad
 curl -s http://127.0.0.1:8099/api/v0/health
 ```
@@ -80,11 +79,12 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `FLOTILLA_ROOT` | `/home/ubuntu/flotilla` | base dir; DB/key/vhosts live under it |
-| `FLOTILLA_LISTEN` | `127.0.0.1:8080` | REST/SSE bind address (unit sets `:8099`) |
+| `FLOTILLA_ROOT` | `/var/lib/flotilla` | base dir; DB/key/vhosts live under it |
+| `FLOTILLA_LISTEN` | `127.0.0.1:8099` | REST/SSE bind address |
 | `FLOTILLA_NGINX_CONF_DIR` | `/etc/nginx/conf.d` | where vhosts are symlinked |
-| `FLOTILLA_PUBLIC_SUFFIX` | `abacusai.cloud` | public subdomain suffix |
-| `FLOTILLA_INTERNAL_SUFFIX` | `vm.internal` | nginx `server_name` suffix (native host convention) |
+| `FLOTILLA_PUBLIC_SUFFIX` | `flotilla.local` | public subdomain suffix (configure for your domain) |
+| `FLOTILLA_INTERNAL_SUFFIX` | `vm.internal` | platform-mode nginx `server_name` suffix |
+| `FLOTILLA_INGRESS_MODE` | `generic` | `generic` (self-managed DNS) or `platform` (explicit Abacus IMDS/hostname adapter) |
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
 key — **back this up; losing it makes sealed secrets unrecoverable**), `flotillad.log`.
@@ -101,8 +101,8 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent), `store.go` (`Store` repository interface), `sqlite.go` (`SQLiteStore`) |
 | `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
-| `internal/router` | `ingress.go` (IMDSv2 metadata, `AllocateHostname` via `addPersonalAgentComputerHostname`), `nginx.go` (`NginxManager`: vhost gen, symlink, `nginx -t` + reload) |
-| `internal/reconciler` | `controller.go` (orchestration + reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
+| `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
+| `internal/reconciler` | `controller.go` (orchestration, per-service serialization, reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
 | `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `sse.go` (log/metric/build-log SSE), `json.go` |
 
 ---
@@ -119,20 +119,28 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
    - Snapshot the sealed env into the release (config immutability for rollback).
    - Set `DesiredReleaseID` and call `reconcileService` → `DockerBackend.Reconcile(intent)`.
 5. **`DockerBackend.Reconcile`** (zero-downtime rolling deploy):
-   - Start the new release's N containers on the project network (restart policy
-     `unless-stopped`, labels carrying service/release/port/health/hostnames/confighash).
-   - **Health-gate**: poll `http://<ip>:<port><healthPath>` until all healthy (60s timeout).
-   - On success: atomically swap the nginx upstream to the new containers, drain + remove old.
-   - **On failure: ABORT** — leave the last-good containers + upstream serving, record a
-     failed deploy event. (`Controller.Deploy` then marks the release failed and resets
-     `DesiredReleaseID` back to the active release, or clears it when the service has no
-     active release, so the self-heal loop doesn't retry the broken one.)
-6. **Reconcile `Loop`** (every 30s): re-asserts routing/containers for every web service to
-   correct drift (e.g. a container IP changed, nginx config lost after an image update), and
-   promotes a successfully-converged desired release to active (finalizes an interrupted
-   deploy). This is the self-heal path.
-7. **Rollback** re-points `DesiredReleaseID` at a prior release's already-built image and
-   restores that release's env snapshot — same choreography, seconds, zero downtime.
+   - Reuse healthy existing containers matching release+confighash; create only missing
+     replicas with names containing the config hash (`flotilla_<slug>_<release>_<hash>_<idx>`).
+   - **Health-gate**: poll `http://<ip>:<port><healthPath>` until all new replicas healthy (60s timeout).
+   - On success: atomically swap nginx upstream, then drain/remove old or surplus containers.
+   - **On failure: ABORT** — remove only the partial new replicas; leave last-good containers +
+     upstream serving. `Controller.Deploy` marks the release failed and clears/restores
+     `DesiredReleaseID` without overwriting newer intent.
+6. **Reconcile `Loop`** (every 30s): re-asserts routing/containers for every service type
+   (web and database) with desired/active intent to correct drift, promotes a converged
+   desired release to active, and skips services currently locked by API work.
+7. **Rollback** validates the target (reject failed/pending/building or missing/unusable env
+   snapshot), converges the target image+snapshot on the backend first, then atomically
+   commits env vars, active/desired pointers, and release statuses. A failed reconcile leaves
+   the previous release and live configuration untouched.
+8. **Serialization and recovery**: controller operations and loop ticks use per-service
+   locks; the loop reloads state inside the lock and uses non-blocking try-lock. On startup,
+   `pending`/`building` releases are marked failed and stale failed desired pointers cleared.
+   `Destroy` retains the service row when backend destruction fails.
+   Commit order: rollback/scale/destroy perform backend effects before committing store state
+   (with best-effort compensation on store failure); deploy persists the release and desired
+   pointer before reconciling and marks/clears it on failure. Critical store errors are
+   returned and logged rather than ignored.
 
 ---
 
@@ -143,7 +151,7 @@ The reconciler **only ever calls the `backend.Backend` interface** (`internal/ba
 ```go
 type Backend interface {
     Reconcile(ctx, intent Intent) (ServiceState, error) // converge actual -> desired
-    Scale(ctx, serviceID string, replicas int) error
+    Scale(ctx, intent Intent) error                     // converge desired replicas from intent
     Logs(ctx, serviceID string, follow bool) (io.ReadCloser, error)
     Metrics(ctx, serviceID string) (ResourceStats, error)
     Rollback(ctx, serviceID, releaseID string) error
@@ -190,19 +198,40 @@ All callers use the interface, so no reconciler/api changes are needed.
 
 ---
 
-## 8. Routing & hostnames (this VM's conventions)
+## 8. Routing, hostnames, and TLS
 
-- A native hostname `<sub>.<public-suffix>` (e.g. `svc-proj-xxx.example.com`) is allocated
-  via the platform hostname API (see `internal/router/ingress.go`; uses IMDSv2 to read
-  `personal_agent_computer_id`, `api_base_url`, apiKey). Outside the originating platform
-  this allocation is unavailable and hostnames fall back to
-  `<sub>.<FLOTILLA_PUBLIC_SUFFIX>`, which you must route yourself.
-- nginx `server_name` is the first label + `.vm.internal` (native) — the vhost sets
-  `Host` from `X-Original-Host` and forwards `X-Forwarded-Proto`. Custom domains use the full
-  name and `$host`.
+- **Default (`FLOTILLA_INGRESS_MODE=generic`)**: managed hostnames are
+  `<sub>.<FLOTILLA_PUBLIC_SUFFIX>`, allocated directly in the intent store with no metadata
+  or external API calls. Route that DNS suffix to the VM yourself. nginx serves the actual
+  public hostname (`server_name <host>`), sets `Host $host`, and sets `X-Forwarded-Proto
+  $scheme`.
+- **Explicit platform mode (`FLOTILLA_INGRESS_MODE=platform`)**: uses the Abacus IMDSv2
+  metadata and `addPersonalAgentComputerHostname` adapter (`internal/router/ingress.go`) and
+  maps public hostnames to `<first-label>.<FLOTILLA_INTERNAL_SUFFIX>` with
+  `Host $http_x_original_host` / `X-Forwarded-Proto $http_x_forwarded_proto` for that
+  platform's front proxy. Startup logs a warning and falls back to the configured public
+  suffix if metadata is unavailable.
+- **TLS boundary**: v0 nginx vhosts listen on HTTP port 80 only. TLS is terminated by an
+  external proxy/load balancer in front of nginx; Flotilla does not manage certificates.
 - WebSocket upgrades use the shared `deploy/flotilla-maps.conf` (`$connection_upgrade` map).
-- Vhosts are written to `deploy/flotilla-svc-<id>.conf` and symlinked into
-  `/etc/nginx/conf.d/`, validated with `nginx -t`, then `systemctl reload nginx`.
+- Vhosts are rendered to `deploy/flotilla-svc-<id>.conf`, validated as a candidate with
+  `nginx -t -c` before replacement, atomically replaced, symlinked into
+  `/etc/nginx/conf.d/`, reloaded via `systemctl reload nginx` (fallback `nginx -s reload`),
+  and restored to the previous file if validation/reload fails.
+
+## 8.1 Env/config and release model
+
+- Each successful deploy captures a sealed env snapshot on the release.
+- Live env vars are the current configuration for restarts and loop reconciles; the
+  reconciler applies live env changes on the next reconcile/restart. `PUT /env` with
+  `restart:true`, `DELETE /env/{key}?restart=true`, and attach/detach trigger an immediate
+  safe rolling restart.
+- Rollback restores the target release's sealed snapshot into live env and commits it with
+  the active/desired pointers only after the backend converges.
+- Attachments are dynamic: connection-string env vars are derived at reconcile time from
+  the provider's current config and are not baked into release snapshots.
+- Scale-to-zero is explicitly rejected in v0 (`replicas >= 1` in controller, API validation,
+  and Docker backend).
 
 ---
 
@@ -216,11 +245,12 @@ PID=$(curl -s -XPOST $API/projects -d '{"name":"smoke"}' | jq -r .id)
 SID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$SID/deploy
 H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
-curl -sI https://$H/     # expect HTTP/2 200
+curl -s http://$H/     # route $H to nginx; terminate TLS at your edge for HTTPS
 ```
 
 Also install from scratch with `deploy/install.sh` (idempotent): builds the binary, installs
-Nixpacks if missing, symlinks the unit + maps config, enables the service.
+Nixpacks if missing, renders the systemd unit for this path, links the nginx map, starts the
+service, and waits for its health check.
 
 ---
 
@@ -228,8 +258,9 @@ Nixpacks if missing, symlinks the unit + maps config, enables the service.
 
 **Deferred by the v0 contract (absent, not faked):** multi-node scheduling / `K3sBackend`,
 Longhorn storage, HA Postgres operator, Cilium mesh, preview environments, autoscaling,
-scale-to-zero, RBAC/SSO/audit/teams, the Console (web UI), the CLI, blue-green/canary
-strategies, and the Worker/Cron/Static/Function service types (only `web` and `database`).
+scale-to-zero (rejected, not supported), RBAC/SSO/audit/teams, the Console (web UI), the
+CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service types (only
+`web` and `database`).
 
 **Implementation notes / smaller limitations to be aware of:**
 
@@ -246,6 +277,11 @@ strategies, and the Worker/Cron/Static/Function service types (only `web` and `d
   the Console in front over the network), add auth (token/session) and do not bind publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.
 - `nginx` reload is global; concurrent deploys to many services serialize on the reload.
+- **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if
+  the consumer is deployed.
+- **Scale-to-zero is rejected** in v0; use `replicas >= 1`.
+- **Docker integration tests** are gated by `FLOTILLA_DOCKER_TESTS=1` and skip cleanly when
+  Docker is unavailable.
 
 ---
 
@@ -254,7 +290,7 @@ strategies, and the Worker/Cron/Static/Function service types (only `web` and `d
 ```bash
 # status / logs
 systemctl status flotillad
-tail -f "$FLOTILLA_ROOT"/data/flotillad.log   # default root: /home/ubuntu/flotilla
+tail -f "$FLOTILLA_ROOT"/data/flotillad.log   # default root: /var/lib/flotilla
 
 # rebuild + restart after code changes
 cd /path/to/flotilla && export PATH=$PATH:/usr/local/go/bin

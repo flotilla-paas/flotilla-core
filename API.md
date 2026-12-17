@@ -1,11 +1,14 @@
 # Flotilla v0 — REST + SSE API Reference (`/api/v0`)
 
-Base URL on this VM: **`http://127.0.0.1:8099/api/v0`** (localhost only; no auth in v0 —
-see [`DEVELOPMENT.md` §10](./DEVELOPMENT.md)). All request/response bodies are JSON unless
-noted; SSE endpoints stream `text/event-stream` with `data: ` lines.
+Base URL on the control plane: **`http://127.0.0.1:8099/api/v0`** (localhost only; no auth
+in v0 — see [`DEVELOPMENT.md` §10](./DEVELOPMENT.md)). All request/response bodies are JSON
+unless noted; SSE endpoints stream `text/event-stream` with `data: ` lines.
 
 Conventions: `{id}` path params are the resource ids returned on create
-(`prj_…`, `svc_…`, `rel_…`). Errors return `{"error":"message"}` with a 4xx/5xx status.
+(`prj_…`, `svc_…`, `rel_…`). Errors return `{"error":"message"}` with a 4xx/5xx status:
+validation errors are `400`, missing resources `404`, and deploy reconcile failures `502`
+with the failed release in the body. v0 nginx vhosts listen on HTTP behind an external TLS
+terminator; no certificate handling is built in.
 
 ---
 
@@ -45,16 +48,22 @@ Conventions: `{id}` path params are the resource ids returned on create
 }
 ```
 
+Validation (`400`): service `name` must slugify to a non-empty value (max 63 chars); `type`
+must be `web` or `database`; `source` must be `image` (requires `image`) or `git` (requires
+`repo_url`); `container_port` is 1–65535 (default 80); `health_path` must start with `/`
+(default `/`); `replicas` must be >= 1 (default 1; negative rejected). `PATCH` applies the
+same validation to the resulting service.
+
 ## Services
 
 | Method | Path | Body | Description |
 |---|---|---|---|
 | GET | `/services/{id}` | — | Service (includes `desired_release_id`, `active_release_id`) |
-| PATCH | `/services/{id}` | partial spec | Update image/repo/port/health/start_cmd (pointers; only sent fields change) |
-| DELETE | `/services/{id}` | — | Destroy: remove all containers + routing |
+| PATCH | `/services/{id}` | partial spec | Update image/repo/port/health/start_cmd (pointers; only sent fields change); validated |
+| DELETE | `/services/{id}` | — | Destroy: remove all containers + routing; retains the service if backend destruction fails |
 | POST | `/services/{id}/deploy` | — | Create + roll out a new release. → `201` Release, or `502` `{"error","release"}` on health-gate abort |
-| POST | `/services/{id}/scale` | `{"replicas":3}` | Scale replicas + update upstream live |
-| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Roll back to a prior release (code + config) |
+| POST | `/services/{id}/scale` | `{"replicas":3}` | Scale replicas from the desired/active release intent (`replicas >= 1`; zero rejected) |
+| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Transactionally roll back to a prior built release (code + env snapshot); rejects failed/pending/building or snapshotless targets |
 | GET | `/services/{id}/releases` | — | `{"releases":[...]}` newest first |
 | GET | `/services/{id}/events` | `?limit=N` | `{"events":[...]}` deploy/scale/rollback/restart lifecycle |
 | GET | `/services/{id}/domains` | — | `{"domains":[{"hostname","managed",...}]}` |
@@ -65,15 +74,21 @@ Conventions: `{id}` path params are the resource ids returned on create
 | Method | Path | Body | Description |
 |---|---|---|---|
 | GET | `/services/{id}/env` | — | `{"env":[{"key","secret","value":"••••••","updated_at"}]}` — **values always masked** |
-| PUT | `/services/{id}/env` | `{"key":"K","value":"V","secret":true}` | Upsert one var → safe rolling restart |
-| POST | `/services/{id}/env/import` | `{"dotenv":"A=1\nB=2","secret":false}` | Bulk import `.env` → `{"count":N,"status":"imported"}` |
-| DELETE | `/services/{id}/env/{key}` | — | Remove a var |
+| PUT | `/services/{id}/env` | `{"key":"K","value":"V","secret":true,"restart":false}` | Upsert one var; persists immediately and is applied on the next reconcile, or pass `restart:true` for an immediate safe rolling restart |
+| POST | `/services/{id}/env/import` | `{"dotenv":"A=1\nB=2","secret":false,"restart":false}` | Bulk import `.env`; optional `restart:true` |
+| DELETE | `/services/{id}/env/{key}` | `?restart=true` | Remove a var; optional immediate restart |
+
+Env/config model: each deploy captures a sealed env snapshot on the release. Live env vars
+are the current config for restarts and reconciler convergence; rollback restores the target
+release's snapshot only after the backend converges, then atomically commits env + pointers.
 
 ## Attachments
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; auto-injects a connection string on reconcile. `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the project network |
+| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; auto-injects a connection string on reconcile (dynamic, not release-snapshotted). `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the project network |
+| GET | `/services/{id}/attachments` | — | `{"attachments":[...]}` |
+| DELETE | `/services/{id}/attach/{attachment_id}` | — | Remove attachment; restarts the consumer if deployed |
 
 Connection-string formats by provider `engine`:
 `postgres://user:pass@<slug>:<port>/db?sslmode=disable`, `redis://<slug>:<port>`,
@@ -100,19 +115,19 @@ curl -s -N http://127.0.0.1:8099/api/v0/services/$SID/logs
 ```bash
 API=http://127.0.0.1:8099/api/v0
 
-# 1. Project + image service, deploy, live HTTPS
+# 1. Project + image service, deploy, route hostname
 PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
 SID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$SID/deploy
 H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
-curl -sI https://$H/                 # HTTP/2 200
+curl -sI http://$H/                  # route $H to nginx; terminate TLS at your edge for HTTPS
 
 # 2. Scale to 3 + confirm load-balancing
 curl -s -XPOST $API/services/$SID/scale -d '{"replicas":3}'
-for i in $(seq 1 9); do curl -s https://$H/ | grep -i hostname; done   # 3 distinct
+for i in $(seq 1 9); do curl -s http://$H/ | grep -i hostname; done   # 3 distinct
 
-# 3. Change an env var (safe rolling restart)
-curl -s -XPUT $API/services/$SID/env -d '{"key":"GREETING","value":"hi","secret":false}'
+# 3. Change an env var (immediate safe rolling restart)
+curl -s -XPUT $API/services/$SID/env -d '{"key":"GREETING","value":"hi","secret":false,"restart":true}'
 curl -s $API/services/$SID/env       # value masked ••••••
 
 # 4. Roll back to the previous release

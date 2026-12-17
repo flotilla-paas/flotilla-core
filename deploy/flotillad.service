@@ -3,22 +3,20 @@ Description=Flotilla v0 control plane (PaaS)
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
-# /home/ubuntu mounts late at boot (nofail) — never start before the project files exist.
-RequiresMountsFor=/home/ubuntu
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/ubuntu/flotilla
-Environment=FLOTILLA_LISTEN=127.0.0.1:8099
-Environment=FLOTILLA_ROOT=/home/ubuntu/flotilla
-ExecStart=/home/ubuntu/flotilla/bin/flotillad
-# Persist logs under /home/ubuntu (journald here is volatile and not retained).
-StandardOutput=append:/home/ubuntu/flotilla/data/flotillad.log
-StandardError=append:/home/ubuntu/flotilla/data/flotillad.log
+WorkingDirectory=@ROOT@
+Environment=FLOTILLA_ROOT=@STATE_ROOT@
+Environment=FLOTILLA_LISTEN=@LISTEN@
+Environment=FLOTILLA_PUBLIC_SUFFIX=@PUBLIC_SUFFIX@
+Environment=FLOTILLA_INGRESS_MODE=@INGRESS_MODE@
+ExecStart=@ROOT@/bin/flotillad
+StandardOutput=append:@STATE_ROOT@/data/flotillad.log
+StandardError=append:@STATE_ROOT@/data/flotillad.log
 Restart=on-failure
 RestartSec=3
-# Give the control plane time to reconcile on shutdown
 TimeoutStopSec=30
 
 [Install]
