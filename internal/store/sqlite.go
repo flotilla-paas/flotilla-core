@@ -234,10 +234,24 @@ func (s *SQLiteStore) UpdateService(ctx context.Context, sv *Service) error {
 	return err
 }
 
+func (s *SQLiteStore) MarkReleaseFailed(ctx context.Context, r *Release) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE releases SET status=?,message=? WHERE id=? AND status<>?`,
+		ReleaseFailed, r.Message, r.ID, ReleaseActive)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (s *SQLiteStore) ClearFailedRelease(ctx context.Context, sv *Service, rel *Release) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE services SET active_release_id=CASE WHEN active_release_id=? THEN '' ELSE active_release_id END,desired_release_id=CASE WHEN desired_release_id=? THEN CASE WHEN active_release_id=? THEN '' ELSE COALESCE(active_release_id,'') END ELSE desired_release_id END,updated_at=? WHERE id=? AND (active_release_id=? OR desired_release_id=?)`,
-		rel.ID, rel.ID, rel.ID, time.Now().UTC(), sv.ID, rel.ID, rel.ID)
+		`UPDATE services SET active_release_id=CASE WHEN active_release_id=? THEN '' ELSE active_release_id END,desired_release_id=CASE WHEN desired_release_id=? THEN CASE WHEN active_release_id=? THEN '' ELSE COALESCE(active_release_id,'') END ELSE desired_release_id END,updated_at=? WHERE id=? AND (active_release_id=? OR desired_release_id=?) AND EXISTS (SELECT 1 FROM releases WHERE id=? AND status=?)`,
+		rel.ID, rel.ID, rel.ID, time.Now().UTC(), sv.ID, rel.ID, rel.ID, rel.ID, ReleaseFailed)
 	return err
 }
 

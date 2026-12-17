@@ -370,3 +370,57 @@ func TestDeployAfterFailedFirstDeploySucceeds(t *testing.T) {
 		t.Fatalf("failed release status = %q, want %q", gotFailed.Status, store.ReleaseFailed)
 	}
 }
+
+func TestFailedDeployDoesNotClearConcurrentlyPromotedRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.failReconcile = true
+	be.onReconcile = func() {
+		be.onReconcile = nil
+		cur, err := ctrl.Store().GetService(ctx, sv.ID)
+		if err != nil {
+			t.Errorf("get service during reconcile: %v", err)
+			return
+		}
+		rel, err := ctrl.Store().GetRelease(ctx, cur.DesiredReleaseID)
+		if err != nil {
+			t.Errorf("get release during reconcile: %v", err)
+			return
+		}
+		rel.Status = store.ReleaseActive
+		if err := ctrl.Store().UpdateRelease(ctx, rel); err != nil {
+			t.Errorf("mark release active: %v", err)
+			return
+		}
+		cur.ActiveReleaseID = rel.ID
+		cur.DesiredReleaseID = rel.ID
+		if err := ctrl.Store().UpdateService(ctx, cur); err != nil {
+			t.Errorf("update service during reconcile: %v", err)
+		}
+	}
+
+	failed, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != failed.ID {
+		t.Fatalf("active release = %q, want %q", gotSvc.ActiveReleaseID, failed.ID)
+	}
+	if gotSvc.DesiredReleaseID != failed.ID {
+		t.Fatalf("desired release = %q, want %q", gotSvc.DesiredReleaseID, failed.ID)
+	}
+
+	gotRel, err := ctrl.Store().GetRelease(ctx, failed.ID)
+	if err != nil {
+		t.Fatalf("get release: %v", err)
+	}
+	if gotRel.Status != store.ReleaseActive {
+		t.Fatalf("release status = %q, want %q", gotRel.Status, store.ReleaseActive)
+	}
+}

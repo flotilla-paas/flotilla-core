@@ -361,10 +361,16 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 	}
 	if rerr := c.reconcileService(ctx, sv, rel); rerr != nil {
 		bctx := context.WithoutCancel(ctx)
-		rel.Status = store.ReleaseFailed
 		rel.Message = rerr.Error()
-		_ = c.st.UpdateRelease(bctx, rel)
-		c.clearFailedRelease(bctx, sv, rel)
+		failed, ferr := c.st.MarkReleaseFailed(bctx, rel)
+		if ferr != nil {
+			c.logf("mark release %s failed: %v", rel.ID, ferr)
+		} else if failed {
+			rel.Status = store.ReleaseFailed
+			c.clearFailedRelease(bctx, sv, rel)
+		} else if cur, gerr := c.st.GetRelease(bctx, rel.ID); gerr == nil {
+			rel = cur
+		}
 		c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
 		return rel, rerr
 	}

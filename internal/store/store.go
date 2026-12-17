@@ -26,6 +26,7 @@ type Store interface {
 	GetRelease(ctx context.Context, id string) (*Release, error)
 	ListReleases(ctx context.Context, serviceID string) ([]*Release, error)
 	UpdateRelease(ctx context.Context, r *Release) error
+	MarkReleaseFailed(ctx context.Context, r *Release) (bool, error)
 
 	// Env vars
 	UpsertEnvVar(ctx context.Context, e *EnvVar) error
