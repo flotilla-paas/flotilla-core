@@ -48,15 +48,17 @@ func (f *fakeBackend) Scale(_ context.Context, intent backend.Intent) error {
 	return nil
 }
 
-func (f *fakeBackend) Logs(context.Context, string, bool) (io.ReadCloser, error) { return nil, nil }
+func (f *fakeBackend) Logs(context.Context, store.ServiceID, bool) (io.ReadCloser, error) {
+	return nil, nil
+}
 
-func (f *fakeBackend) Metrics(context.Context, string) (backend.ResourceStats, error) {
+func (f *fakeBackend) Metrics(context.Context, store.ServiceID) (backend.ResourceStats, error) {
 	return backend.ResourceStats{}, nil
 }
 
-func (f *fakeBackend) Rollback(context.Context, string, string) error { return nil }
+func (f *fakeBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) error { return nil }
 
-func (f *fakeBackend) Destroy(context.Context, string) error {
+func (f *fakeBackend) Destroy(context.Context, store.ServiceID) error {
 	f.destroyCalls++
 	return f.destroyErr
 }
@@ -208,7 +210,7 @@ func TestFailedDeployDoesNotOverwriteNewerDesiredRelease(t *testing.T) {
 	sv := newTestService(t, ctrl)
 
 	newer := &store.Release{
-		ID:        NewID("rel"),
+		ID:        store.ReleaseID(NewID("rel")),
 		ServiceID: sv.ID,
 		Source:    store.SourceImage,
 		Image:     "busybox:latest",
@@ -563,7 +565,7 @@ func TestRollbackRejectsInvalidTargets(t *testing.T) {
 	}
 	for _, tc := range cases {
 		target := &store.Release{
-			ID:          NewID("rel"),
+			ID:          store.ReleaseID(NewID("rel")),
 			ServiceID:   sv.ID,
 			Image:       "busybox:latest",
 			Source:      store.SourceImage,
@@ -615,7 +617,7 @@ func TestRecoverInterruptedReleasesMarksFailedAndClearsDesired(t *testing.T) {
 	ctrl, _ := newTestController(t)
 	sv := newTestService(t, ctrl)
 	rel := &store.Release{
-		ID:        NewID("rel"),
+		ID:        store.ReleaseID(NewID("rel")),
 		ServiceID: sv.ID,
 		Image:     "busybox:latest",
 		Source:    store.SourceImage,

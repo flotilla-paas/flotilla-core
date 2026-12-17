@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 type routeUpdate struct {
@@ -22,17 +23,17 @@ type fakeUpstreamer struct {
 	removed []string
 }
 
-func (f *fakeUpstreamer) UpdateService(_ string, hostnames []string, upstreams []string) error {
+func (f *fakeUpstreamer) UpdateService(_ store.ServiceID, hostnames []string, upstreams []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.updates = append(f.updates, routeUpdate{hosts: append([]string{}, hostnames...), ups: append([]string{}, upstreams...)})
 	return nil
 }
 
-func (f *fakeUpstreamer) RemoveService(sid string) error {
+func (f *fakeUpstreamer) RemoveService(sid store.ServiceID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.removed = append(f.removed, sid)
+	f.removed = append(f.removed, string(sid))
 	return nil
 }
 
@@ -63,7 +64,7 @@ func integrationBackend(t *testing.T) (*DockerBackend, *fakeUpstreamer) {
 	return d, up
 }
 
-func countRunning(t *testing.T, d *DockerBackend, sid string) int {
+func countRunning(t *testing.T, d *DockerBackend, sid store.ServiceID) int {
 	t.Helper()
 	cs, err := d.listContainers(context.Background(), sid, false)
 	if err != nil {
@@ -76,7 +77,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 	d, up := integrationBackend(t)
 	ctx := context.Background()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	sid := "svc_int_" + suffix
+	sid := store.ServiceID("svc_int_" + suffix)
 	netName := "flotilla_test_" + suffix
 	t.Cleanup(func() {
 		if err := d.Destroy(context.Background(), sid); err != nil {
@@ -91,7 +92,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 		ProjectID:     "prj_int",
 		ServiceSlug:   "intweb",
 		ProjectSlug:   "intdemo",
-		ReleaseID:     "rel_one_" + suffix,
+		ReleaseID:     store.ReleaseID("rel_one_" + suffix),
 		Image:         "httpd:2.4-alpine",
 		Replicas:      1,
 		Env:           map[string]string{"VERSION": "1"},
@@ -130,7 +131,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 	}
 	updatesBefore := len(up.updates)
 	bad := base
-	bad.ReleaseID = "rel_bad_" + suffix
+	bad.ReleaseID = store.ReleaseID("rel_bad_" + suffix)
 	bad.Image = "alpine:latest"
 	bad.Command = []string{"sh", "-c", "exit 1"}
 	if _, err := d.Reconcile(ctx, bad); err == nil {
@@ -158,7 +159,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 		t.Fatalf("scale down running=%d ups=%d", countRunning(t, d, sid), len(up.last().ups))
 	}
 	rollbackTarget := base
-	d.SetIntentResolver(func(_ context.Context, _ string, rid string) (Intent, error) {
+	d.SetIntentResolver(func(_ context.Context, _ store.ServiceID, rid store.ReleaseID) (Intent, error) {
 		if rid != rollbackTarget.ReleaseID {
 			return Intent{}, fmt.Errorf("unexpected release %s", rid)
 		}
@@ -171,7 +172,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 	if err != nil || len(rolled) != 1 {
 		t.Fatalf("rolled containers = %d err=%v", len(rolled), err)
 	}
-	if rolled[0].Labels[labelRelease] != rollbackTarget.ReleaseID {
+	if rolled[0].Labels[labelRelease] != string(rollbackTarget.ReleaseID) {
 		t.Fatalf("rolled label = %q, want %q", rolled[0].Labels[labelRelease], rollbackTarget.ReleaseID)
 	}
 	if err := d.cli.ContainerRemove(ctx, rolled[0].ID, container.RemoveOptions{Force: true}); err != nil {

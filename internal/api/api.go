@@ -1,10 +1,8 @@
-// Package api exposes the versioned REST + SSE control-plane HTTP surface.
 package api
 
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,20 +12,17 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
-// Server wraps the controller with an HTTP mux.
 type Server struct {
 	ctrl *reconciler.Controller
 	mux  *http.ServeMux
 }
 
-// New builds the API server and routes.
 func New(ctrl *reconciler.Controller) *Server {
 	s := &Server{ctrl: ctrl, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
 
-// Handler returns the root handler.
 func (s *Server) Handler() http.Handler { return logMiddleware(s.mux) }
 
 func (s *Server) routes() {
@@ -35,14 +30,12 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v0/health", s.health)
 	m.HandleFunc("GET /api/v0/version", s.version)
 
-	// Projects
 	m.HandleFunc("POST /api/v0/projects", s.createProject)
 	m.HandleFunc("GET /api/v0/projects", s.listProjects)
 	m.HandleFunc("GET /api/v0/projects/{id}", s.getProject)
 	m.HandleFunc("GET /api/v0/projects/{id}/services", s.listServices)
 	m.HandleFunc("POST /api/v0/projects/{id}/services", s.createService)
 
-	// Services
 	m.HandleFunc("GET /api/v0/services/{id}", s.getService)
 	m.HandleFunc("PATCH /api/v0/services/{id}", s.patchService)
 	m.HandleFunc("DELETE /api/v0/services/{id}", s.deleteService)
@@ -53,30 +46,27 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v0/services/{id}/events", s.listEvents)
 	m.HandleFunc("GET /api/v0/services/{id}/domains", s.listDomains)
 	m.HandleFunc("GET /api/v0/services/{id}/metrics", s.metrics)
-	m.HandleFunc("GET /api/v0/services/{id}/logs", s.logs)                    // SSE
-	m.HandleFunc("GET /api/v0/services/{id}/metrics/stream", s.metricsStream) // SSE
+	m.HandleFunc("GET /api/v0/services/{id}/logs", s.logs)
+	m.HandleFunc("GET /api/v0/services/{id}/metrics/stream", s.metricsStream)
 
-	// Env vars
 	m.HandleFunc("GET /api/v0/services/{id}/env", s.listEnv)
 	m.HandleFunc("PUT /api/v0/services/{id}/env", s.setEnv)
 	m.HandleFunc("POST /api/v0/services/{id}/env/import", s.importEnv)
 	m.HandleFunc("DELETE /api/v0/services/{id}/env/{key}", s.deleteEnv)
 
-	// Attachments
 	m.HandleFunc("POST /api/v0/services/{id}/attach", s.attach)
 	m.HandleFunc("GET /api/v0/services/{id}/attachments", s.listAttachments)
 	m.HandleFunc("DELETE /api/v0/services/{id}/attach/{attachment_id}", s.detach)
 
-	// Releases (build log stream)
-	m.HandleFunc("GET /api/v0/releases/{id}/buildlog", s.buildLog) // SSE
+	m.HandleFunc("GET /api/v0/releases/{id}/buildlog", s.buildLog)
 }
-
-// ---- helpers ----
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		return
+	}
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
@@ -93,8 +83,12 @@ func errStatus(err error) int {
 	return 500
 }
 
-func decode(r *http.Request, v any) error {
-	defer r.Body.Close()
+func decode(r *http.Request, v any) (err error) {
+	defer func() {
+		if closeErr := r.Body.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	return json.NewDecoder(r.Body).Decode(v)
 }
 
@@ -104,8 +98,6 @@ func logMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// ---- meta ----
-
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "ok", "time": time.Now().UTC()})
 }
@@ -113,8 +105,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"name": "flotilla", "api": "v0"})
 }
-
-// ---- projects ----
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -142,7 +132,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
-	p, err := s.ctrl.Store().GetProject(r.Context(), r.PathValue("id"))
+	p, err := s.ctrl.Store().GetProject(r.Context(), store.ProjectID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 404, "project not found")
 		return
@@ -151,7 +141,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
-	svcs, err := s.ctrl.Store().ListServices(r.Context(), r.PathValue("id"))
+	svcs, err := s.ctrl.Store().ListServices(r.Context(), store.ProjectID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -159,32 +149,30 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"services": svcs})
 }
 
-// ---- services ----
-
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name          string `json:"name"`
-		Type          string `json:"type"`
-		Source        string `json:"source"`
-		Image         string `json:"image"`
-		RepoURL       string `json:"repo_url"`
-		GitRef        string `json:"git_ref"`
-		BuildPath     string `json:"build_path"`
-		StartCmd      string `json:"start_cmd"`
-		ContainerPort int    `json:"container_port"`
-		HealthPath    string `json:"health_path"`
-		Replicas      int    `json:"replicas"`
-		Engine        string `json:"engine"`
+		Name          string            `json:"name"`
+		Type          store.ServiceType `json:"type"`
+		Source        store.SourceType  `json:"source"`
+		Image         string            `json:"image"`
+		RepoURL       string            `json:"repo_url"`
+		GitRef        string            `json:"git_ref"`
+		BuildPath     string            `json:"build_path"`
+		StartCmd      string            `json:"start_cmd"`
+		ContainerPort int               `json:"container_port"`
+		HealthPath    string            `json:"health_path"`
+		Replicas      int               `json:"replicas"`
+		Engine        store.EngineType  `json:"engine"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, "invalid body")
 		return
 	}
 	in := reconciler.CreateServiceInput{
-		ProjectID:     r.PathValue("id"),
+		ProjectID:     store.ProjectID(r.PathValue("id")),
 		Name:          body.Name,
-		Type:          store.ServiceType(body.Type),
-		Source:        store.SourceType(body.Source),
+		Type:          body.Type,
+		Source:        body.Source,
 		Image:         body.Image,
 		RepoURL:       body.RepoURL,
 		GitRef:        body.GitRef,
@@ -204,7 +192,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
-	sv, err := s.ctrl.Store().GetService(r.Context(), r.PathValue("id"))
+	sv, err := s.ctrl.Store().GetService(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 404, "service not found")
 		return
@@ -226,7 +214,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid body")
 		return
 	}
-	sv, err := s.ctrl.UpdateServiceSpec(r.Context(), r.PathValue("id"), reconciler.UpdateSpecInput{
+	sv, err := s.ctrl.UpdateServiceSpec(r.Context(), store.ServiceID(r.PathValue("id")), reconciler.UpdateSpecInput{
 		Image:         body.Image,
 		RepoURL:       body.RepoURL,
 		GitRef:        body.GitRef,
@@ -243,7 +231,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.Destroy(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.ctrl.Destroy(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
@@ -251,7 +239,7 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
-	rel, err := s.ctrl.Deploy(r.Context(), r.PathValue("id"))
+	rel, err := s.ctrl.Deploy(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		if errors.Is(err, reconciler.ErrValidation) || errors.Is(err, store.ErrNotFound) {
 			writeErr(w, errStatus(err), err.Error())
@@ -271,7 +259,7 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid body")
 		return
 	}
-	if err := s.ctrl.Scale(r.Context(), r.PathValue("id"), body.Replicas); err != nil {
+	if err := s.ctrl.Scale(r.Context(), store.ServiceID(r.PathValue("id")), body.Replicas); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
@@ -280,21 +268,21 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ReleaseID string `json:"release_id"`
+		ReleaseID store.ReleaseID `json:"release_id"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, "invalid body")
 		return
 	}
-	if err := s.ctrl.Rollback(r.Context(), r.PathValue("id"), body.ReleaseID); err != nil {
+	if err := s.ctrl.Rollback(r.Context(), store.ServiceID(r.PathValue("id")), body.ReleaseID); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status": "rolledback", "release_id": body.ReleaseID})
+	writeJSON(w, 200, map[string]string{"status": "rolledback", "release_id": string(body.ReleaseID)})
 }
 
 func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
-	rels, err := s.ctrl.Store().ListReleases(r.Context(), r.PathValue("id"))
+	rels, err := s.ctrl.Store().ListReleases(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -303,8 +291,11 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	evs, err := s.ctrl.Store().ListEvents(r.Context(), r.PathValue("id"), limit)
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil {
+		limit = 0
+	}
+	evs, err := s.ctrl.Store().ListEvents(r.Context(), store.ServiceID(r.PathValue("id")), limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -313,7 +304,7 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
-	ds, err := s.ctrl.Store().ListDomains(r.Context(), r.PathValue("id"))
+	ds, err := s.ctrl.Store().ListDomains(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -322,7 +313,7 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
-	st, err := s.ctrl.Backend().Metrics(r.Context(), r.PathValue("id"))
+	st, err := s.ctrl.Backend().Metrics(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -330,16 +321,13 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, st)
 }
 
-// ---- env ----
-
 func (s *Server) listEnv(w http.ResponseWriter, r *http.Request) {
-	vars, err := s.ctrl.Store().ListEnvVars(r.Context(), r.PathValue("id"))
+	vars, err := s.ctrl.Store().ListEnvVars(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// NEVER return secret values in list responses. Secrets are masked; plain
-	// (non-secret) values are not stored in the clear either, so we mask all.
+
 	type envOut struct {
 		Key       string    `json:"key"`
 		Secret    bool      `json:"secret"`
@@ -364,13 +352,13 @@ func (s *Server) setEnv(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "key and value required")
 		return
 	}
-	if err := s.ctrl.SetEnv(r.Context(), r.PathValue("id"), body.Key, body.Value, body.Secret); err != nil {
+	if err := s.ctrl.SetEnv(r.Context(), store.ServiceID(r.PathValue("id")), body.Key, body.Value, body.Secret); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	resp := map[string]any{"status": "set", "key": body.Key}
 	if body.Restart {
-		if err := s.ctrl.RestartForConfig(r.Context(), r.PathValue("id")); err != nil {
+		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
 			resp["restart_error"] = err.Error()
 		} else {
 			resp["restarted"] = true
@@ -406,7 +394,7 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 		if key == "" {
 			continue
 		}
-		if err := s.ctrl.SetEnv(r.Context(), r.PathValue("id"), key, val, body.Secret); err != nil {
+		if err := s.ctrl.SetEnv(r.Context(), store.ServiceID(r.PathValue("id")), key, val, body.Secret); err != nil {
 			writeErr(w, errStatus(err), err.Error())
 			return
 		}
@@ -414,7 +402,7 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"status": "imported", "count": count}
 	if body.Restart && count > 0 {
-		if err := s.ctrl.RestartForConfig(r.Context(), r.PathValue("id")); err != nil {
+		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
 			resp["restart_error"] = err.Error()
 		} else {
 			resp["restarted"] = true
@@ -425,7 +413,7 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
 	restart := r.URL.Query().Get("restart") == "true"
-	if err := s.ctrl.DeleteEnv(r.Context(), r.PathValue("id"), r.PathValue("key"), restart); err != nil {
+	if err := s.ctrl.DeleteEnv(r.Context(), store.ServiceID(r.PathValue("id")), r.PathValue("key"), restart); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
@@ -438,8 +426,8 @@ func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProviderID string `json:"provider_id"`
-		EnvKey     string `json:"env_key"`
+		ProviderID store.ServiceID `json:"provider_id"`
+		EnvKey     string          `json:"env_key"`
 	}
 	if err := decode(r, &body); err != nil || body.ProviderID == "" {
 		writeErr(w, 400, "provider_id required")
@@ -448,7 +436,7 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 	if body.EnvKey == "" {
 		body.EnvKey = "DATABASE_URL"
 	}
-	if err := s.ctrl.Attach(r.Context(), r.PathValue("id"), body.ProviderID, body.EnvKey); err != nil {
+	if err := s.ctrl.Attach(r.Context(), store.ServiceID(r.PathValue("id")), body.ProviderID, body.EnvKey); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
@@ -456,7 +444,7 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
-	atts, err := s.ctrl.ListAttachments(r.Context(), r.PathValue("id"))
+	atts, err := s.ctrl.ListAttachments(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
@@ -465,11 +453,9 @@ func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) detach(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.Detach(r.Context(), r.PathValue("id"), r.PathValue("attachment_id")); err != nil {
+	if err := s.ctrl.Detach(r.Context(), store.ServiceID(r.PathValue("id")), store.AttachmentID(r.PathValue("attachment_id"))); err != nil {
 		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "detached"})
 }
-
-func (s *Server) fmtErr(err error) string { return fmt.Sprintf("%v", err) }

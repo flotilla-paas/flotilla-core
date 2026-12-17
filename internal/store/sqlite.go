@@ -10,7 +10,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ErrNotFound is returned when a requested row does not exist.
 var ErrNotFound = errors.New("not found")
 
 const schema = `
@@ -88,18 +87,16 @@ CREATE TABLE IF NOT EXISTS deploy_events (
 );
 `
 
-// SQLiteStore is the SQLite-backed implementation of Store.
 type SQLiteStore struct {
 	db *sql.DB
 }
 
-// Open opens (and migrates) a SQLite database at path.
 func Open(path string) (*SQLiteStore, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // serialize writes; SQLite is single-writer
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -108,7 +105,11 @@ func Open(path string) (*SQLiteStore, error) {
 
 func (s *SQLiteStore) Close() error { return s.db.Close() }
 
-// ---- Projects ----
+func closeRows(rows *sql.Rows) {
+	if err := rows.Close(); err != nil {
+		return
+	}
+}
 
 func (s *SQLiteStore) CreateProject(ctx context.Context, p *Project) error {
 	_, err := s.db.ExecContext(ctx,
@@ -117,7 +118,7 @@ func (s *SQLiteStore) CreateProject(ctx context.Context, p *Project) error {
 	return err
 }
 
-func (s *SQLiteStore) GetProject(ctx context.Context, id string) (*Project, error) {
+func (s *SQLiteStore) GetProject(ctx context.Context, id ProjectID) (*Project, error) {
 	return s.scanProject(s.db.QueryRowContext(ctx,
 		`SELECT id,name,slug,network,created_at FROM projects WHERE id=?`, id))
 }
@@ -144,7 +145,7 @@ func (s *SQLiteStore) ListProjects(ctx context.Context) ([]*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var out []*Project
 	for rows.Next() {
 		var p Project
@@ -156,12 +157,10 @@ func (s *SQLiteStore) ListProjects(ctx context.Context) ([]*Project, error) {
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) DeleteProject(ctx context.Context, id string) error {
+func (s *SQLiteStore) DeleteProject(ctx context.Context, id ProjectID) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
 	return err
 }
-
-// ---- Services ----
 
 func (s *SQLiteStore) CreateService(ctx context.Context, sv *Service) error {
 	_, err := s.db.ExecContext(ctx,
@@ -185,22 +184,22 @@ func (s *SQLiteStore) scanService(sc interface{ Scan(...any) error }) (*Service,
 		return nil, err
 	}
 	sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd = image.String, repo.String, ref.String, bpath.String, scmd.String
-	sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine = drel.String, arel.String, engine.String
+	sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine = ReleaseID(drel.String), ReleaseID(arel.String), EngineType(engine.String)
 	return &sv, nil
 }
 
 const svcCols = `id,project_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at`
 
-func (s *SQLiteStore) GetService(ctx context.Context, id string) (*Service, error) {
+func (s *SQLiteStore) GetService(ctx context.Context, id ServiceID) (*Service, error) {
 	return s.scanService(s.db.QueryRowContext(ctx, `SELECT `+svcCols+` FROM services WHERE id=?`, id))
 }
 
-func (s *SQLiteStore) ListServices(ctx context.Context, projectID string) ([]*Service, error) {
+func (s *SQLiteStore) ListServices(ctx context.Context, projectID ProjectID) ([]*Service, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+svcCols+` FROM services WHERE project_id=? ORDER BY created_at`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	return s.collectServices(rows)
 }
 
@@ -209,7 +208,7 @@ func (s *SQLiteStore) ListAllServices(ctx context.Context) ([]*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	return s.collectServices(rows)
 }
 
@@ -272,12 +271,10 @@ func (s *SQLiteStore) ClearFailedRelease(ctx context.Context, sv *Service, rel *
 	return err
 }
 
-func (s *SQLiteStore) DeleteService(ctx context.Context, id string) error {
+func (s *SQLiteStore) DeleteService(ctx context.Context, id ServiceID) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM services WHERE id=?`, id)
 	return err
 }
-
-// ---- Releases ----
 
 func (s *SQLiteStore) CreateRelease(ctx context.Context, r *Release) error {
 	_, err := s.db.ExecContext(ctx,
@@ -286,7 +283,7 @@ func (s *SQLiteStore) CreateRelease(ctx context.Context, r *Release) error {
 	return err
 }
 
-func (s *SQLiteStore) GetRelease(ctx context.Context, id string) (*Release, error) {
+func (s *SQLiteStore) GetRelease(ctx context.Context, id ReleaseID) (*Release, error) {
 	var r Release
 	var commit, msg, env sql.NullString
 	err := s.db.QueryRowContext(ctx,
@@ -302,13 +299,13 @@ func (s *SQLiteStore) GetRelease(ctx context.Context, id string) (*Release, erro
 	return &r, nil
 }
 
-func (s *SQLiteStore) ListReleases(ctx context.Context, serviceID string) ([]*Release, error) {
+func (s *SQLiteStore) ListReleases(ctx context.Context, serviceID ServiceID) ([]*Release, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE service_id=? ORDER BY created_at DESC`, serviceID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var out []*Release
 	for rows.Next() {
 		var r Release
@@ -385,8 +382,6 @@ func (s *SQLiteStore) CommitRollback(ctx context.Context, sv *Service, rel *Rele
 	return tx.Commit()
 }
 
-// ---- Env vars ----
-
 func (s *SQLiteStore) UpsertEnvVar(ctx context.Context, e *EnvVar) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)
@@ -395,7 +390,7 @@ func (s *SQLiteStore) UpsertEnvVar(ctx context.Context, e *EnvVar) error {
 	return err
 }
 
-func (s *SQLiteStore) GetEnvVar(ctx context.Context, serviceID, key string) (*EnvVar, error) {
+func (s *SQLiteStore) GetEnvVar(ctx context.Context, serviceID ServiceID, key string) (*EnvVar, error) {
 	var e EnvVar
 	var secret int
 	err := s.db.QueryRowContext(ctx,
@@ -411,13 +406,13 @@ func (s *SQLiteStore) GetEnvVar(ctx context.Context, serviceID, key string) (*En
 	return &e, nil
 }
 
-func (s *SQLiteStore) ListEnvVars(ctx context.Context, serviceID string) ([]*EnvVar, error) {
+func (s *SQLiteStore) ListEnvVars(ctx context.Context, serviceID ServiceID) ([]*EnvVar, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,service_id,key,sealed,secret,updated_at FROM env_vars WHERE service_id=? ORDER BY key`, serviceID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var out []*EnvVar
 	for rows.Next() {
 		var e EnvVar
@@ -431,12 +426,10 @@ func (s *SQLiteStore) ListEnvVars(ctx context.Context, serviceID string) ([]*Env
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) DeleteEnvVar(ctx context.Context, serviceID, key string) error {
+func (s *SQLiteStore) DeleteEnvVar(ctx context.Context, serviceID ServiceID, key string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM env_vars WHERE service_id=? AND key=?`, serviceID, key)
 	return err
 }
-
-// ---- Domains ----
 
 func (s *SQLiteStore) CreateDomain(ctx context.Context, d *Domain) error {
 	_, err := s.db.ExecContext(ctx,
@@ -445,13 +438,13 @@ func (s *SQLiteStore) CreateDomain(ctx context.Context, d *Domain) error {
 	return err
 }
 
-func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID string) ([]*Domain, error) {
+func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID ServiceID) ([]*Domain, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,service_id,hostname,managed,created_at FROM domains WHERE service_id=? ORDER BY created_at`, serviceID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	return collectDomains(rows)
 }
 
@@ -460,7 +453,7 @@ func (s *SQLiteStore) ListAllDomains(ctx context.Context) ([]*Domain, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	return collectDomains(rows)
 }
 
@@ -478,12 +471,10 @@ func collectDomains(rows *sql.Rows) ([]*Domain, error) {
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) DeleteDomain(ctx context.Context, id string) error {
+func (s *SQLiteStore) DeleteDomain(ctx context.Context, id DomainID) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM domains WHERE id=?`, id)
 	return err
 }
-
-// ---- Attachments ----
 
 func (s *SQLiteStore) CreateAttachment(ctx context.Context, a *Attachment) error {
 	_, err := s.db.ExecContext(ctx,
@@ -492,13 +483,13 @@ func (s *SQLiteStore) CreateAttachment(ctx context.Context, a *Attachment) error
 	return err
 }
 
-func (s *SQLiteStore) ListAttachments(ctx context.Context, serviceID string) ([]*Attachment, error) {
+func (s *SQLiteStore) ListAttachments(ctx context.Context, serviceID ServiceID) ([]*Attachment, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,service_id,provider_id,env_key,created_at FROM attachments WHERE service_id=? ORDER BY created_at`, serviceID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var out []*Attachment
 	for rows.Next() {
 		var a Attachment
@@ -510,12 +501,10 @@ func (s *SQLiteStore) ListAttachments(ctx context.Context, serviceID string) ([]
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) DeleteAttachment(ctx context.Context, id string) error {
+func (s *SQLiteStore) DeleteAttachment(ctx context.Context, id AttachmentID) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM attachments WHERE id=?`, id)
 	return err
 }
-
-// ---- Deploy events ----
 
 func (s *SQLiteStore) CreateEvent(ctx context.Context, e *DeployEvent) error {
 	_, err := s.db.ExecContext(ctx,
@@ -524,7 +513,7 @@ func (s *SQLiteStore) CreateEvent(ctx context.Context, e *DeployEvent) error {
 	return err
 }
 
-func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID string, limit int) ([]*DeployEvent, error) {
+func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID ServiceID, limit int) ([]*DeployEvent, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -533,7 +522,7 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID string, limit in
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var out []*DeployEvent
 	for rows.Next() {
 		var e DeployEvent
@@ -541,7 +530,7 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID string, limit in
 		if err := rows.Scan(&e.ID, &e.ServiceID, &rel, &e.Kind, &e.Status, &msg, &e.CreatedAt); err != nil {
 			return nil, err
 		}
-		e.ReleaseID, e.Message = rel.String, msg.String
+		e.ReleaseID, e.Message = ReleaseID(rel.String), msg.String
 		out = append(out, &e)
 	}
 	return out, rows.Err()

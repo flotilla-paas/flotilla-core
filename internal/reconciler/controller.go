@@ -1,5 +1,3 @@
-// Package reconciler contains the control loop and the controller that
-// orchestrates the store, build service, execution backend and router.
 package reconciler
 
 import (
@@ -21,7 +19,6 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
-// Controller is the application service: it mutates intent and drives the backend.
 type Controller struct {
 	st      store.Store
 	be      backend.Backend
@@ -31,23 +28,23 @@ type Controller struct {
 	ingress *router.Ingress
 	logf    func(string, ...any)
 
-	buildLogs *LogBus // per-release build log fan-out
+	buildLogs *LogBus
 
 	locksMu      sync.Mutex
-	serviceLocks map[string]*sync.Mutex
+	serviceLocks map[store.ServiceID]*sync.Mutex
 	publicSuffix string
 }
 
 var ErrValidation = errors.New("validation")
 
 func NewController(st store.Store, be backend.Backend, bld *build.Builder, sealer *crypto.Sealer, ng *router.NginxManager, ingress *router.Ingress, logf func(string, ...any)) *Controller {
-	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[string]*sync.Mutex{}, publicSuffix: "flotilla.local"}
+	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, publicSuffix: "flotilla.local"}
 	return c
 }
 
 func (c *Controller) SetPublicSuffix(suffix string) { c.publicSuffix = suffix }
 
-func (c *Controller) lockService(sid string) func() {
+func (c *Controller) lockService(sid store.ServiceID) func() {
 	c.locksMu.Lock()
 	m := c.serviceLocks[sid]
 	if m == nil {
@@ -59,7 +56,7 @@ func (c *Controller) lockService(sid string) func() {
 	return m.Unlock
 }
 
-func (c *Controller) tryLockService(sid string) (func(), bool) {
+func (c *Controller) tryLockService(sid store.ServiceID) (func(), bool) {
 	c.locksMu.Lock()
 	m := c.serviceLocks[sid]
 	if m == nil {
@@ -73,14 +70,12 @@ func (c *Controller) tryLockService(sid string) (func(), bool) {
 	return m.Unlock, true
 }
 
-// NewID returns a short random id with the given prefix.
 func NewID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
-// Slugify converts a name into a dns-safe slug.
 func Slugify(name string) string {
 	var b strings.Builder
 	prevDash := false
@@ -99,15 +94,13 @@ func Slugify(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// ---- Projects ----
-
 func (c *Controller) CreateProject(ctx context.Context, name string) (*store.Project, error) {
 	slug := Slugify(name)
 	if slug == "" {
 		return nil, fmt.Errorf("invalid project name")
 	}
 	p := &store.Project{
-		ID:        NewID("prj"),
+		ID:        store.ProjectID(NewID("prj")),
 		Name:      name,
 		Slug:      slug,
 		Network:   "flotilla-" + slug,
@@ -119,11 +112,8 @@ func (c *Controller) CreateProject(ctx context.Context, name string) (*store.Pro
 	return p, nil
 }
 
-// ---- Services ----
-
-// CreateServiceInput captures a new service request.
 type CreateServiceInput struct {
-	ProjectID     string
+	ProjectID     store.ProjectID
 	Name          string
 	Type          store.ServiceType
 	Source        store.SourceType
@@ -135,7 +125,7 @@ type CreateServiceInput struct {
 	ContainerPort int
 	HealthPath    string
 	Replicas      int
-	Engine        string
+	Engine        store.EngineType
 }
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
@@ -169,7 +159,7 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 	}
 	now := time.Now().UTC()
 	sv := &store.Service{
-		ID:            NewID("svc"),
+		ID:            store.ServiceID(NewID("svc")),
 		ProjectID:     in.ProjectID,
 		Name:          in.Name,
 		Slug:          slug,
@@ -229,11 +219,10 @@ func validateServiceFields(kind store.ServiceType, src store.SourceType, image, 
 	return nil
 }
 
-// subdomainFor builds a stable, unique subdomain label for a web service.
 func subdomainFor(p *store.Project, s *store.Service) string {
 	base := s.Slug + "-" + p.Slug
-	// append a short service-id suffix for uniqueness across the fleet.
-	suffix := strings.TrimPrefix(s.ID, "svc_")
+
+	suffix := strings.TrimPrefix(string(s.ID), "svc_")
 	if len(suffix) > 6 {
 		suffix = suffix[:6]
 	}
@@ -244,7 +233,6 @@ func subdomainFor(p *store.Project, s *store.Service) string {
 	return strings.Trim(label, "-")
 }
 
-// UpdateSpecInput carries mutable service-spec fields. Nil pointers are unchanged.
 type UpdateSpecInput struct {
 	Image         *string
 	RepoURL       *string
@@ -255,9 +243,7 @@ type UpdateSpecInput struct {
 	HealthPath    *string
 }
 
-// UpdateServiceSpec mutates a service's source/spec. A subsequent Deploy picks
-// up the new spec as a new immutable release.
-func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID string, in UpdateSpecInput) (*store.Service, error) {
+func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.ServiceID, in UpdateSpecInput) (*store.Service, error) {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -294,7 +280,6 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID string, in
 	return sv, nil
 }
 
-// EnsureDomain allocates a managed subdomain for a web service if it has none.
 func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store.Domain, error) {
 	domains, err := c.st.ListDomains(ctx, s.ID)
 	if err != nil {
@@ -320,7 +305,7 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 		host = sub + "." + c.publicSuffix
 	}
 	d := &store.Domain{
-		ID:        NewID("dom"),
+		ID:        store.DomainID(NewID("dom")),
 		ServiceID: s.ID,
 		Hostname:  host,
 		Managed:   true,
@@ -332,7 +317,7 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 	return d, nil
 }
 
-func (c *Controller) hostnames(ctx context.Context, serviceID string) ([]string, error) {
+func (c *Controller) hostnames(ctx context.Context, serviceID store.ServiceID) ([]string, error) {
 	domains, err := c.st.ListDomains(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -344,15 +329,13 @@ func (c *Controller) hostnames(ctx context.Context, serviceID string) ([]string,
 	return hs, nil
 }
 
-// ---- Env vars ----
-
-func (c *Controller) SetEnv(ctx context.Context, serviceID, key, value string, secret bool) error {
+func (c *Controller) SetEnv(ctx context.Context, serviceID store.ServiceID, key, value string, secret bool) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	return c.setEnvLocked(ctx, serviceID, key, value, secret)
 }
 
-func (c *Controller) setEnvLocked(ctx context.Context, sid, key, value string, secret bool) error {
+func (c *Controller) setEnvLocked(ctx context.Context, sid store.ServiceID, key, value string, secret bool) error {
 	if _, err := c.st.GetService(ctx, sid); err != nil {
 		return err
 	}
@@ -364,7 +347,7 @@ func (c *Controller) setEnvLocked(ctx context.Context, sid, key, value string, s
 		return err
 	}
 	return c.st.UpsertEnvVar(ctx, &store.EnvVar{
-		ID:        NewID("env"),
+		ID:        store.EnvVarID(NewID("env")),
 		ServiceID: sid,
 		Key:       key,
 		Sealed:    sealed,
@@ -373,7 +356,7 @@ func (c *Controller) setEnvLocked(ctx context.Context, sid, key, value string, s
 	})
 }
 
-func (c *Controller) DeleteEnv(ctx context.Context, sid, key string, restart bool) error {
+func (c *Controller) DeleteEnv(ctx context.Context, sid store.ServiceID, key string, restart bool) error {
 	unlock := c.lockService(sid)
 	defer unlock()
 	if _, err := c.st.GetService(ctx, sid); err != nil {
@@ -388,8 +371,7 @@ func (c *Controller) DeleteEnv(ctx context.Context, sid, key string, restart boo
 	return nil
 }
 
-// envMap returns decrypted env for injection (never logged).
-func (c *Controller) envMap(ctx context.Context, serviceID string) (map[string]string, error) {
+func (c *Controller) envMap(ctx context.Context, serviceID store.ServiceID) (map[string]string, error) {
 	vars, err := c.st.ListEnvVars(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -405,10 +387,7 @@ func (c *Controller) envMap(ctx context.Context, serviceID string) (map[string]s
 	return m, nil
 }
 
-// ---- Deploy ----
-
-// Deploy creates a new immutable release and reconciles it (building if git).
-func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Release, error) {
+func (c *Controller) Deploy(ctx context.Context, serviceID store.ServiceID) (*store.Release, error) {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -416,7 +395,7 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		return nil, err
 	}
 	rel := &store.Release{
-		ID:        NewID("rel"),
+		ID:        store.ReleaseID(NewID("rel")),
 		ServiceID: serviceID,
 		Source:    sv.Source,
 		Status:    store.ReleasePending,
@@ -438,7 +417,7 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 	c.event(ctx, serviceID, rel.ID, "deploy", "started", "release created")
 
 	if sv.Source == store.SourceGit {
-		logw := c.buildLogs.Writer(rel.ID)
+		logw := c.buildLogs.Writer(string(rel.ID))
 		res, berr := c.bld.Build(ctx, build.Request{
 			RepoURL:   sv.RepoURL,
 			GitRef:    sv.GitRef,
@@ -454,17 +433,17 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 				c.logf("mark build failure %s: %v", rel.ID, uerr)
 			}
 			c.event(bctx, serviceID, rel.ID, "deploy", "failed", "build failed: "+berr.Error())
-			c.buildLogs.Close(rel.ID)
+			c.buildLogs.Close(string(rel.ID))
 			return rel, berr
 		}
 		rel.GitCommit = res.GitCommit
 		rel.Status = store.ReleaseBuilt
 		if uerr := c.st.UpdateRelease(ctx, rel); uerr != nil {
-			c.buildLogs.Close(rel.ID)
+			c.buildLogs.Close(string(rel.ID))
 			c.event(context.WithoutCancel(ctx), serviceID, rel.ID, "deploy", "failed", uerr.Error())
 			return rel, uerr
 		}
-		c.buildLogs.Close(rel.ID)
+		c.buildLogs.Close(string(rel.ID))
 	}
 
 	snap, err := c.sealedEnvSnapshot(ctx, serviceID)
@@ -517,7 +496,7 @@ func (c *Controller) clearFailedRelease(ctx context.Context, sv *store.Service, 
 	}
 }
 
-func (c *Controller) sealedEnvSnapshot(ctx context.Context, serviceID string) (string, error) {
+func (c *Controller) sealedEnvSnapshot(ctx context.Context, serviceID store.ServiceID) (string, error) {
 	m, err := c.envMap(ctx, serviceID)
 	if err != nil {
 		return "", err
@@ -544,7 +523,6 @@ func (c *Controller) envFromSnapshot(snap string) (map[string]string, error) {
 	return m, nil
 }
 
-// buildIntent assembles the backend Intent for a service+release.
 func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *store.Release, env map[string]string) (backend.Intent, error) {
 	p, err := c.st.GetProject(ctx, sv.ProjectID)
 	if err != nil {
@@ -595,7 +573,6 @@ func (c *Controller) convergeRelease(ctx context.Context, sv *store.Service, rel
 	return c.be.Reconcile(ctx, intent)
 }
 
-// reconcileService ensures a domain exists (for web), builds intent and reconciles.
 func (c *Controller) reconcileService(ctx context.Context, sv *store.Service, rel *store.Release) error {
 	if rel.Status == store.ReleaseFailed || rel.Status == store.ReleasePending || rel.Status == store.ReleaseBuilding {
 		return fmt.Errorf("%w: release %s is not deployable", ErrValidation, rel.ID)
@@ -610,10 +587,6 @@ func (c *Controller) reconcileService(ctx context.Context, sv *store.Service, re
 	return c.promoteRelease(ctx, sv, rel)
 }
 
-// promoteRelease marks rel as the active release for sv (and the previous active
-// release inactive), persisting both. Idempotent: a no-op when rel is already the
-// active release and carries active status. Shared by the synchronous deploy path
-// and the self-heal reconcile loop so both converge the intent store identically.
 func (c *Controller) promoteRelease(ctx context.Context, sv *store.Service, rel *store.Release) error {
 	if rel.Status == store.ReleaseFailed || rel.Status == store.ReleasePending || rel.Status == store.ReleaseBuilding {
 		return fmt.Errorf("%w: release %s is not deployable", ErrValidation, rel.ID)
@@ -651,7 +624,6 @@ func (c *Controller) promoteRelease(ctx context.Context, sv *store.Service, rel 
 	return nil
 }
 
-// applyAttachments injects connection-string env vars for attached providers.
 func (c *Controller) applyAttachments(ctx context.Context, sv *store.Service, env map[string]string) error {
 	atts, err := c.st.ListAttachments(ctx, sv.ID)
 	if err != nil {
@@ -671,24 +643,21 @@ func (c *Controller) applyAttachments(ctx context.Context, sv *store.Service, en
 	return nil
 }
 
-// connectionString derives a service-to-service connection URL. Services reach
-// each other by container name over the project's bridge network. For databases
-// we compose a scheme-specific URL from the provider's env (user/pass/db).
 func (c *Controller) connectionString(ctx context.Context, provider *store.Service) (string, error) {
 	host := provider.Slug
 	penv, err := c.envMap(ctx, provider.ID)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(provider.Engine) {
-	case "postgres", "postgresql":
+	switch provider.Engine {
+	case store.EnginePostgres, store.EnginePostgresql:
 		user := orDef(penv["POSTGRES_USER"], "postgres")
 		pass := penv["POSTGRES_PASSWORD"]
 		db := orDef(penv["POSTGRES_DB"], user)
 		return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", user, pass, host, provider.ContainerPort, db), nil
-	case "redis":
+	case store.EngineRedis:
 		return fmt.Sprintf("redis://%s:%d", host, provider.ContainerPort), nil
-	case "mysql":
+	case store.EngineMySQL:
 		user := orDef(penv["MYSQL_USER"], "root")
 		pass := orDef(penv["MYSQL_PASSWORD"], penv["MYSQL_ROOT_PASSWORD"])
 		db := penv["MYSQL_DATABASE"]
@@ -705,7 +674,7 @@ func orDef(v, d string) string {
 	return v
 }
 
-func (c *Controller) Attach(ctx context.Context, serviceID, providerID, envKey string) error {
+func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, providerID store.ServiceID, envKey string) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	if serviceID == providerID {
@@ -730,7 +699,7 @@ func (c *Controller) Attach(ctx context.Context, serviceID, providerID, envKey s
 		}
 	}
 	if err := c.st.CreateAttachment(ctx, &store.Attachment{
-		ID:         NewID("att"),
+		ID:         store.AttachmentID(NewID("att")),
 		ServiceID:  serviceID,
 		ProviderID: providerID,
 		EnvKey:     envKey,
@@ -741,7 +710,7 @@ func (c *Controller) Attach(ctx context.Context, serviceID, providerID, envKey s
 	return c.restartIfDeployedLocked(ctx, serviceID)
 }
 
-func (c *Controller) Detach(ctx context.Context, sid, aid string) error {
+func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.AttachmentID) error {
 	unlock := c.lockService(sid)
 	defer unlock()
 	if _, err := c.st.GetService(ctx, sid); err != nil {
@@ -767,7 +736,7 @@ func (c *Controller) Detach(ctx context.Context, sid, aid string) error {
 	return c.restartIfDeployedLocked(ctx, sid)
 }
 
-func (c *Controller) ListAttachments(ctx context.Context, sid string) ([]*store.Attachment, error) {
+func (c *Controller) ListAttachments(ctx context.Context, sid store.ServiceID) ([]*store.Attachment, error) {
 	if _, err := c.st.GetService(ctx, sid); err != nil {
 		return nil, err
 	}
@@ -781,13 +750,13 @@ func (c *Controller) ListAttachments(ctx context.Context, sid string) ([]*store.
 	return atts, nil
 }
 
-func (c *Controller) RestartForConfig(ctx context.Context, serviceID string) error {
+func (c *Controller) RestartForConfig(ctx context.Context, serviceID store.ServiceID) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	return c.restartForConfigLocked(ctx, serviceID)
 }
 
-func (c *Controller) restartIfDeployedLocked(ctx context.Context, sid string) error {
+func (c *Controller) restartIfDeployedLocked(ctx context.Context, sid store.ServiceID) error {
 	sv, err := c.st.GetService(ctx, sid)
 	if err != nil {
 		return err
@@ -798,13 +767,13 @@ func (c *Controller) restartIfDeployedLocked(ctx context.Context, sid string) er
 	return c.restartForConfigLocked(ctx, sid)
 }
 
-func (c *Controller) restartForConfigLocked(ctx context.Context, sid string) error {
+func (c *Controller) restartForConfigLocked(ctx context.Context, sid store.ServiceID) error {
 	sv, err := c.st.GetService(ctx, sid)
 	if err != nil {
 		return err
 	}
 	var rel *store.Release
-	for _, rid := range []string{sv.DesiredReleaseID, sv.ActiveReleaseID} {
+	for _, rid := range []store.ReleaseID{sv.DesiredReleaseID, sv.ActiveReleaseID} {
 		if rid == "" {
 			continue
 		}
@@ -829,7 +798,7 @@ func (c *Controller) restartForConfigLocked(ctx context.Context, sid string) err
 	return nil
 }
 
-func (c *Controller) Scale(ctx context.Context, serviceID string, replicas int) error {
+func (c *Controller) Scale(ctx context.Context, serviceID store.ServiceID, replicas int) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	if replicas < 1 {
@@ -889,7 +858,7 @@ func (c *Controller) Scale(ctx context.Context, serviceID string, replicas int) 
 	return nil
 }
 
-func (c *Controller) Rollback(ctx context.Context, serviceID, releaseID string) error {
+func (c *Controller) Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -948,7 +917,7 @@ func (c *Controller) Rollback(ctx context.Context, serviceID, releaseID string) 
 	return nil
 }
 
-func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid, snapshot string) ([]*store.EnvVar, error) {
+func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid store.ServiceID, snapshot string) ([]*store.EnvVar, error) {
 	snap, err := c.envFromSnapshot(snapshot)
 	if err != nil {
 		return nil, err
@@ -974,7 +943,7 @@ func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid, snapshot stri
 			return nil, err
 		}
 		vars = append(vars, &store.EnvVar{
-			ID:        NewID("env"),
+			ID:        store.EnvVarID(NewID("env")),
 			ServiceID: sid,
 			Key:       k,
 			Sealed:    sealed,
@@ -985,9 +954,7 @@ func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid, snapshot stri
 	return vars, nil
 }
 
-// ResolveIntent satisfies backend.IntentResolver: builds the Intent for a prior
-// release using its env snapshot (config immutability).
-func (c *Controller) ResolveIntent(ctx context.Context, serviceID, releaseID string) (backend.Intent, error) {
+func (c *Controller) ResolveIntent(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) (backend.Intent, error) {
 	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
 		return backend.Intent{}, err
@@ -1012,8 +979,7 @@ func (c *Controller) ResolveIntent(ctx context.Context, serviceID, releaseID str
 	return c.buildIntent(ctx, sv, rel, env)
 }
 
-// Destroy removes a service's containers and routing, then deletes intent.
-func (c *Controller) Destroy(ctx context.Context, serviceID string) error {
+func (c *Controller) Destroy(ctx context.Context, serviceID store.ServiceID) error {
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	if _, err := c.st.GetService(ctx, serviceID); err != nil {
@@ -1072,9 +1038,9 @@ func (c *Controller) RecoverInterrupted(ctx context.Context) error {
 	return nil
 }
 
-func (c *Controller) event(ctx context.Context, serviceID, releaseID, kind, status, msg string) {
+func (c *Controller) event(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID, kind store.EventKind, status store.EventStatus, msg string) {
 	if err := c.st.CreateEvent(ctx, &store.DeployEvent{
-		ID:        NewID("evt"),
+		ID:        store.EventID(NewID("evt")),
 		ServiceID: serviceID,
 		ReleaseID: releaseID,
 		Kind:      kind,
@@ -1086,18 +1052,12 @@ func (c *Controller) event(ctx context.Context, serviceID, releaseID, kind, stat
 	}
 }
 
-// BuildLogs exposes the build log bus for SSE streaming.
 func (c *Controller) BuildLogs() *LogBus { return c.buildLogs }
 
-// Store exposes the underlying store for read endpoints.
 func (c *Controller) Store() store.Store { return c.st }
 
-// Backend exposes the backend for logs/metrics endpoints.
 func (c *Controller) Backend() backend.Backend { return c.be }
 
-// Reconcile loop ----------------------------------------------------------
-
-// Loop periodically re-asserts desired state (self-heal of routing/containers).
 type Loop struct {
 	c        *Controller
 	interval time.Duration
@@ -1105,12 +1065,10 @@ type Loop struct {
 	once     sync.Once
 }
 
-// NewLoop builds the reconcile loop.
 func NewLoop(c *Controller, interval time.Duration) *Loop {
 	return &Loop{c: c, interval: interval, stop: make(chan struct{})}
 }
 
-// Start runs the loop until Stop.
 func (l *Loop) Start(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(l.interval)
@@ -1128,7 +1086,6 @@ func (l *Loop) Start(ctx context.Context) {
 	}()
 }
 
-// Stop halts the loop.
 func (l *Loop) Stop() { l.once.Do(func() { close(l.stop) }) }
 
 func (l *Loop) tick(ctx context.Context) {

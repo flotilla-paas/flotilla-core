@@ -22,6 +22,7 @@ import (
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 const (
@@ -35,25 +36,22 @@ const (
 	labelConfig   = "flotilla.confighash"
 	labelManaged  = "flotilla.managed"
 	healthTimeout = 60 * time.Second
-	drainGrace    = 10 // seconds
+	drainGrace    = 10
 )
 
-// Upstreamer is the routing dependency (implemented by router.NginxManager).
 type Upstreamer interface {
-	UpdateService(serviceID string, hostnames []string, upstreams []string) error
-	RemoveService(serviceID string) error
+	UpdateService(sid store.ServiceID, hostnames []string, upstreams []string) error
+	RemoveService(sid store.ServiceID) error
 }
 
-// DockerBackend implements Backend against the local Docker Engine.
 type DockerBackend struct {
 	cli      *client.Client
 	router   Upstreamer
 	logf     func(string, ...any)
 	resolver IntentResolver
-	mu       sync.Mutex // serialize reconcile/scale per-process to keep nginx writes consistent
+	mu       sync.Mutex
 }
 
-// NewDockerBackend connects to the Docker Engine.
 func NewDockerBackend(router Upstreamer, logf func(string, ...any)) (*DockerBackend, error) {
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
@@ -69,8 +67,6 @@ func NewDockerBackend(router Upstreamer, logf func(string, ...any)) (*DockerBack
 }
 
 func (d *DockerBackend) Close() error { return d.cli.Close() }
-
-// ---- networking ----
 
 func (d *DockerBackend) ensureNetwork(ctx context.Context, name string) error {
 	list, err := d.cli.NetworkList(ctx, network.ListOptions{
@@ -88,8 +84,6 @@ func (d *DockerBackend) ensureNetwork(ctx context.Context, name string) error {
 	return err
 }
 
-// ---- helpers ----
-
 func configHash(env map[string]string, image string, port int, cmd []string) string {
 	keys := make([]string, 0, len(env))
 	for k := range env {
@@ -97,9 +91,13 @@ func configHash(env map[string]string, image string, port int, cmd []string) str
 	}
 	sort.Strings(keys)
 	h := sha256.New()
-	fmt.Fprintf(h, "img=%s;port=%d;cmd=%s;", image, port, strings.Join(cmd, " "))
+	if _, err := fmt.Fprintf(h, "img=%s;port=%d;cmd=%s;", image, port, strings.Join(cmd, " ")); err != nil {
+		return ""
+	}
 	for _, k := range keys {
-		fmt.Fprintf(h, "%s=%s;", k, env[k])
+		if _, err := fmt.Fprintf(h, "%s=%s;", k, env[k]); err != nil {
+			return ""
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
@@ -112,15 +110,15 @@ func envSlice(env map[string]string) []string {
 	return out
 }
 
-func (d *DockerBackend) listContainers(ctx context.Context, serviceID string, all bool) ([]types.Container, error) {
+func (d *DockerBackend) listContainers(ctx context.Context, sid store.ServiceID, all bool) ([]types.Container, error) {
 	return d.cli.ContainerList(ctx, container.ListOptions{
 		All:     all,
-		Filters: filters.NewArgs(filters.Arg("label", labelService+"="+serviceID)),
+		Filters: filters.NewArgs(filters.Arg("label", labelService+"="+string(sid))),
 	})
 }
 
-func (d *DockerBackend) containerIP(ctx context.Context, id, netName string) (string, error) {
-	insp, err := d.cli.ContainerInspect(ctx, id)
+func (d *DockerBackend) containerIP(ctx context.Context, cid ContainerID, netName string) (string, error) {
+	insp, err := d.cli.ContainerInspect(ctx, string(cid))
 	if err != nil {
 		return "", err
 	}
@@ -129,18 +127,17 @@ func (d *DockerBackend) containerIP(ctx context.Context, id, netName string) (st
 			return n.IPAddress, nil
 		}
 	}
-	return "", fmt.Errorf("no IP for container %s on network %s", id[:12], netName)
+	return "", fmt.Errorf("no IP for container %s on network %s", string(cid)[:12], netName)
 }
 
-// runReplica creates and starts one container for the given intent and index.
 func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, idx int) (string, error) {
 	name := fmt.Sprintf("flotilla_%s_%s_%s_%d", sanitizeName(in.ServiceSlug), releaseToken(in.ReleaseID), hash[:8], idx)
 	labels := map[string]string{
 		labelManaged: "true",
-		labelService: in.ServiceID,
+		labelService: string(in.ServiceID),
 		labelSlug:    in.ServiceSlug,
-		labelRelease: in.ReleaseID,
-		labelProject: in.ProjectID,
+		labelRelease: string(in.ReleaseID),
+		labelProject: string(in.ProjectID),
 		labelPort:    strconv.Itoa(in.ContainerPort),
 		labelHealth:  in.HealthPath,
 		labelHosts:   strings.Join(in.Hostnames, ","),
@@ -157,8 +154,7 @@ func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, 
 	hostCfg := &container.HostConfig{
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 	}
-	// Attach a stable network alias (the service slug) so sibling services can
-	// reach this one by name over the project bridge network (service discovery).
+
 	alias := sanitizeName(in.ServiceSlug)
 	netCfg := &network.NetworkingConfig{
 		EndpointsConfig: map[string]*network.EndpointSettings{
@@ -175,8 +171,7 @@ func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, 
 	return resp.ID, nil
 }
 
-// waitHealthy polls the container until the health check passes or times out.
-func (d *DockerBackend) waitHealthy(ctx context.Context, id, netName string, port int, path string) (string, error) {
+func (d *DockerBackend) waitHealthy(ctx context.Context, cid ContainerID, netName string, port int, path string) (string, error) {
 	deadline := time.Now().Add(healthTimeout)
 	if path == "" {
 		path = "/"
@@ -186,15 +181,15 @@ func (d *DockerBackend) waitHealthy(ctx context.Context, id, netName string, por
 	}
 	var lastErr error
 	for time.Now().Before(deadline) {
-		// Ensure container still running.
-		insp, err := d.cli.ContainerInspect(ctx, id)
+
+		insp, err := d.cli.ContainerInspect(ctx, string(cid))
 		if err != nil {
 			return "", err
 		}
 		if insp.State != nil && !insp.State.Running {
 			return "", fmt.Errorf("container exited during health check (status=%s)", insp.State.Status)
 		}
-		ip, err := d.containerIP(ctx, id, netName)
+		ip, err := d.containerIP(ctx, cid, netName)
 		if err != nil {
 			lastErr = err
 			time.Sleep(time.Second)
@@ -214,33 +209,41 @@ func (d *DockerBackend) waitHealthy(ctx context.Context, id, netName string, por
 
 func httpHealthy(ip string, port int, path string) bool {
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
-	// First ensure the TCP port is open.
+
 	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
 		return false
 	}
-	conn.Close()
-	// Then try an HTTP GET; accept any response < 500 as healthy.
+	if err := conn.Close(); err != nil {
+		return false
+	}
 	cl := &http.Client{Timeout: 3 * time.Second}
 	resp, err := cl.Get("http://" + addr + path)
 	if err != nil {
-		// Port is open but not HTTP (e.g. a raw TCP service) — treat open port as healthy.
 		return true
 	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			return
+		}
+	}()
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024)); err != nil {
+		return false
+	}
 	return resp.StatusCode < 500
 }
 
 func (d *DockerBackend) drainAndRemove(ctx context.Context, ids []string) {
 	grace := drainGrace
 	for _, id := range ids {
-		_ = d.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &grace})
-		_ = d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+		if err := d.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &grace}); err != nil {
+			d.logf("stop container %s: %v", shortID(id), err)
+		}
+		if err := d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil {
+			d.logf("remove container %s: %v", shortID(id), err)
+		}
 	}
 }
-
-// ---- Reconcile ----
 
 func (d *DockerBackend) Reconcile(ctx context.Context, in Intent) (ServiceState, error) {
 	d.mu.Lock()
@@ -280,10 +283,10 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 	var keptUps []string
 	keepCount := in.Replicas
 	for _, c := range existing {
-		if c.Labels[labelRelease] != in.ReleaseID || c.Labels[labelConfig] != hash || c.State != "running" {
+		if c.Labels[labelRelease] != string(in.ReleaseID) || c.Labels[labelConfig] != hash || c.State != "running" {
 			continue
 		}
-		ip, err := d.containerIP(ctx, c.ID, in.Network)
+		ip, err := d.containerIP(ctx, ContainerID(c.ID), in.Network)
 		if err != nil || !httpHealthy(ip, in.ContainerPort, defaultPath(in.HealthPath)) {
 			continue
 		}
@@ -313,7 +316,7 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 	}
 	usedIdx := map[int]bool{}
 	for _, c := range existing {
-		if c.Labels[labelRelease] != in.ReleaseID || c.Labels[labelConfig] != hash {
+		if c.Labels[labelRelease] != string(in.ReleaseID) || c.Labels[labelConfig] != hash {
 			continue
 		}
 		if idx := containerIndex(c); idx >= 0 {
@@ -321,7 +324,7 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 		}
 	}
 	need := in.Replicas - len(healthyCurrent)
-	d.logf("reconcile service=%s release=%s replicas=%d: keeping=%d starting=%d", in.ServiceID, shortID(in.ReleaseID), in.Replicas, len(healthyCurrent), need)
+	d.logf("reconcile service=%s release=%s replicas=%d: keeping=%d starting=%d", in.ServiceID, shortID(string(in.ReleaseID)), in.Replicas, len(healthyCurrent), need)
 	var newIDs []string
 	var newUps []string
 	for i := 0; i < need; i++ {
@@ -338,7 +341,7 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 		newIDs = append(newIDs, id)
 	}
 	for _, id := range newIDs {
-		ip, err := d.waitHealthy(ctx, id, in.Network, in.ContainerPort, in.HealthPath)
+		ip, err := d.waitHealthy(ctx, ContainerID(id), in.Network, in.ContainerPort, in.HealthPath)
 		if err != nil {
 			d.logf("reconcile service=%s ABORT: health check failed: %v", in.ServiceID, err)
 			d.drainAndRemove(ctx, newIDs)
@@ -373,7 +376,7 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 }
 
 func (d *DockerBackend) ensureImage(ctx context.Context, ref string) error {
-	// If the image exists locally, use it (covers locally-built release images).
+
 	_, _, err := d.cli.ImageInspectWithRaw(ctx, ref)
 	if err == nil {
 		return nil
@@ -383,29 +386,39 @@ func (d *DockerBackend) ensureImage(ctx context.Context, ref string) error {
 	if perr != nil {
 		return perr
 	}
-	defer rc.Close()
-	_, _ = io.Copy(io.Discard, rc)
+	defer func() {
+		if err := rc.Close(); err != nil {
+			return
+		}
+	}()
+	if _, err := io.Copy(io.Discard, rc); err != nil {
+		return err
+	}
 	return nil
 }
 
-func (d *DockerBackend) buildState(ctx context.Context, serviceID, releaseID string, cs []types.Container, ups []string, msg string) ServiceState {
-	st := ServiceState{ServiceID: serviceID, ReleaseID: releaseID, Upstreams: ups, Message: msg, Healthy: len(ups) > 0}
+func (d *DockerBackend) buildState(ctx context.Context, sid store.ServiceID, rid store.ReleaseID, cs []types.Container, ups []string, msg string) ServiceState {
+	st := ServiceState{ServiceID: sid, ReleaseID: rid, Upstreams: ups, Message: msg, Healthy: len(ups) > 0}
 	for _, c := range cs {
-		ip, _ := d.containerIP(ctx, c.ID, firstNetwork(c))
-		port, _ := strconv.Atoi(c.Labels[labelPort])
+		ip := ""
+		if gotIP, err := d.containerIP(ctx, ContainerID(c.ID), firstNetwork(c)); err == nil {
+			ip = gotIP
+		}
+		port := 0
+		if gotPort, err := strconv.Atoi(c.Labels[labelPort]); err == nil {
+			port = gotPort
+		}
 		st.Replicas = append(st.Replicas, ReplicaState{
-			ContainerID: shortID(c.ID),
+			ContainerID: ContainerID(shortID(ContainerID(c.ID))),
 			Name:        strings.TrimPrefix(firstName(c.Names), "/"),
 			IP:          ip,
 			Port:        port,
-			Status:      c.State,
+			Status:      ReplicaStatus(c.State),
 			Healthy:     c.State == "running",
 		})
 	}
 	return st
 }
-
-// ---- Scale ----
 
 func (d *DockerBackend) Scale(ctx context.Context, in Intent) error {
 	if in.Replicas < 1 {
@@ -417,34 +430,26 @@ func (d *DockerBackend) Scale(ctx context.Context, in Intent) error {
 	return err
 }
 
-// ---- Rollback ----
+type IntentResolver func(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) (Intent, error)
 
-// IntentResolver lets the backend fetch the full Intent for a prior release.
-// The controller sets this so Rollback honors the Backend interface signature
-// while still producing a correct, env-complete rollout.
-type IntentResolver func(ctx context.Context, serviceID, releaseID string) (Intent, error)
-
-// SetIntentResolver wires the resolver used by Rollback.
 func (d *DockerBackend) SetIntentResolver(r IntentResolver) { d.resolver = r }
 
-func (d *DockerBackend) Rollback(ctx context.Context, serviceID, releaseID string) error {
+func (d *DockerBackend) Rollback(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) error {
 	if d.resolver == nil {
 		return fmt.Errorf("rollback unavailable: no intent resolver configured")
 	}
-	in, err := d.resolver(ctx, serviceID, releaseID)
+	in, err := d.resolver(ctx, sid, rid)
 	if err != nil {
-		return fmt.Errorf("resolve release %s: %w", releaseID, err)
+		return fmt.Errorf("resolve release %s: %w", rid, err)
 	}
 	_, err = d.Reconcile(ctx, in)
 	return err
 }
 
-// ---- Destroy ----
-
-func (d *DockerBackend) Destroy(ctx context.Context, serviceID string) error {
+func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	existing, err := d.listContainers(ctx, serviceID, true)
+	existing, err := d.listContainers(ctx, sid, true)
 	if err != nil {
 		return err
 	}
@@ -453,53 +458,63 @@ func (d *DockerBackend) Destroy(ctx context.Context, serviceID string) error {
 		ids = append(ids, c.ID)
 	}
 	d.drainAndRemove(ctx, ids)
-	return d.router.RemoveService(serviceID)
+	return d.router.RemoveService(sid)
 }
 
-// ---- Logs ----
-
-func (d *DockerBackend) Logs(ctx context.Context, serviceID string, follow bool) (io.ReadCloser, error) {
-	cs, err := d.listContainers(ctx, serviceID, true)
+func (d *DockerBackend) Logs(ctx context.Context, sid store.ServiceID, follow bool) (io.ReadCloser, error) {
+	cs, err := d.listContainers(ctx, sid, true)
 	if err != nil {
 		return nil, err
 	}
 	if len(cs) == 0 {
-		return nil, fmt.Errorf("no containers for service %s", serviceID)
+		return nil, fmt.Errorf("no containers for service %s", sid)
 	}
 	pr, pw := io.Pipe()
 	var wg sync.WaitGroup
 	for _, c := range cs {
 		wg.Add(1)
 		name := strings.TrimPrefix(firstName(c.Names), "/")
-		go func(id, prefix string) {
+		go func(cid ContainerID, prefix string) {
 			defer wg.Done()
-			rc, err := d.cli.ContainerLogs(ctx, id, container.LogsOptions{
+			rc, err := d.cli.ContainerLogs(ctx, string(cid), container.LogsOptions{
 				ShowStdout: true, ShowStderr: true, Follow: follow, Tail: "200", Timestamps: false,
 			})
 			if err != nil {
-				fmt.Fprintf(pw, "[%s] log error: %v\n", prefix, err)
+				if _, writeErr := fmt.Fprintf(pw, "[%s] log error: %v\n", prefix, err); writeErr != nil {
+					return
+				}
 				return
 			}
-			defer rc.Close()
-			// Demux docker's multiplexed stream into a prefixed writer.
+			defer func() {
+				if err := rc.Close(); err != nil {
+					return
+				}
+			}()
 			pfx := &prefixWriter{w: pw, prefix: "[" + prefix + "] "}
-			_, _ = stdcopy.StdCopy(pfx, pfx, rc)
-		}(c.ID, name)
+			if _, err := stdcopy.StdCopy(pfx, pfx, rc); err != nil {
+				if _, writeErr := fmt.Fprintf(pw, "[%s] log stream error: %v\n", prefix, err); writeErr != nil {
+					return
+				}
+			}
+		}(ContainerID(c.ID), name)
 	}
-	go func() { wg.Wait(); pw.Close() }()
+	go func() {
+		wg.Wait()
+		if err := pw.Close(); err != nil {
+			return
+		}
+	}()
 	return pr, nil
 }
 
-// ---- Metrics ----
-
-func (d *DockerBackend) Metrics(ctx context.Context, serviceID string) (ResourceStats, error) {
-	cs, err := d.listContainers(ctx, serviceID, false)
+func (d *DockerBackend) Metrics(ctx context.Context, sid store.ServiceID) (ResourceStats, error) {
+	cs, err := d.listContainers(ctx, sid, false)
 	if err != nil {
 		return ResourceStats{}, err
 	}
-	out := ResourceStats{ServiceID: serviceID}
+	out := ResourceStats{ServiceID: sid}
 	for _, c := range cs {
-		rs, err := d.oneShotStats(ctx, c.ID)
+		rs, err := d.oneShotStats(ctx, ContainerID(c.ID))
 		if err != nil {
 			continue
 		}
@@ -537,12 +552,16 @@ type dockerStats struct {
 	} `json:"memory_stats"`
 }
 
-func (d *DockerBackend) oneShotStats(ctx context.Context, id string) (ReplicaStats, error) {
-	resp, err := d.cli.ContainerStatsOneShot(ctx, id)
+func (d *DockerBackend) oneShotStats(ctx context.Context, cid ContainerID) (ReplicaStats, error) {
+	resp, err := d.cli.ContainerStatsOneShot(ctx, string(cid))
 	if err != nil {
 		return ReplicaStats{}, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			return
+		}
+	}()
 	var s dockerStats
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
 		return ReplicaStats{}, err
@@ -562,14 +581,12 @@ func (d *DockerBackend) oneShotStats(ctx context.Context, id string) (ReplicaSta
 		memUsed -= s.MemoryStats.Stats.Cache
 	}
 	return ReplicaStats{
-		ContainerID:   shortID(id),
+		ContainerID:   ContainerID(shortID(cid)),
 		CPUPercent:    cpu,
 		MemUsedBytes:  memUsed,
 		MemLimitBytes: s.MemoryStats.Limit,
 	}, nil
 }
-
-// ---- small utilities ----
 
 type prefixWriter struct {
 	w      io.Writer
@@ -592,8 +609,8 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func releaseToken(releaseID string) string {
-	t := strings.TrimPrefix(releaseID, "rel_")
+func releaseToken(rid store.ReleaseID) string {
+	t := strings.TrimPrefix(string(rid), "rel_")
 	t = strings.ReplaceAll(t, "_", "")
 	if len(t) > 8 {
 		t = t[:8]
@@ -624,11 +641,12 @@ func firstNetwork(c types.Container) string {
 	return ""
 }
 
-func shortID(id string) string {
-	if len(id) > 12 {
-		return id[:12]
+func shortID[T ~string](id T) string {
+	s := string(id)
+	if len(s) > 12 {
+		return s[:12]
 	}
-	return id
+	return s
 }
 
 func sanitizeName(s string) string {

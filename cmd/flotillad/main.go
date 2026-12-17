@@ -1,5 +1,3 @@
-// Command flotillad is the Flotilla control plane: a single static binary that
-// runs the intent store, reconciler, execution backend, router and REST/SSE API.
 package main
 
 import (
@@ -28,14 +26,16 @@ func main() {
 	cfg := config.Default()
 	logf("starting; root=%s listen=%s", cfg.Root, cfg.ListenAddr)
 
-	// Intent store (SQLite behind the Store interface).
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		logger.Fatalf("open store: %v", err)
 	}
-	defer st.Close()
+	defer func() {
+		if err := st.Close(); err != nil {
+			logf("close store: %v", err)
+		}
+	}()
 
-	// Envelope-encryption sealer (master key file, 0600).
 	sealer, err := crypto.LoadOrCreateSealer(cfg.KeyPath)
 	if err != nil {
 		logger.Fatalf("sealer: %v", err)
@@ -55,14 +55,16 @@ func main() {
 		}
 	}
 
-	// Execution backend (Docker).
 	db, err := backend.NewDockerBackend(ng, logf)
 	if err != nil {
 		logger.Fatalf("docker backend: %v", err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			logf("close docker backend: %v", err)
+		}
+	}()
 
-	// Build service + controller.
 	bld := build.New()
 	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
 	ctrl.SetPublicSuffix(cfg.PublicSuffix)
@@ -71,14 +73,12 @@ func main() {
 		logf("recover interrupted releases: %v", err)
 	}
 
-	// Reconcile loop (self-heal / drift correction).
 	loop := reconciler.NewLoop(ctrl, 30*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	loop.Start(ctx)
 	defer loop.Stop()
 
-	// HTTP API.
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           api.New(ctrl).Handler(),
@@ -92,7 +92,6 @@ func main() {
 		}
 	}()
 
-	// Graceful shutdown.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig

@@ -24,15 +24,17 @@ func (stubBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.
 
 func (stubBackend) Scale(context.Context, backend.Intent) error { return nil }
 
-func (stubBackend) Logs(context.Context, string, bool) (io.ReadCloser, error) { return nil, nil }
+func (stubBackend) Logs(context.Context, store.ServiceID, bool) (io.ReadCloser, error) {
+	return nil, nil
+}
 
-func (stubBackend) Metrics(context.Context, string) (backend.ResourceStats, error) {
+func (stubBackend) Metrics(context.Context, store.ServiceID) (backend.ResourceStats, error) {
 	return backend.ResourceStats{}, nil
 }
 
-func (stubBackend) Rollback(context.Context, string, string) error { return nil }
+func (stubBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) error { return nil }
 
-func (stubBackend) Destroy(context.Context, string) error { return nil }
+func (stubBackend) Destroy(context.Context, store.ServiceID) error { return nil }
 
 func newTestAPI(t *testing.T) http.Handler {
 	t.Helper()

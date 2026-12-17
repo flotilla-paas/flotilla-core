@@ -11,22 +11,21 @@ import (
 	"time"
 )
 
-// Ingress talks to the Abacus platform to allocate public *.abacusai.cloud
-// hostnames via the addPersonalAgentComputerHostname API, using credentials
-// read from the IMDSv2 metadata service.
+type AgentComputerID string
+
 type Ingress struct {
 	apiBase   string
 	apiKey    string
-	pacID     string
+	pac       AgentComputerID
 	publicSfx string
 	hc        *http.Client
 }
 
 type metadata struct {
-	APIBaseURL string `json:"api_base_url"`
-	APIKey     string `json:"abacus_api_key"`
-	PacID      string `json:"personal_agent_computer_id"`
-	Ingress    struct {
+	APIBaseURL              string          `json:"api_base_url"`
+	APIKey                  string          `json:"abacus_api_key"`
+	PersonalAgentComputerID AgentComputerID `json:"personal_agent_computer_id"`
+	Ingress                 struct {
 		Port      int      `json:"port"`
 		Hostnames []string `json:"hostnames"`
 	} `json:"http_ingress_settings"`
@@ -67,7 +66,11 @@ func fetchMetadata() (*metadata, error) {
 	if err != nil {
 		return nil, fmt.Errorf("imds user-data: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			return
+		}
+	}()
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("imds user-data status %d", resp.StatusCode)
 	}
@@ -78,7 +81,6 @@ func fetchMetadata() (*metadata, error) {
 	return &m, nil
 }
 
-// NewIngress builds an Ingress client from VM metadata.
 func NewIngress(publicSuffix string) (*Ingress, error) {
 	m, err := fetchMetadata()
 	if err != nil {
@@ -87,13 +89,12 @@ func NewIngress(publicSuffix string) (*Ingress, error) {
 	return &Ingress{
 		apiBase:   m.APIBaseURL,
 		apiKey:    m.APIKey,
-		pacID:     m.PacID,
+		pac:       m.PersonalAgentComputerID,
 		publicSfx: publicSuffix,
 		hc:        &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
 
-// ExistingHostnames returns hostnames already routed to this VM.
 func ExistingHostnames() ([]string, error) {
 	m, err := fetchMetadata()
 	if err != nil {
@@ -102,13 +103,10 @@ func ExistingHostnames() ([]string, error) {
 	return m.Ingress.Hostnames, nil
 }
 
-// AllocateHostname registers a new <sub>.<publicSuffix> hostname for this VM and
-// returns the full hostname. Idempotent-ish: if the API reports it already
-// exists, the hostname is still returned.
 func (i *Ingress) AllocateHostname(ctx context.Context, sub string) (string, error) {
 	host := sub + "." + i.publicSfx
 	form := url.Values{}
-	form.Set("personalAgentComputerId", i.pacID)
+	form.Set("personalAgentComputerId", string(i.pac))
 	form.Set("hostname", host)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		i.apiBase+"/api/addPersonalAgentComputerHostname", strings.NewReader(form.Encode()))
@@ -121,12 +119,19 @@ func (i *Ingress) AllocateHostname(ctx context.Context, sub string) (string, err
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			return
+		}
+	}()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("addHostname read: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return "", fmt.Errorf("addHostname %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	// Accept both {"success":true,...} and already-exists responses.
+
 	var r struct {
 		Success bool   `json:"success"`
 		Error   string `json:"error"`

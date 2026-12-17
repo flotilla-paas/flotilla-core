@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
-// sseHeaders sets the standard SSE headers.
 func sseHeaders(w http.ResponseWriter) (http.Flusher, bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -19,13 +20,18 @@ func sseHeaders(w http.ResponseWriter) (http.Flusher, bool) {
 
 func sseEvent(w http.ResponseWriter, f http.Flusher, event, data string) {
 	if event != "" {
-		fmt.Fprintf(w, "event: %s\n", event)
+		if _, err := fmt.Fprintf(w, "event: %s\n", event); err != nil {
+			return
+		}
 	}
-	// Split multi-line data into separate data: lines per SSE spec.
 	for _, line := range splitLines(data) {
-		fmt.Fprintf(w, "data: %s\n", line)
+		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
+			return
+		}
 	}
-	fmt.Fprint(w, "\n")
+	if _, err := fmt.Fprint(w, "\n"); err != nil {
+		return
+	}
 	f.Flush()
 }
 
@@ -47,7 +53,6 @@ func splitLines(s string) []string {
 	return out
 }
 
-// logs streams aggregated container logs across replicas via SSE.
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") != "false"
 	f, ok := sseHeaders(w)
@@ -55,12 +60,16 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	rc, err := s.ctrl.Backend().Logs(r.Context(), r.PathValue("id"), follow)
+	rc, err := s.ctrl.Backend().Logs(r.Context(), store.ServiceID(r.PathValue("id")), follow)
 	if err != nil {
 		sseEvent(w, f, "error", err.Error())
 		return
 	}
-	defer rc.Close()
+	defer func() {
+		if err := rc.Close(); err != nil {
+			return
+		}
+	}()
 	sc := bufio.NewScanner(rc)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	done := r.Context().Done()
@@ -74,25 +83,28 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// metricsStream pushes CPU/mem metrics every 2s via SSE.
 func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
 	f, ok := sseHeaders(w)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	id := r.PathValue("id")
+	id := store.ServiceID(r.PathValue("id"))
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	done := r.Context().Done()
-	// Emit immediately, then every tick.
+
 	emit := func() bool {
 		st, err := s.ctrl.Backend().Metrics(r.Context(), id)
 		if err != nil {
 			sseEvent(w, f, "error", err.Error())
 			return false
 		}
-		b, _ := jsonMarshal(st)
+		b, err := jsonMarshal(st)
+		if err != nil {
+			sseEvent(w, f, "error", err.Error())
+			return false
+		}
 		sseEvent(w, f, "metrics", string(b))
 		return true
 	}
@@ -111,7 +123,6 @@ func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// buildLog streams a release's build output via SSE (buffer + live).
 func (s *Server) buildLog(w http.ResponseWriter, r *http.Request) {
 	f, ok := sseHeaders(w)
 	if !ok {

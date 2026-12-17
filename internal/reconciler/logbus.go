@@ -5,8 +5,6 @@ import (
 	"sync"
 )
 
-// LogBus fans out build-log lines to SSE subscribers and retains a buffer so
-// late subscribers see prior output. Keyed by release id.
 type LogBus struct {
 	mu       sync.Mutex
 	buffers  map[string][]byte
@@ -14,7 +12,6 @@ type LogBus struct {
 	finished map[string]bool
 }
 
-// NewLogBus constructs a LogBus.
 func NewLogBus() *LogBus {
 	return &LogBus{
 		buffers:  map[string][]byte{},
@@ -33,7 +30,6 @@ func (w busWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Writer returns an io.Writer that publishes to the bus under key.
 func (b *LogBus) Writer(key string) io.Writer { return busWriter{bus: b, key: key} }
 
 func (b *LogBus) publish(key string, p []byte) {
@@ -50,7 +46,6 @@ func (b *LogBus) publish(key string, p []byte) {
 	}
 }
 
-// Subscribe returns the buffered-so-far bytes, a live channel, and an unsubscribe.
 func (b *LogBus) Subscribe(key string) ([]byte, chan []byte, func(), bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -76,7 +71,6 @@ func (b *LogBus) Subscribe(key string) ([]byte, chan []byte, func(), bool) {
 	return hist, ch, unsub, false
 }
 
-// Close marks a build finished and notifies subscribers by closing channels.
 func (b *LogBus) Close(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

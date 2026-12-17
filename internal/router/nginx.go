@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 type NginxManager struct {
@@ -86,13 +88,13 @@ func (n *NginxManager) serverName(hostname string) string {
 	return hostname
 }
 
-func vhostFileName(serviceID string) string {
-	return "flotilla-svc-" + serviceID + ".conf"
+func vhostFileName(sid store.ServiceID) string {
+	return "flotilla-svc-" + string(sid) + ".conf"
 }
 
-func (n *NginxManager) renderVhost(sid string, hostnames, upstreams []string) string {
+func (n *NginxManager) renderVhost(sid store.ServiceID, hostnames, upstreams []string) string {
 	var b strings.Builder
-	up := "flotilla_" + sanitize(sid)
+	up := "flotilla_" + sanitize(string(sid))
 	fmt.Fprintf(&b, "# Managed by Flotilla. Service %s. DO NOT EDIT.\n", sid)
 	fmt.Fprintf(&b, "upstream %s {\n", up)
 	for _, u := range upstreams {
@@ -175,15 +177,15 @@ func (n *NginxManager) restoreFile(path string, old []byte, hadOld bool, name st
 	return removeIfExists(path)
 }
 
-func (n *NginxManager) UpdateService(serviceID string, hostnames []string, upstreams []string) error {
+func (n *NginxManager) UpdateService(sid store.ServiceID, hostnames []string, upstreams []string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(upstreams) == 0 || len(hostnames) == 0 {
-		return n.removeLocked(serviceID)
+		return n.removeLocked(sid)
 	}
-	name := vhostFileName(serviceID)
+	name := vhostFileName(sid)
 	file := filepath.Join(n.deployDir, name)
-	content := []byte(n.renderVhost(serviceID, hostnames, upstreams))
+	content := []byte(n.renderVhost(sid, hostnames, upstreams))
 	candidate := file + ".candidate"
 	if err := os.WriteFile(candidate, content, 0o644); err != nil {
 		return err
@@ -225,14 +227,14 @@ func (n *NginxManager) UpdateService(serviceID string, hostnames []string, upstr
 	return nil
 }
 
-func (n *NginxManager) RemoveService(serviceID string) error {
+func (n *NginxManager) RemoveService(sid store.ServiceID) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.removeLocked(serviceID)
+	return n.removeLocked(sid)
 }
 
-func (n *NginxManager) removeLocked(serviceID string) error {
-	name := vhostFileName(serviceID)
+func (n *NginxManager) removeLocked(sid store.ServiceID) error {
+	name := vhostFileName(sid)
 	file := filepath.Join(n.deployDir, name)
 	old, readErr := os.ReadFile(file)
 	hadOld := readErr == nil

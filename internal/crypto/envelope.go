@@ -1,10 +1,3 @@
-// Package crypto implements envelope encryption for secrets at rest.
-//
-// A random 32-byte master key (KEK) is stored in a key file outside the
-// database with 0600 permissions. Each secret value is encrypted with a
-// freshly generated 32-byte data key (DEK) using AES-256-GCM; the DEK itself
-// is then encrypted with the KEK (also AES-256-GCM). Both wrapped-DEK and
-// ciphertext are stored. Compromise of the DB alone never reveals plaintext.
 package crypto
 
 import (
@@ -20,14 +13,12 @@ import (
 	"strings"
 )
 
-const keySize = 32 // AES-256
+const keySize = 32
 
-// Sealer encrypts and decrypts secret values using envelope encryption.
 type Sealer struct {
 	kek []byte
 }
 
-// LoadOrCreateSealer reads the master key from path, creating it (0600) if absent.
 func LoadOrCreateSealer(path string) (*Sealer, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -42,12 +33,12 @@ func LoadOrCreateSealer(path string) (*Sealer, error) {
 	if !os.IsNotExist(err) {
 		return nil, err
 	}
-	// Create a new master key.
+
 	kek := make([]byte, keySize)
 	if _, err := io.ReadFull(rand.Reader, kek); err != nil {
 		return nil, err
 	}
-	// Write atomically with 0600 perms.
+
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, kek, 0o600); err != nil {
 		return nil, err
@@ -95,7 +86,6 @@ func gcmOpen(key []byte, b64 string) ([]byte, error) {
 	return g.Open(nil, nonce, ct, nil)
 }
 
-// Seal envelope-encrypts a plaintext value. Returns "wrappedDEK:ciphertext".
 func (s *Sealer) Seal(plaintext string) (string, error) {
 	dek := make([]byte, keySize)
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
@@ -112,7 +102,6 @@ func (s *Sealer) Seal(plaintext string) (string, error) {
 	return wrapped + ":" + ct, nil
 }
 
-// Open decrypts a value previously produced by Seal.
 func (s *Sealer) Open(sealed string) (string, error) {
 	parts := strings.SplitN(sealed, ":", 2)
 	if len(parts) != 2 {
