@@ -67,6 +67,9 @@ func (b *LogBus) Subscribe(key string) ([]byte, chan []byte, func(), bool) {
 	unsub := func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		if _, ok := b.subs[key][ch]; !ok {
+			return
+		}
 		delete(b.subs[key], ch)
 		close(ch)
 	}
@@ -77,6 +80,9 @@ func (b *LogBus) Subscribe(key string) ([]byte, chan []byte, func(), bool) {
 func (b *LogBus) Close(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.finished[key] {
+		return
+	}
 	b.finished[key] = true
 	for ch := range b.subs[key] {
 		close(ch)
