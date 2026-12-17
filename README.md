@@ -178,3 +178,7 @@ flotilla-core/
 ├── API.md                # complete REST + SSE reference with curl examples
 └── testrepo/             # small Node demo app used to verify Nixpacks builds
 ```
+
+## License
+
+Apache License 2.0. See [`LICENSE`](./LICENSE).
