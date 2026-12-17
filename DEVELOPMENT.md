@@ -15,6 +15,8 @@ for the HTTP contract.
 | nginx | 1.18+ (tested 1.31) | the VM's gateway on port 80 |
 | git | any | used by the git-source builder |
 | Nixpacks | 1.41.0 | `curl -fsSL https://nixpacks.com/install.sh \| sudo bash` — zero-config builds |
+| golangci-lint | v2.16.0 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0` — lint gate |
+| shellcheck | 0.9+ | `sudo apt-get install shellcheck` (or distro package) — shell gate |
 
 Install Go and Nixpacks on a new machine:
 
@@ -35,6 +37,7 @@ curl -fsSL https://nixpacks.com/install.sh | sudo bash
 export PATH=$PATH:/usr/local/go/bin
 cd /path/to/flotilla                        # or wherever you cloned the repo
 go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
+./verify.sh                                  # run the same gate CI runs
 ```
 
 ### Dependency pinning gotchas (IMPORTANT — do not "upgrade" blindly)

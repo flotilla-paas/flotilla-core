@@ -62,7 +62,8 @@ if ((${#shell_files[@]})); then
   if command -v shellcheck >/dev/null 2>&1; then
     shellcheck "${shell_files[@]}" || fail "shellcheck"
   else
-    printf 'warning: shellcheck not installed; skipped shellcheck\n' >&2
+    printf 'error: shellcheck not installed\n' >&2
+    fail "shellcheck"
   fi
 fi
 
