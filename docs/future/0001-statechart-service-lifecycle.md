@@ -1,6 +1,6 @@
 # 0001 — Statechart-driven service lifecycle
 
-Status: future idea, candidate for v1. Not required for v0 completion.
+Status: planned for the v1.0 lifecycle state machine workstream.
 
 ## Context
 
