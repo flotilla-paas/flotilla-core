@@ -172,7 +172,11 @@ flotilla-core/
 │                         # (generated per-service vhosts land under $FLOTILLA_ROOT/deploy)
 ├── data/                 # SQLite DB, secret.key (0600), flotillad.log   (runtime, git-ignored)
 ├── docs/
-│   └── ARCHITECTURE-v0.md # architecture contract for v0 (K3s seam, deferred items)
+│   ├── ARCHITECTURE-v0.md # architecture contract for v0 (K3s seam, deferred items)
+│   └── future/            # numbered future idea notes
+├── ROADMAP.md            # general direction and version links
+├── ROADMAP-v0.md         # v0 completion workstreams
+├── ROADMAP-v1.md         # v1 planning direction
 ├── README.md             # this file
 ├── DEVELOPMENT.md        # full build/run/extend guide — start here to continue dev
 ├── API.md                # complete REST + SSE reference with curl examples
