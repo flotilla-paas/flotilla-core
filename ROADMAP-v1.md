@@ -1,7 +1,9 @@
 # v1 Roadmap — Self-hosted operator experience and fleet
 
-Status: v1.0 scope settled; v1.x candidates tracked below. This is the concrete
-"how" for [`ROADMAP.md`](./ROADMAP.md); it depends on v0.0.0.
+Status: v1.0 scope and implementation contract settled in
+[`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md); v1.x candidates tracked below.
+This is the concrete "how" for [`ROADMAP.md`](./ROADMAP.md); it depends on
+v0.0.0.
 
 ## Goal
 
