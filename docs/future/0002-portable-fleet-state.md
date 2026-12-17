@@ -45,5 +45,6 @@ accounts/tokens, env/secrets, domains, and attachment intent.
 
 v1.0 can later add a single-VM encrypted control-plane export/restore once
 environments, auth, async operations, and persistent volumes exist. Multi-node
-placement, machine adoption, and service rehydration belong with the K3s fleet
-work.
+placement, machine adoption, and service rehydration belong with the multi-VM/
+fleet work (see
+[`0004-multi-vm-execution.md`](./0004-multi-vm-execution.md)).

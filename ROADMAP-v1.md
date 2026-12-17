@@ -110,8 +110,16 @@ routing, alerting, full traces, and multi-node K3s execution.
 
 Candidates, ordered after v1.0 unless pulled forward:
 
-- **Multi-node execution**: `K3sBackend` behind the Backend interface;
-  scheduling, rollout, service discovery, node/fleet views, and fleet health.
+- **Multi-VM execution (tentative v1.1)**: single control plane plus
+  outbound-connecting worker agents driving local Docker on registered VMs;
+  explicit placement first, single-VM remains the default; no HA control plane,
+  live stateful migration, or overlay networking. See
+  [`docs/future/0004-multi-vm-execution.md`](./docs/future/0004-multi-vm-execution.md).
+  `K3sBackend` remains a later backend option behind the same seam.
+- **Subsystem-by-subsystem statechart refactors (post-v1.1)**: extend the v1.0
+  pure transition-function model one stateful subsystem at a time after
+  multi-VM supplies real hierarchical/parallel state complexity. See
+  [`docs/future/0005-statechart-refactor-per-subsystem.md`](./docs/future/0005-statechart-refactor-per-subsystem.md).
 - **Portable fleet state**: encrypted backup/bootstrap bundle and restore
   workflow for cold-starting a platform or rehoming services onto new
   machines; see [`docs/future/0002-portable-fleet-state.md`](./docs/future/0002-portable-fleet-state.md).
@@ -145,7 +153,8 @@ explicit migrations rather than ad hoc changes:
 | Portable fleet backup/restore bootstrap | v1.x | Versioned, self-describing export format; no machine-specific state in intent |
 | Observability backend migration | v1.x | API history/stream interfaces separate from local storage |
 | Additional service types (worker/cron/static/function) | v1.x | Service type enum and backend intent boundaries kept extensible |
-| Docker single-VM → K3s fleet backend | v1.x | Backend interface + intent model remain the only execution boundary |
+| Multi-VM agents and placement | v1.1 (tentative) | Keep machine-specific IDs out of intent; backend seam owns placement/execution; single-VM default |
+| Docker single-VM → K3s fleet backend | v1.x+ | Backend interface + intent model remain the only execution boundary |
 | Deploy-only git remote / embedded git server | v1.x+ discussion | Keep build/deploy pipeline independent of source trigger; no code-host features |
 | HA Postgres, object storage, preview environments, autoscaling, billing | v1.x+ | Explicit versioned schema migrations and capability flags |
 
