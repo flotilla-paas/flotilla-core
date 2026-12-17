@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,25 +10,38 @@ import (
 	"sync"
 )
 
-// NginxManager generates per-service vhosts into the project deploy dir and
-// symlinks them into the nginx conf.d dir, then validates and reloads nginx.
 type NginxManager struct {
 	deployDir   string
 	confDir     string
 	publicSfx   string
 	internalSfx string
+	platform    bool
 	mu          sync.Mutex
 }
 
-// NewNginxManager constructs a manager and ensures the shared map file exists.
-func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string) (*NginxManager, error) {
+func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string, platform bool) (*NginxManager, error) {
+	absDeploy, err := filepath.Abs(deployDir)
+	if err != nil {
+		return nil, err
+	}
+	absConf, err := filepath.Abs(confDir)
+	if err != nil {
+		return nil, err
+	}
 	n := &NginxManager{
-		deployDir:   deployDir,
-		confDir:     confDir,
+		deployDir:   absDeploy,
+		confDir:     absConf,
 		publicSfx:   publicSuffix,
 		internalSfx: internalSuffix,
+		platform:    platform,
 	}
 	if err := os.MkdirAll(deployDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(absDeploy, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(absConf, 0o755); err != nil {
 		return nil, err
 	}
 	if err := n.ensureMap(); err != nil {
@@ -36,7 +50,6 @@ func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string) (*
 	return n, nil
 }
 
-// ensureMap writes the shared $connection_upgrade map (required for WebSocket).
 func (n *NginxManager) ensureMap() error {
 	mapFile := filepath.Join(n.deployDir, "flotilla-maps.conf")
 	content := "# Managed by Flotilla. Shared map for WebSocket upgrades.\n" +
@@ -47,20 +60,26 @@ func (n *NginxManager) ensureMap() error {
 	return n.symlink(mapFile, "flotilla-maps.conf")
 }
 
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (n *NginxManager) symlink(src, name string) error {
 	dst := filepath.Join(n.confDir, name)
-	_ = os.Remove(dst)
+	if err := removeIfExists(dst); err != nil {
+		return fmt.Errorf("remove %s: %w", dst, err)
+	}
 	if err := os.Symlink(src, dst); err != nil {
 		return fmt.Errorf("symlink %s: %w", dst, err)
 	}
 	return nil
 }
 
-// serverName derives the nginx server_name for a public hostname per the
-// native-hostname convention (first label + internal suffix); custom domains
-// keep their full name.
 func (n *NginxManager) serverName(hostname string) string {
-	if strings.HasSuffix(hostname, "."+n.publicSfx) {
+	if n.platform && strings.HasSuffix(hostname, "."+n.publicSfx) {
 		label := strings.SplitN(hostname, ".", 2)[0]
 		return label + "." + n.internalSfx
 	}
@@ -71,42 +90,34 @@ func vhostFileName(serviceID string) string {
 	return "flotilla-svc-" + serviceID + ".conf"
 }
 
-// UpdateService (re)writes the vhost for a service with the given upstream
-// addresses (ip:port) and hostnames, then validates and reloads nginx.
-// The upstream swap is atomic from nginx's perspective (reload is graceful).
-func (n *NginxManager) UpdateService(serviceID string, hostnames []string, upstreams []string) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if len(upstreams) == 0 || len(hostnames) == 0 {
-		// Nothing to route; remove any existing vhost.
-		return n.removeLocked(serviceID)
-	}
-
+func (n *NginxManager) renderVhost(sid string, hostnames, upstreams []string) string {
 	var b strings.Builder
-	up := "flotilla_" + sanitize(serviceID)
-	fmt.Fprintf(&b, "# Managed by Flotilla. Service %s. DO NOT EDIT.\n", serviceID)
+	up := "flotilla_" + sanitize(sid)
+	fmt.Fprintf(&b, "# Managed by Flotilla. Service %s. DO NOT EDIT.\n", sid)
 	fmt.Fprintf(&b, "upstream %s {\n", up)
 	for _, u := range upstreams {
 		fmt.Fprintf(&b, "    server %s max_fails=2 fail_timeout=5s;\n", u)
 	}
 	b.WriteString("}\n\n")
-
 	for _, h := range hostnames {
 		sn := n.serverName(h)
-		isCustom := !strings.HasSuffix(h, "."+n.publicSfx)
 		b.WriteString("server {\n")
 		b.WriteString("    listen 80;\n")
 		fmt.Fprintf(&b, "    server_name %s;\n", sn)
 		b.WriteString("    location / {\n")
 		fmt.Fprintf(&b, "        proxy_pass http://%s;\n", up)
-		if isCustom {
-			b.WriteString("        proxy_set_header Host $host;\n")
-		} else {
+		if n.platform && strings.HasSuffix(h, "."+n.publicSfx) {
 			b.WriteString("        proxy_set_header Host $http_x_original_host;\n")
+		} else {
+			b.WriteString("        proxy_set_header Host $host;\n")
 		}
 		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
 		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n")
+		if n.platform {
+			b.WriteString("        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n")
+		} else {
+			b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		}
 		b.WriteString("        proxy_http_version 1.1;\n")
 		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
 		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
@@ -114,18 +125,106 @@ func (n *NginxManager) UpdateService(serviceID string, hostnames []string, upstr
 		b.WriteString("    }\n")
 		b.WriteString("}\n\n")
 	}
-
-	file := filepath.Join(n.deployDir, vhostFileName(serviceID))
-	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	if err := n.symlink(file, vhostFileName(serviceID)); err != nil {
-		return err
-	}
-	return n.testAndReload()
+	return b.String()
 }
 
-// RemoveService removes a service's vhost and reloads nginx.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		if rmErr := os.Remove(tmp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("%w (cleanup: %v)", err, rmErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func (n *NginxManager) validateCandidate(path string) error {
+	wrapper := filepath.Join(n.deployDir, "flotilla-nginx-test.conf")
+	mapFile := filepath.Join(n.deployDir, "flotilla-maps.conf")
+	content := fmt.Sprintf("events {}\nhttp {\n include %q;\n include %q;\n}\n", mapFile, path)
+	if err := os.WriteFile(wrapper, []byte(content), 0o644); err != nil {
+		return err
+	}
+	out, err := exec.Command("nginx", "-t", "-c", wrapper).CombinedOutput()
+	if rmErr := os.Remove(wrapper); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		if err != nil {
+			return fmt.Errorf("nginx -t failed: %s (cleanup: %v)", strings.TrimSpace(string(out)), rmErr)
+		}
+		return fmt.Errorf("cleanup nginx test config: %w", rmErr)
+	}
+	if err != nil {
+		return fmt.Errorf("nginx -t failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (n *NginxManager) restoreFile(path string, old []byte, hadOld bool, name string) error {
+	if hadOld {
+		if err := writeFileAtomic(path, old); err != nil {
+			return err
+		}
+		return n.symlink(path, name)
+	}
+	if err := removeIfExists(filepath.Join(n.confDir, name)); err != nil {
+		return err
+	}
+	return removeIfExists(path)
+}
+
+func (n *NginxManager) UpdateService(serviceID string, hostnames []string, upstreams []string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(upstreams) == 0 || len(hostnames) == 0 {
+		return n.removeLocked(serviceID)
+	}
+	name := vhostFileName(serviceID)
+	file := filepath.Join(n.deployDir, name)
+	content := []byte(n.renderVhost(serviceID, hostnames, upstreams))
+	candidate := file + ".candidate"
+	if err := os.WriteFile(candidate, content, 0o644); err != nil {
+		return err
+	}
+	if err := n.validateCandidate(candidate); err != nil {
+		if rmErr := os.Remove(candidate); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("%w (cleanup: %v)", err, rmErr)
+		}
+		return err
+	}
+	if err := removeIfExists(candidate); err != nil {
+		return err
+	}
+	old, readErr := os.ReadFile(file)
+	hadOld := readErr == nil
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	if err := writeFileAtomic(file, content); err != nil {
+		return err
+	}
+	if err := n.symlink(file, name); err != nil {
+		restoreErr := n.restoreFile(file, old, hadOld, name)
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restore: %v)", err, restoreErr)
+		}
+		return err
+	}
+	if err := n.testAndReload(); err != nil {
+		restoreErr := n.restoreFile(file, old, hadOld, name)
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restore: %v)", err, restoreErr)
+		}
+		if reloadErr := n.testAndReload(); reloadErr != nil {
+			return fmt.Errorf("%w (restore reload: %v)", err, reloadErr)
+		}
+		return err
+	}
+	return nil
+}
+
 func (n *NginxManager) RemoveService(serviceID string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -134,9 +233,39 @@ func (n *NginxManager) RemoveService(serviceID string) error {
 
 func (n *NginxManager) removeLocked(serviceID string) error {
 	name := vhostFileName(serviceID)
-	_ = os.Remove(filepath.Join(n.confDir, name))
-	_ = os.Remove(filepath.Join(n.deployDir, name))
-	return n.testAndReload()
+	file := filepath.Join(n.deployDir, name)
+	old, readErr := os.ReadFile(file)
+	hadOld := readErr == nil
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	link := filepath.Join(n.confDir, name)
+	_, linkErr := os.Lstat(link)
+	if linkErr != nil && !errors.Is(linkErr, os.ErrNotExist) {
+		return linkErr
+	}
+	if !hadOld && linkErr != nil {
+		return nil
+	}
+	if linkErr == nil {
+		if err := removeIfExists(link); err != nil {
+			return err
+		}
+	}
+	if err := removeIfExists(file); err != nil {
+		return err
+	}
+	if err := n.testAndReload(); err != nil {
+		restoreErr := n.restoreFile(file, old, hadOld, name)
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restore: %v)", err, restoreErr)
+		}
+		if reloadErr := n.testAndReload(); reloadErr != nil {
+			return fmt.Errorf("%w (restore reload: %v)", err, reloadErr)
+		}
+		return err
+	}
+	return nil
 }
 
 func (n *NginxManager) testAndReload() error {
@@ -144,7 +273,6 @@ func (n *NginxManager) testAndReload() error {
 		return fmt.Errorf("nginx -t failed: %s", strings.TrimSpace(string(out)))
 	}
 	if out, err := exec.Command("systemctl", "reload", "nginx").CombinedOutput(); err != nil {
-		// Fallback to signal-based reload if systemctl is unavailable.
 		if out2, err2 := exec.Command("nginx", "-s", "reload").CombinedOutput(); err2 != nil {
 			return fmt.Errorf("nginx reload failed: %s / %s", strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 		}

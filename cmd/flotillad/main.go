@@ -11,14 +11,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/flotilla/flotilla/internal/api"
-	"github.com/flotilla/flotilla/internal/backend"
-	"github.com/flotilla/flotilla/internal/build"
-	"github.com/flotilla/flotilla/internal/config"
-	"github.com/flotilla/flotilla/internal/crypto"
-	"github.com/flotilla/flotilla/internal/reconciler"
-	"github.com/flotilla/flotilla/internal/router"
-	"github.com/flotilla/flotilla/internal/store"
+	"github.com/flotilla-paas/flotilla-core/internal/api"
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
+	"github.com/flotilla-paas/flotilla-core/internal/build"
+	"github.com/flotilla-paas/flotilla-core/internal/config"
+	"github.com/flotilla-paas/flotilla-core/internal/crypto"
+	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
+	"github.com/flotilla-paas/flotilla-core/internal/router"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 func main() {
@@ -41,15 +41,18 @@ func main() {
 		logger.Fatalf("sealer: %v", err)
 	}
 
-	// Router (nginx vhost manager + hostname allocation).
-	ng, err := router.NewNginxManager(cfg.DeployDir, cfg.NginxConfDir, cfg.PublicSuffix, cfg.InternalSuffix)
+	platformIngress := cfg.IngressMode == "platform"
+	ng, err := router.NewNginxManager(cfg.DeployDir, cfg.NginxConfDir, cfg.PublicSuffix, cfg.InternalSuffix, platformIngress)
 	if err != nil {
 		logger.Fatalf("nginx manager: %v", err)
 	}
-	ingress, err := router.NewIngress(cfg.PublicSuffix)
-	if err != nil {
-		logf("WARNING: ingress (hostname allocation) unavailable: %v", err)
-		ingress = nil
+	var ingress *router.Ingress
+	if platformIngress {
+		ingress, err = router.NewIngress(cfg.PublicSuffix)
+		if err != nil {
+			logf("WARNING: platform ingress unavailable; using %s hostnames: %v", cfg.PublicSuffix, err)
+			ingress = nil
+		}
 	}
 
 	// Execution backend (Docker).
@@ -62,7 +65,11 @@ func main() {
 	// Build service + controller.
 	bld := build.New()
 	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
+	ctrl.SetPublicSuffix(cfg.PublicSuffix)
 	db.SetIntentResolver(ctrl.ResolveIntent)
+	if err := ctrl.RecoverInterrupted(context.Background()); err != nil {
+		logf("recover interrupted releases: %v", err)
+	}
 
 	// Reconcile loop (self-heal / drift correction).
 	loop := reconciler.NewLoop(ctrl, 30*time.Second)
@@ -92,5 +99,7 @@ func main() {
 	logf("shutting down")
 	shctx, shcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shcancel()
-	_ = srv.Shutdown(shctx)
+	if err := srv.Shutdown(shctx); err != nil {
+		logf("shutdown: %v", err)
+	}
 }

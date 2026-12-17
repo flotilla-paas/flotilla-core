@@ -134,10 +134,7 @@ func (d *DockerBackend) containerIP(ctx context.Context, id, netName string) (st
 
 // runReplica creates and starts one container for the given intent and index.
 func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, idx int) (string, error) {
-	name := fmt.Sprintf("flotilla_%s_%s_%d", sanitizeName(in.ServiceSlug), releaseToken(in.ReleaseID), idx)
-	// Remove any stale container with the same name.
-	_ = d.cli.ContainerRemove(ctx, name, container.RemoveOptions{Force: true})
-
+	name := fmt.Sprintf("flotilla_%s_%s_%s_%d", sanitizeName(in.ServiceSlug), releaseToken(in.ReleaseID), hash[:8], idx)
 	labels := map[string]string{
 		labelManaged: "true",
 		labelService: in.ServiceID,
@@ -248,93 +245,131 @@ func (d *DockerBackend) drainAndRemove(ctx context.Context, ids []string) {
 func (d *DockerBackend) Reconcile(ctx context.Context, in Intent) (ServiceState, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.reconcileLocked(ctx, in)
+}
 
-	hash := configHash(in.Env, in.Image, in.ContainerPort, in.Command)
-	if in.Replicas <= 0 {
-		in.Replicas = 1
+func containerIndex(c types.Container) int {
+	name := strings.TrimPrefix(firstName(c.Names), "/")
+	parts := strings.Split(name, "_")
+	if len(parts) < 2 {
+		return -1
 	}
+	idx, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		return -1
+	}
+	return idx
+}
 
+func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (ServiceState, error) {
+	if in.Replicas < 1 {
+		return ServiceState{}, fmt.Errorf("replicas must be >= 1")
+	}
+	hash := configHash(in.Env, in.Image, in.ContainerPort, in.Command)
 	if err := d.ensureNetwork(ctx, in.Network); err != nil {
 		return ServiceState{}, fmt.Errorf("ensure network: %w", err)
 	}
-
-	// Pull image if it's not a locally-built release image and not present.
 	if err := d.ensureImage(ctx, in.Image); err != nil {
 		return ServiceState{}, fmt.Errorf("ensure image %s: %w", in.Image, err)
 	}
-
 	existing, err := d.listContainers(ctx, in.ServiceID, true)
 	if err != nil {
 		return ServiceState{}, err
 	}
-
-	// Fast path: desired release already running healthy with matching config & count.
-	var current []types.Container
+	var healthyCurrent []types.Container
+	var keptUps []string
+	keepCount := in.Replicas
 	for _, c := range existing {
-		if c.Labels[labelRelease] == in.ReleaseID && c.Labels[labelConfig] == hash && c.State == "running" {
-			current = append(current, c)
+		if c.Labels[labelRelease] != in.ReleaseID || c.Labels[labelConfig] != hash || c.State != "running" {
+			continue
+		}
+		ip, err := d.containerIP(ctx, c.ID, in.Network)
+		if err != nil || !httpHealthy(ip, in.ContainerPort, defaultPath(in.HealthPath)) {
+			continue
+		}
+		if len(healthyCurrent) < keepCount {
+			healthyCurrent = append(healthyCurrent, c)
+			keptUps = append(keptUps, net.JoinHostPort(ip, strconv.Itoa(in.ContainerPort)))
 		}
 	}
-	if len(current) == in.Replicas {
-		ups, healthy := d.collectUpstreams(ctx, current, in.Network, in.ContainerPort, in.HealthPath)
-		if healthy {
-			if err := d.router.UpdateService(in.ServiceID, in.Hostnames, ups); err != nil {
-				return ServiceState{}, fmt.Errorf("route: %w", err)
+	kept := map[string]bool{}
+	for _, c := range healthyCurrent {
+		kept[c.ID] = true
+	}
+	if len(healthyCurrent) == in.Replicas {
+		if err := d.router.UpdateService(in.ServiceID, in.Hostnames, keptUps); err != nil {
+			return ServiceState{}, fmt.Errorf("route: %w", err)
+		}
+		var stale []string
+		for _, c := range existing {
+			if !kept[c.ID] {
+				stale = append(stale, c.ID)
 			}
-			return d.buildState(ctx, in.ServiceID, in.ReleaseID, current, ups, "already converged"), nil
 		}
+		if len(stale) > 0 {
+			d.drainAndRemove(ctx, stale)
+		}
+		return d.buildState(ctx, in.ServiceID, in.ReleaseID, healthyCurrent, keptUps, "already converged"), nil
 	}
-
-	// Old containers = everything NOT matching the desired (release,hash).
-	oldIDs := []string{}
+	usedIdx := map[int]bool{}
 	for _, c := range existing {
 		if c.Labels[labelRelease] != in.ReleaseID || c.Labels[labelConfig] != hash {
-			oldIDs = append(oldIDs, c.ID)
+			continue
+		}
+		if idx := containerIndex(c); idx >= 0 {
+			usedIdx[idx] = true
 		}
 	}
-	// Also clear any partial/stale desired containers to start clean.
-	for _, c := range current {
-		oldIDs = append(oldIDs, c.ID)
-	}
-
-	// Roll out new containers.
-	d.logf("reconcile service=%s release=%s replicas=%d: starting new containers", in.ServiceID, shortID(in.ReleaseID), in.Replicas)
+	need := in.Replicas - len(healthyCurrent)
+	d.logf("reconcile service=%s release=%s replicas=%d: keeping=%d starting=%d", in.ServiceID, shortID(in.ReleaseID), in.Replicas, len(healthyCurrent), need)
 	var newIDs []string
-	var upstreams []string
-	for i := 0; i < in.Replicas; i++ {
-		id, err := d.runReplica(ctx, in, hash, i)
+	var newUps []string
+	for i := 0; i < need; i++ {
+		idx := 0
+		for usedIdx[idx] {
+			idx++
+		}
+		usedIdx[idx] = true
+		id, err := d.runReplica(ctx, in, hash, idx)
 		if err != nil {
-			d.drainAndRemove(ctx, newIDs) // abort: remove partial rollout
-			return ServiceState{}, fmt.Errorf("start replica %d: %w", i, err)
+			d.drainAndRemove(ctx, newIDs)
+			return ServiceState{}, fmt.Errorf("start replica %d: %w", idx, err)
 		}
 		newIDs = append(newIDs, id)
 	}
-
-	// Health gate.
 	for _, id := range newIDs {
 		ip, err := d.waitHealthy(ctx, id, in.Network, in.ContainerPort, in.HealthPath)
 		if err != nil {
 			d.logf("reconcile service=%s ABORT: health check failed: %v", in.ServiceID, err)
-			d.drainAndRemove(ctx, newIDs) // abort new rollout, keep last-good serving
+			d.drainAndRemove(ctx, newIDs)
 			return ServiceState{}, fmt.Errorf("health gate failed, aborted (last-good preserved): %w", err)
 		}
-		upstreams = append(upstreams, net.JoinHostPort(ip, strconv.Itoa(in.ContainerPort)))
+		newUps = append(newUps, net.JoinHostPort(ip, strconv.Itoa(in.ContainerPort)))
 	}
-
-	// Atomically swap the nginx upstream to the new containers.
-	if err := d.router.UpdateService(in.ServiceID, in.Hostnames, upstreams); err != nil {
+	allUps := append(append([]string{}, keptUps...), newUps...)
+	if err := d.router.UpdateService(in.ServiceID, in.Hostnames, allUps); err != nil {
 		d.drainAndRemove(ctx, newIDs)
 		return ServiceState{}, fmt.Errorf("route swap: %w", err)
 	}
-
-	// Drain and remove the old release's containers.
+	newSet := map[string]bool{}
+	for _, id := range newIDs {
+		newSet[id] = true
+	}
+	var oldIDs []string
+	for _, c := range existing {
+		if !kept[c.ID] && !newSet[c.ID] {
+			oldIDs = append(oldIDs, c.ID)
+		}
+	}
 	if len(oldIDs) > 0 {
 		d.logf("reconcile service=%s: draining %d old container(s)", in.ServiceID, len(oldIDs))
 		d.drainAndRemove(ctx, oldIDs)
 	}
-
-	running, _ := d.listContainers(ctx, in.ServiceID, false)
-	return d.buildState(ctx, in.ServiceID, in.ReleaseID, running, upstreams, "rolling deploy complete"), nil
+	running, err := d.listContainers(ctx, in.ServiceID, false)
+	if err != nil {
+		return ServiceState{}, err
+	}
+	return d.buildState(ctx, in.ServiceID, in.ReleaseID, running, allUps, "rolling deploy complete"), nil
 }
 
 func (d *DockerBackend) ensureImage(ctx context.Context, ref string) error {
@@ -351,27 +386,6 @@ func (d *DockerBackend) ensureImage(ctx context.Context, ref string) error {
 	defer rc.Close()
 	_, _ = io.Copy(io.Discard, rc)
 	return nil
-}
-
-func (d *DockerBackend) collectUpstreams(ctx context.Context, cs []types.Container, netName string, port int, health string) ([]string, bool) {
-	var ups []string
-	healthy := true
-	for _, c := range cs {
-		ip, err := d.containerIP(ctx, c.ID, netName)
-		if err != nil {
-			healthy = false
-			continue
-		}
-		if !httpHealthy(ip, port, defaultPath(health)) {
-			healthy = false
-			continue
-		}
-		ups = append(ups, net.JoinHostPort(ip, strconv.Itoa(port)))
-	}
-	if len(ups) == 0 {
-		healthy = false
-	}
-	return ups, healthy
 }
 
 func (d *DockerBackend) buildState(ctx context.Context, serviceID, releaseID string, cs []types.Container, ups []string, msg string) ServiceState {
@@ -393,79 +407,14 @@ func (d *DockerBackend) buildState(ctx context.Context, serviceID, releaseID str
 
 // ---- Scale ----
 
-func (d *DockerBackend) Scale(ctx context.Context, serviceID string, replicas int) error {
+func (d *DockerBackend) Scale(ctx context.Context, in Intent) error {
+	if in.Replicas < 1 {
+		return fmt.Errorf("replicas must be >= 1")
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if replicas < 0 {
-		return fmt.Errorf("replicas must be >= 0")
-	}
-	existing, err := d.listContainers(ctx, serviceID, true)
-	if err != nil {
-		return err
-	}
-	if len(existing) == 0 {
-		return fmt.Errorf("service %s has no running release to scale", serviceID)
-	}
-	// Use an existing container as the template.
-	tmpl, err := d.cli.ContainerInspect(ctx, existing[0].ID)
-	if err != nil {
-		return err
-	}
-	labels := tmpl.Config.Labels
-	port, _ := strconv.Atoi(labels[labelPort])
-	netName := ""
-	if tmpl.NetworkSettings != nil {
-		for n := range tmpl.NetworkSettings.Networks {
-			netName = n
-			break
-		}
-	}
-	in := Intent{
-		ServiceID:     serviceID,
-		ServiceSlug:   labels[labelSlug],
-		ProjectID:     labels[labelProject],
-		ReleaseID:     labels[labelRelease],
-		Image:         tmpl.Config.Image,
-		Replicas:      replicas,
-		Env:           parseEnv(tmpl.Config.Env),
-		Network:       netName,
-		ContainerPort: port,
-		HealthPath:    labels[labelHealth],
-		Hostnames:     splitNonEmpty(labels[labelHosts], ","),
-	}
-	hash := labels[labelConfig]
-
-	// Keep only running containers of the active release/hash.
-	active := []types.Container{}
-	for _, c := range existing {
-		if c.Labels[labelRelease] == in.ReleaseID && c.Labels[labelConfig] == hash && c.State == "running" {
-			active = append(active, c)
-		}
-	}
-
-	if replicas > len(active) {
-		for i := len(active); i < replicas; i++ {
-			id, err := d.runReplica(ctx, in, hash, i)
-			if err != nil {
-				return err
-			}
-			if _, err := d.waitHealthy(ctx, id, in.Network, in.ContainerPort, in.HealthPath); err != nil {
-				d.drainAndRemove(ctx, []string{id})
-				return fmt.Errorf("new replica unhealthy: %w", err)
-			}
-		}
-	} else if replicas < len(active) {
-		remove := []string{}
-		for _, c := range active[replicas:] {
-			remove = append(remove, c.ID)
-		}
-		d.drainAndRemove(ctx, remove)
-	}
-
-	// Rebuild upstream from remaining healthy containers.
-	running, _ := d.listContainers(ctx, serviceID, false)
-	ups, _ := d.collectUpstreams(ctx, running, in.Network, in.ContainerPort, in.HealthPath)
-	return d.router.UpdateService(serviceID, in.Hostnames, ups)
+	_, err := d.reconcileLocked(ctx, in)
+	return err
 }
 
 // ---- Rollback ----
@@ -643,32 +592,6 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func parseEnv(env []string) map[string]string {
-	m := make(map[string]string, len(env))
-	for _, e := range env {
-		kv := strings.SplitN(e, "=", 2)
-		if len(kv) == 2 {
-			m[kv[0]] = kv[1]
-		}
-	}
-	return m
-}
-
-func splitNonEmpty(s, sep string) []string {
-	if s == "" {
-		return nil
-	}
-	var out []string
-	for _, p := range strings.Split(s, sep) {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// releaseToken produces a short alphanumeric token from a release id for use
-// in container names (no underscores, so names stay parseable/readable).
 func releaseToken(releaseID string) string {
 	t := strings.TrimPrefix(releaseID, "rel_")
 	t = strings.ReplaceAll(t, "_", "")

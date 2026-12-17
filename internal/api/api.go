@@ -3,14 +3,15 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/flotilla/flotilla/internal/reconciler"
-	"github.com/flotilla/flotilla/internal/store"
+	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 // Server wraps the controller with an HTTP mux.
@@ -63,6 +64,8 @@ func (s *Server) routes() {
 
 	// Attachments
 	m.HandleFunc("POST /api/v0/services/{id}/attach", s.attach)
+	m.HandleFunc("GET /api/v0/services/{id}/attachments", s.listAttachments)
+	m.HandleFunc("DELETE /api/v0/services/{id}/attach/{attachment_id}", s.detach)
 
 	// Releases (build log stream)
 	m.HandleFunc("GET /api/v0/releases/{id}/buildlog", s.buildLog) // SSE
@@ -78,6 +81,16 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func errStatus(err error) int {
+	if errors.Is(err, reconciler.ErrValidation) {
+		return 400
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return 404
+	}
+	return 500
 }
 
 func decode(r *http.Request, v any) error {
@@ -184,7 +197,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	}
 	sv, err := s.ctrl.CreateService(r.Context(), in)
 	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 201, sv)
@@ -223,7 +236,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 		HealthPath:    body.HealthPath,
 	})
 	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 200, sv)
@@ -231,7 +244,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	if err := s.ctrl.Destroy(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "destroyed"})
@@ -240,7 +253,10 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 	rel, err := s.ctrl.Deploy(r.Context(), r.PathValue("id"))
 	if err != nil {
-		// Surface the failed release so callers get the release id + message.
+		if errors.Is(err, reconciler.ErrValidation) || errors.Is(err, store.ErrNotFound) {
+			writeErr(w, errStatus(err), err.Error())
+			return
+		}
 		writeJSON(w, 502, map[string]any{"error": err.Error(), "release": rel})
 		return
 	}
@@ -256,7 +272,7 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ctrl.Scale(r.Context(), r.PathValue("id"), body.Replicas); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "scaled", "replicas": body.Replicas})
@@ -271,7 +287,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ctrl.Rollback(r.Context(), r.PathValue("id"), body.ReleaseID); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "rolledback", "release_id": body.ReleaseID})
@@ -349,7 +365,7 @@ func (s *Server) setEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ctrl.SetEnv(r.Context(), r.PathValue("id"), body.Key, body.Value, body.Secret); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	resp := map[string]any{"status": "set", "key": body.Key}
@@ -391,7 +407,7 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.ctrl.SetEnv(r.Context(), r.PathValue("id"), key, val, body.Secret); err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, errStatus(err), err.Error())
 			return
 		}
 		count++
@@ -408,11 +424,16 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.Store().DeleteEnvVar(r.Context(), r.PathValue("id"), r.PathValue("key")); err != nil {
-		writeErr(w, 500, err.Error())
+	restart := r.URL.Query().Get("restart") == "true"
+	if err := s.ctrl.DeleteEnv(r.Context(), r.PathValue("id"), r.PathValue("key"), restart); err != nil {
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"status": "deleted"})
+	resp := map[string]any{"status": "deleted"}
+	if restart {
+		resp["restarted"] = true
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
@@ -428,10 +449,27 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 		body.EnvKey = "DATABASE_URL"
 	}
 	if err := s.ctrl.Attach(r.Context(), r.PathValue("id"), body.ProviderID, body.EnvKey); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, errStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, 201, map[string]string{"status": "attached", "env_key": body.EnvKey})
+}
+
+func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
+	atts, err := s.ctrl.ListAttachments(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, errStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"attachments": atts})
+}
+
+func (s *Server) detach(w http.ResponseWriter, r *http.Request) {
+	if err := s.ctrl.Detach(r.Context(), r.PathValue("id"), r.PathValue("attachment_id")); err != nil {
+		writeErr(w, errStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "detached"})
 }
 
 func (s *Server) fmtErr(err error) string { return fmt.Sprintf("%v", err) }

@@ -1,4 +1,4 @@
-module github.com/flotilla/flotilla
+module github.com/flotilla-paas/flotilla-core
 
 go 1.26.0
 

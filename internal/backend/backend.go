@@ -70,7 +70,7 @@ type Backend interface {
 	// health gate and auto-abort to the last-good release.
 	Reconcile(ctx context.Context, intent Intent) (ServiceState, error)
 	// Scale adjusts replica count live and updates routing.
-	Scale(ctx context.Context, serviceID string, replicas int) error
+	Scale(ctx context.Context, intent Intent) error
 	// Logs returns a merged stdout/stderr stream across all replicas.
 	Logs(ctx context.Context, serviceID string, follow bool) (io.ReadCloser, error)
 	// Metrics returns aggregated + per-replica CPU/mem.

@@ -23,20 +23,21 @@ type Config struct {
 	PublicSuffix string
 	// InternalSuffix is the nginx server_name suffix (native hostname convention).
 	InternalSuffix string
+	IngressMode    string
 }
 
-// Default builds a configuration rooted at /home/ubuntu/flotilla.
 func Default() Config {
-	root := envOr("FLOTILLA_ROOT", "/home/ubuntu/flotilla")
+	root := envOr("FLOTILLA_ROOT", "/var/lib/flotilla")
 	return Config{
 		Root:           root,
 		DBPath:         filepath.Join(root, "data", "flotilla.db"),
 		KeyPath:        filepath.Join(root, "data", "secret.key"),
 		DeployDir:      filepath.Join(root, "deploy"),
 		NginxConfDir:   envOr("FLOTILLA_NGINX_CONF_DIR", "/etc/nginx/conf.d"),
-		ListenAddr:     envOr("FLOTILLA_LISTEN", "127.0.0.1:8080"),
-		PublicSuffix:   envOr("FLOTILLA_PUBLIC_SUFFIX", "abacusai.cloud"),
+		ListenAddr:     envOr("FLOTILLA_LISTEN", "127.0.0.1:8099"),
+		PublicSuffix:   envOr("FLOTILLA_PUBLIC_SUFFIX", "flotilla.local"),
 		InternalSuffix: envOr("FLOTILLA_INTERNAL_SUFFIX", "vm.internal"),
+		IngressMode:    envOr("FLOTILLA_INGRESS_MODE", "generic"),
 	}
 }
 

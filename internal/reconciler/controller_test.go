@@ -8,14 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flotilla/flotilla/internal/backend"
-	"github.com/flotilla/flotilla/internal/crypto"
-	"github.com/flotilla/flotilla/internal/store"
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
+	"github.com/flotilla-paas/flotilla-core/internal/crypto"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 type fakeBackend struct {
 	reconcileCalls int
+	scaleCalls     int
+	destroyCalls   int
+	scaleIntent    backend.Intent
 	failReconcile  bool
+	failScale      bool
+	destroyErr     error
 	onReconcile    func()
 }
 
@@ -34,7 +39,14 @@ func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backe
 	}, nil
 }
 
-func (f *fakeBackend) Scale(context.Context, string, int) error { return nil }
+func (f *fakeBackend) Scale(_ context.Context, intent backend.Intent) error {
+	f.scaleCalls++
+	f.scaleIntent = intent
+	if f.failScale {
+		return errors.New("scale failed")
+	}
+	return nil
+}
 
 func (f *fakeBackend) Logs(context.Context, string, bool) (io.ReadCloser, error) { return nil, nil }
 
@@ -44,7 +56,10 @@ func (f *fakeBackend) Metrics(context.Context, string) (backend.ResourceStats, e
 
 func (f *fakeBackend) Rollback(context.Context, string, string) error { return nil }
 
-func (f *fakeBackend) Destroy(context.Context, string) error { return nil }
+func (f *fakeBackend) Destroy(context.Context, string) error {
+	f.destroyCalls++
+	return f.destroyErr
+}
 
 func newTestController(t *testing.T) (*Controller, *fakeBackend) {
 	t.Helper()
@@ -422,5 +437,312 @@ func TestFailedDeployDoesNotRestoreFailedActiveReleaseAsDesired(t *testing.T) {
 	}
 	if gotSecond.Status != store.ReleaseFailed {
 		t.Fatalf("second release status = %q, want %q", gotSecond.Status, store.ReleaseFailed)
+	}
+}
+
+func TestRollbackFailureLeavesConfigAndReleaseUntouched(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	if err := ctrl.SetEnv(ctx, sv.ID, "KEY", "one", true); err != nil {
+		t.Fatalf("set env one: %v", err)
+	}
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	if err := ctrl.SetEnv(ctx, sv.ID, "KEY", "two", true); err != nil {
+		t.Fatalf("set env two: %v", err)
+	}
+	second, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("second deploy: %v", err)
+	}
+	be.failReconcile = true
+	if err := ctrl.Rollback(ctx, sv.ID, first.ID); err == nil {
+		t.Fatal("expected rollback error")
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != second.ID || gotSvc.DesiredReleaseID != second.ID {
+		t.Fatalf("service pointers = active %q desired %q, want %q", gotSvc.ActiveReleaseID, gotSvc.DesiredReleaseID, second.ID)
+	}
+	env, err := ctrl.envMap(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("envMap: %v", err)
+	}
+	if env["KEY"] != "two" {
+		t.Fatalf("KEY = %q, want two", env["KEY"])
+	}
+	gotFirst, err := ctrl.Store().GetRelease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get first release: %v", err)
+	}
+	gotSecond, err := ctrl.Store().GetRelease(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("get second release: %v", err)
+	}
+	if gotFirst.Status != store.ReleaseInactive {
+		t.Fatalf("first status = %q, want inactive", gotFirst.Status)
+	}
+	if gotSecond.Status != store.ReleaseActive {
+		t.Fatalf("second status = %q, want active", gotSecond.Status)
+	}
+}
+
+func TestRollbackSuccessRestoresEnvAndActivatesTarget(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	if err := ctrl.SetEnv(ctx, sv.ID, "KEY", "one", false); err != nil {
+		t.Fatalf("set env one: %v", err)
+	}
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	if err := ctrl.SetEnv(ctx, sv.ID, "KEY", "two", false); err != nil {
+		t.Fatalf("set env two: %v", err)
+	}
+	second, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("second deploy: %v", err)
+	}
+	if err := ctrl.Rollback(ctx, sv.ID, first.ID); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != first.ID || gotSvc.DesiredReleaseID != first.ID {
+		t.Fatalf("service pointers = active %q desired %q, want %q", gotSvc.ActiveReleaseID, gotSvc.DesiredReleaseID, first.ID)
+	}
+	env, err := ctrl.envMap(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("envMap: %v", err)
+	}
+	if env["KEY"] != "one" {
+		t.Fatalf("KEY = %q, want one", env["KEY"])
+	}
+	gotFirst, err := ctrl.Store().GetRelease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get first: %v", err)
+	}
+	gotSecond, err := ctrl.Store().GetRelease(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("get second: %v", err)
+	}
+	if gotFirst.Status != store.ReleaseActive {
+		t.Fatalf("first status = %q, want active", gotFirst.Status)
+	}
+	if gotSecond.Status != store.ReleaseInactive {
+		t.Fatalf("second status = %q, want inactive", gotSecond.Status)
+	}
+}
+
+func TestRollbackRejectsInvalidTargets(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cases := []struct {
+		name   string
+		status store.ReleaseStatus
+		snap   string
+	}{
+		{name: "failed", status: store.ReleaseFailed, snap: rel.EnvSnapshot},
+		{name: "pending", status: store.ReleasePending, snap: rel.EnvSnapshot},
+		{name: "building", status: store.ReleaseBuilding, snap: rel.EnvSnapshot},
+		{name: "missing-snapshot", status: store.ReleaseBuilt, snap: ""},
+	}
+	for _, tc := range cases {
+		target := &store.Release{
+			ID:          NewID("rel"),
+			ServiceID:   sv.ID,
+			Image:       "busybox:latest",
+			Source:      store.SourceImage,
+			Status:      tc.status,
+			EnvSnapshot: tc.snap,
+			CreatedAt:   time.Now().UTC(),
+		}
+		if err := ctrl.Store().CreateRelease(ctx, target); err != nil {
+			t.Fatalf("create %s release: %v", tc.name, err)
+		}
+		if err := ctrl.Rollback(ctx, sv.ID, target.ID); !errors.Is(err, ErrValidation) {
+			t.Fatalf("%s rollback error = %v, want validation", tc.name, err)
+		}
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != rel.ID || gotSvc.DesiredReleaseID != rel.ID {
+		t.Fatalf("service changed after rejected rollbacks")
+	}
+}
+
+func TestDestroyRetainsServiceWhenBackendFails(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.destroyErr = errors.New("backend down")
+	if err := ctrl.Destroy(ctx, sv.ID); err == nil {
+		t.Fatal("expected destroy error")
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
+	}
+	if _, err := ctrl.Store().GetService(ctx, sv.ID); err != nil {
+		t.Fatalf("service should remain after failed destroy: %v", err)
+	}
+	be.destroyErr = nil
+	if err := ctrl.Destroy(ctx, sv.ID); err != nil {
+		t.Fatalf("second destroy: %v", err)
+	}
+	if _, err := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("service should be deleted after destroy, err = %v", err)
+	}
+}
+
+func TestRecoverInterruptedReleasesMarksFailedAndClearsDesired(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	rel := &store.Release{
+		ID:        NewID("rel"),
+		ServiceID: sv.ID,
+		Image:     "busybox:latest",
+		Source:    store.SourceImage,
+		Status:    store.ReleaseBuilding,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := ctrl.Store().CreateRelease(ctx, rel); err != nil {
+		t.Fatalf("create release: %v", err)
+	}
+	sv.DesiredReleaseID = rel.ID
+	if err := ctrl.Store().UpdateService(ctx, sv); err != nil {
+		t.Fatalf("update service: %v", err)
+	}
+	if err := ctrl.RecoverInterrupted(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	gotRel, err := ctrl.Store().GetRelease(ctx, rel.ID)
+	if err != nil {
+		t.Fatalf("get release: %v", err)
+	}
+	if gotRel.Status != store.ReleaseFailed {
+		t.Fatalf("release status = %q, want failed", gotRel.Status)
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.DesiredReleaseID != "" {
+		t.Fatalf("desired = %q, want empty", gotSvc.DesiredReleaseID)
+	}
+}
+
+func TestScaleRejectsZeroAndUsesDesiredIntent(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	if err := ctrl.Scale(ctx, sv.ID, 0); !errors.Is(err, ErrValidation) {
+		t.Fatalf("scale zero error = %v, want validation", err)
+	}
+	if err := ctrl.Scale(ctx, sv.ID, 3); err != nil {
+		t.Fatalf("scale three: %v", err)
+	}
+	if be.scaleCalls != 1 {
+		t.Fatalf("scale calls = %d, want 1", be.scaleCalls)
+	}
+	if be.scaleIntent.ReleaseID != rel.ID || be.scaleIntent.Replicas != 3 {
+		t.Fatalf("scale intent = release %q replicas %d, want %q 3", be.scaleIntent.ReleaseID, be.scaleIntent.Replicas, rel.ID)
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.Replicas != 3 {
+		t.Fatalf("replicas = %d, want 3", gotSvc.Replicas)
+	}
+	be.failScale = true
+	if err := ctrl.Scale(ctx, sv.ID, 4); err == nil {
+		t.Fatal("expected scale failure")
+	}
+	gotSvc, err = ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.Replicas != 3 {
+		t.Fatalf("replicas after failed scale = %d, want 3", gotSvc.Replicas)
+	}
+}
+
+func TestLoopProcessesDatabaseServices(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Data")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID,
+		Name:      "Cache",
+		Type:      store.TypeDatabase,
+		Source:    store.SourceImage,
+		Image:     "redis:7-alpine",
+		Engine:    "redis",
+	})
+	if err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	calls := be.reconcileCalls
+	NewLoop(ctrl, time.Hour).tick(ctx)
+	if be.reconcileCalls <= calls {
+		t.Fatalf("database service was not reconciled by loop")
+	}
+	domains, err := ctrl.Store().ListDomains(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("list domains: %v", err)
+	}
+	if len(domains) != 0 {
+		t.Fatalf("database service got %d domains, want 0", len(domains))
+	}
+}
+
+func TestValidationRejectsBadServiceInput(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Validate")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	cases := []CreateServiceInput{
+		{ProjectID: p.ID, Name: "", Source: store.SourceImage, Image: "x"},
+		{ProjectID: p.ID, Name: "bad type", Type: "worker", Source: store.SourceImage, Image: "x"},
+		{ProjectID: p.ID, Name: "bad source", Type: store.TypeWeb, Source: "hg", Image: "x"},
+		{ProjectID: p.ID, Name: "missing image", Type: store.TypeWeb, Source: store.SourceImage},
+		{ProjectID: p.ID, Name: "missing repo", Type: store.TypeWeb, Source: store.SourceGit},
+		{ProjectID: p.ID, Name: "bad port", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", ContainerPort: 70000},
+		{ProjectID: p.ID, Name: "bad health", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", HealthPath: "health"},
+		{ProjectID: p.ID, Name: "bad replicas", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", Replicas: -1},
+	}
+	for _, in := range cases {
+		if _, err := ctrl.CreateService(ctx, in); !errors.Is(err, ErrValidation) {
+			t.Fatalf("input %+v error = %v, want validation", in, err)
+		}
 	}
 }

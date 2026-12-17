@@ -34,23 +34,43 @@ type metadata struct {
 }
 
 func fetchMetadata() (*metadata, error) {
-	hc := &http.Client{Timeout: 10 * time.Second}
-	req, _ := http.NewRequest(http.MethodPut, "http://169.254.169.254/latest/api/token", nil)
+	hc := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequest(http.MethodPut, "http://169.254.169.254/latest/api/token", nil)
+	if err != nil {
+		return nil, fmt.Errorf("imds token request: %w", err)
+	}
 	req.Header.Set("X-abacus-vm-metadata-token-ttl-seconds", "21600")
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("imds token: %w", err)
 	}
-	tok, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			return nil, fmt.Errorf("imds token status %d (close: %v)", resp.StatusCode, closeErr)
+		}
+		return nil, fmt.Errorf("imds token status %d", resp.StatusCode)
+	}
+	tok, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("imds token read: %w", err)
+	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/user-data", nil)
+	req, err = http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/user-data", nil)
+	if err != nil {
+		return nil, fmt.Errorf("imds user-data request: %w", err)
+	}
 	req.Header.Set("X-abacus-vm-metadata-token", string(tok))
 	resp, err = hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("imds user-data: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("imds user-data status %d", resp.StatusCode)
+	}
 	var m metadata
 	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
 		return nil, fmt.Errorf("decode user-data: %w", err)
@@ -111,7 +131,9 @@ func (i *Ingress) AllocateHostname(ctx context.Context, sub string) (string, err
 		Success bool   `json:"success"`
 		Error   string `json:"error"`
 	}
-	_ = json.Unmarshal(body, &r)
+	if err := json.Unmarshal(body, &r); err != nil {
+		return "", fmt.Errorf("addHostname response: %w", err)
+	}
 	if !r.Success && r.Error != "" && !strings.Contains(strings.ToLower(r.Error), "exist") {
 		return "", fmt.Errorf("addHostname: %s", r.Error)
 	}
