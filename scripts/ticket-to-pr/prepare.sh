@@ -14,7 +14,10 @@ ARTIFACTS="$5"
 TICKET="$6"
 VERIFY_SCRIPT="$7"
 GATE="$8"
-SCRIPTS_DIR="$9"
+if [ ! -f "$GATE" ]; then
+  echo "gate script not found: $GATE" >&2
+  exit 2
+fi
 
 if [ ! -f "$TICKET" ]; then
   echo "ticket not found: $TICKET" >&2
@@ -50,6 +53,6 @@ cat >"$ARTIFACTS/prepare.json" <<EOF
 }
 EOF
 
-/usr/bin/python3 "$SCRIPTS_DIR/verify_gate.py" capture \
+/usr/bin/python3 "$GATE" capture \
   "$WORKTREE" "$VERIFY_SCRIPT" "$ARTIFACTS/verify-baseline.json" "$ARTIFACTS/verify-baseline.log"
 echo "prepared branch $BRANCH at $WORKTREE"
