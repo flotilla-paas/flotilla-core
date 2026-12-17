@@ -1,0 +1,231 @@
+package reconciler
+
+import (
+	"context"
+	"errors"
+	"io"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/flotilla/flotilla/internal/backend"
+	"github.com/flotilla/flotilla/internal/crypto"
+	"github.com/flotilla/flotilla/internal/store"
+)
+
+type fakeBackend struct {
+	reconcileCalls int
+	failReconcile  bool
+}
+
+func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
+	f.reconcileCalls++
+	if f.failReconcile {
+		return backend.ServiceState{}, errors.New("reconcile failed")
+	}
+	return backend.ServiceState{
+		ServiceID: intent.ServiceID,
+		ReleaseID: intent.ReleaseID,
+		Healthy:   true,
+	}, nil
+}
+
+func (f *fakeBackend) Scale(context.Context, string, int) error { return nil }
+
+func (f *fakeBackend) Logs(context.Context, string, bool) (io.ReadCloser, error) { return nil, nil }
+
+func (f *fakeBackend) Metrics(context.Context, string) (backend.ResourceStats, error) {
+	return backend.ResourceStats{}, nil
+}
+
+func (f *fakeBackend) Rollback(context.Context, string, string) error { return nil }
+
+func (f *fakeBackend) Destroy(context.Context, string) error { return nil }
+
+func newTestController(t *testing.T) (*Controller, *fakeBackend) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "flotilla.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+	sealer, err := crypto.LoadOrCreateSealer(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("load sealer: %v", err)
+	}
+	be := &fakeBackend{}
+	ctrl := NewController(st, be, nil, sealer, nil, nil, func(string, ...any) {})
+	return ctrl, be
+}
+
+func newTestService(t *testing.T, ctrl *Controller) *store.Service {
+	t.Helper()
+	ctx := context.Background()
+	p, err := ctrl.CreateProject(ctx, "Demo")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID,
+		Name:      "Web",
+		Type:      store.TypeWeb,
+		Source:    store.SourceImage,
+		Image:     "busybox:latest",
+	})
+	if err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+	return sv
+}
+
+func TestFailedFirstDeployClearsDesiredRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.failReconcile = true
+
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != "" {
+		t.Fatalf("active release = %q, want empty", gotSvc.ActiveReleaseID)
+	}
+	if gotSvc.DesiredReleaseID != "" {
+		t.Fatalf("desired release = %q, want empty", gotSvc.DesiredReleaseID)
+	}
+
+	gotRel, err := ctrl.Store().GetRelease(ctx, rel.ID)
+	if err != nil {
+		t.Fatalf("get release: %v", err)
+	}
+	if gotRel.Status != store.ReleaseFailed {
+		t.Fatalf("release status = %q, want %q", gotRel.Status, store.ReleaseFailed)
+	}
+}
+
+func TestReconcileLoopSkipsFailedRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.failReconcile = true
+
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	gotSvc.DesiredReleaseID = rel.ID
+	if err := ctrl.Store().UpdateService(ctx, gotSvc); err != nil {
+		t.Fatalf("update service: %v", err)
+	}
+
+	calls := be.reconcileCalls
+	NewLoop(ctrl, time.Hour).tick(ctx)
+	if be.reconcileCalls != calls {
+		t.Fatalf("reconcile calls = %d, want %d", be.reconcileCalls, calls)
+	}
+}
+
+func TestFailedDeployKeepsOlderActiveRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	be.failReconcile = true
+
+	second, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected second deploy error")
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != first.ID {
+		t.Fatalf("active release = %q, want %q", gotSvc.ActiveReleaseID, first.ID)
+	}
+	if gotSvc.DesiredReleaseID != first.ID {
+		t.Fatalf("desired release = %q, want %q", gotSvc.DesiredReleaseID, first.ID)
+	}
+
+	gotFirst, err := ctrl.Store().GetRelease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get first release: %v", err)
+	}
+	if gotFirst.Status != store.ReleaseActive {
+		t.Fatalf("first release status = %q, want %q", gotFirst.Status, store.ReleaseActive)
+	}
+
+	gotSecond, err := ctrl.Store().GetRelease(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("get second release: %v", err)
+	}
+	if gotSecond.Status != store.ReleaseFailed {
+		t.Fatalf("second release status = %q, want %q", gotSecond.Status, store.ReleaseFailed)
+	}
+}
+
+func TestDeployAfterFailedFirstDeploySucceeds(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.failReconcile = true
+
+	failed, err := ctrl.Deploy(ctx, sv.ID)
+	if err == nil {
+		t.Fatal("expected deploy error")
+	}
+
+	be.failReconcile = false
+	rel, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("second deploy: %v", err)
+	}
+
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != rel.ID {
+		t.Fatalf("active release = %q, want %q", gotSvc.ActiveReleaseID, rel.ID)
+	}
+	if gotSvc.DesiredReleaseID != rel.ID {
+		t.Fatalf("desired release = %q, want %q", gotSvc.DesiredReleaseID, rel.ID)
+	}
+
+	gotRel, err := ctrl.Store().GetRelease(ctx, rel.ID)
+	if err != nil {
+		t.Fatalf("get release: %v", err)
+	}
+	if gotRel.Status != store.ReleaseActive {
+		t.Fatalf("release status = %q, want %q", gotRel.Status, store.ReleaseActive)
+	}
+
+	gotFailed, err := ctrl.Store().GetRelease(ctx, failed.ID)
+	if err != nil {
+		t.Fatalf("get failed release: %v", err)
+	}
+	if gotFailed.Status != store.ReleaseFailed {
+		t.Fatalf("failed release status = %q, want %q", gotFailed.Status, store.ReleaseFailed)
+	}
+}

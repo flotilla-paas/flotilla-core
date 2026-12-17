@@ -365,9 +365,16 @@ func (c *Controller) Deploy(ctx context.Context, serviceID string) (*store.Relea
 		_ = c.st.UpdateRelease(ctx, rel)
 		// Keep last-good serving: point desired back at the active release so the
 		// self-heal loop does not keep retrying the broken release forever.
-		if sv.ActiveReleaseID != "" && sv.DesiredReleaseID != sv.ActiveReleaseID {
-			sv.DesiredReleaseID = sv.ActiveReleaseID
-			_ = c.st.UpdateService(ctx, sv)
+		if sv.ActiveReleaseID != "" {
+			if sv.DesiredReleaseID != sv.ActiveReleaseID {
+				sv.DesiredReleaseID = sv.ActiveReleaseID
+				_ = c.st.UpdateService(ctx, sv)
+			}
+		} else if sv.DesiredReleaseID != "" {
+			sv.DesiredReleaseID = ""
+			if uerr := c.st.UpdateService(ctx, sv); uerr != nil {
+				c.logf("clear desired release: %v", uerr)
+			}
 		}
 		c.event(ctx, serviceID, rel.ID, "deploy", "failed", err.Error())
 		return rel, err
@@ -764,6 +771,9 @@ func (l *Loop) tick(ctx context.Context) {
 		}
 		rel, err := l.c.st.GetRelease(ctx, sv.DesiredReleaseID)
 		if err != nil {
+			continue
+		}
+		if rel.Status == store.ReleaseFailed {
 			continue
 		}
 		env, err := l.c.envMap(ctx, sv.ID)
