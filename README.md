@@ -22,6 +22,22 @@ the live HTTP API against real Docker containers.
 
 ---
 
+## Roadmap (high level)
+
+Flotilla is currently at the shipped v0 single-VM control plane. The next phases
+are loose and not date commitments; details live in
+[`ROADMAP.md`](./ROADMAP.md), [`ROADMAP-v1.md`](./ROADMAP-v1.md), and
+[`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md).
+
+| Phase | Headline |
+|---|---|
+| **v0.0.0 (shipped)** | Single-VM control plane API with Docker backend, releases, rolling deploys, secrets, and ingress. |
+| **v1.0 (in progress)** | Console + CLI, single-admin auth, async operations, push-to-deploy, domains/ACME TLS, persistent volumes/backups, and a self-host `v1.0.0` release. Internal dogfood on one VM. |
+| **v1.1 (planned)** | Multi-VM execution: one control plane with worker agents on a few VMs, initially explicit placement. First personal deployment target on Proxmox. |
+| **Later** | Commercial launch; portable fleet state, richer observability, additional service types, and incremental subsystem statechart refactors. |
+
+---
+
 ## What it does
 
 Flotilla turns a single Linux VM with Docker + nginx into a mini platform-as-a-service:
