@@ -311,6 +311,63 @@ func (m *Manager) CertificateFiles(hostname string) (string, string) {
 	return CertFiles(m.dir, hostname)
 }
 
+func createPrivateTemp(dir string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		return "", errors.Join(fmt.Errorf("chmod temp file: %w", err), tmp.Close(), os.Remove(name))
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return "", errors.Join(fmt.Errorf("write temp file: %w", err), tmp.Close(), os.Remove(name))
+	}
+	if err := tmp.Close(); err != nil {
+		return "", errors.Join(fmt.Errorf("close temp file: %w", err), os.Remove(name))
+	}
+	return name, nil
+}
+
+func installCertificatePair(dir, certPath, keyPath string, certPEM, keyPEM []byte) error {
+	certTmp, err := createPrivateTemp(dir, certPEM)
+	if err != nil {
+		return err
+	}
+	keyTmp, err := createPrivateTemp(dir, keyPEM)
+	if err != nil {
+		return errors.Join(err, os.Remove(certTmp))
+	}
+	oldCert, certReadErr := os.ReadFile(certPath)
+	hadCert := certReadErr == nil
+	if certReadErr != nil && !errors.Is(certReadErr, os.ErrNotExist) {
+		return errors.Join(certReadErr, os.Remove(certTmp), os.Remove(keyTmp))
+	}
+	if _, err := os.ReadFile(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, os.Remove(certTmp), os.Remove(keyTmp))
+	}
+	if err := os.Rename(certTmp, certPath); err != nil {
+		return errors.Join(fmt.Errorf("install certificate: %w", err), os.Remove(certTmp), os.Remove(keyTmp))
+	}
+	if err := os.Rename(keyTmp, keyPath); err != nil {
+		var restoreErr error
+		if hadCert {
+			restoreErr = writePrivateFileAtomic(certPath, oldCert)
+		} else {
+			restoreErr = removeIfExistsLocal(certPath)
+		}
+		return errors.Join(fmt.Errorf("install private key: %w", err), restoreErr, os.Remove(keyTmp))
+	}
+	return nil
+}
+
+func removeIfExistsLocal(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func writePrivateFileAtomic(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
@@ -442,10 +499,7 @@ func (m *Manager) Obtain(ctx context.Context, hostname string) (*Issued, error) 
 		return nil, err
 	}
 	certPath, keyPath := m.CertificateFiles(host)
-	if err := writePrivateFileAtomic(certPath, mat.CertificatePEM); err != nil {
-		return nil, err
-	}
-	if err := writePrivateFileAtomic(keyPath, mat.PrivateKeyPEM); err != nil {
+	if err := installCertificatePair(hostDir, certPath, keyPath, mat.CertificatePEM, mat.PrivateKeyPEM); err != nil {
 		return nil, err
 	}
 	return &Issued{
