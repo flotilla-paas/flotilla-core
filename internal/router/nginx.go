@@ -96,8 +96,10 @@ func (n *NginxManager) symlink(src, name string) error {
 
 func (n *NginxManager) serverName(hostname string) string {
 	if n.platform && strings.HasSuffix(hostname, "."+n.publicSfx) {
-		label := strings.SplitN(hostname, ".", 2)[0]
-		return label + "." + n.internalSfx
+		sub := strings.TrimSuffix(hostname, "."+n.publicSfx)
+		if sub != "" {
+			return sub + "." + n.internalSfx
+		}
 	}
 	return hostname
 }

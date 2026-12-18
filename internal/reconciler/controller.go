@@ -611,8 +611,9 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 	expectedHost := c.managedHostname(s, e, p)
 	for _, d := range domains {
 		if isManagedDomain(d) {
+			oldHost := d.Hostname
 			changed := d.Type != store.DomainManaged || !d.Managed || d.Status != store.DomainActive || d.UpdatedAt.IsZero()
-			if !strings.EqualFold(d.Hostname, expectedHost) {
+			if !strings.EqualFold(oldHost, expectedHost) {
 				d.Hostname = expectedHost
 				changed = true
 			}
@@ -633,6 +634,11 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 				}
 				if err := c.st.UpdateDomain(ctx, d); err != nil {
 					return nil, err
+				}
+				if !strings.EqualFold(oldHost, expectedHost) && c.certs != nil {
+					if err := c.certs.Remove(oldHost); err != nil {
+						return nil, err
+					}
 				}
 			}
 			return d, nil

@@ -481,6 +481,9 @@ func (c *Controller) processLocalCertificate(ctx context.Context, d *store.Domai
 	c.applyDNSTarget(d)
 	dnsChanged := d.DNSVerificationTarget != dnsTarget || d.DNSInstructions != instructions
 	notBefore, notAfter, err := certmanager.ValidateCertificateFiles(d.Hostname, c.localTLSCert, c.localTLSKey)
+	if err == nil && (now.Before(notBefore) || !now.Before(notAfter)) {
+		err = errors.New("certificate is expired or not yet valid")
+	}
 	if err != nil {
 		if d.CertificateNextAttempt != nil && now.Before(*d.CertificateNextAttempt) {
 			if dnsChanged {
