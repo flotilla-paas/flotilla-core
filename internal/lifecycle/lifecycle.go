@@ -126,9 +126,9 @@ const (
 func (k EffectKind) String() string { return string(k) }
 
 type Progress struct {
-	Stage   Stage
-	Current int
-	Total   int
+	Stage   Stage `json:"stage"`
+	Current int   `json:"current"`
+	Total   int   `json:"total"`
 }
 
 type Operation struct {

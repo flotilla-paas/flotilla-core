@@ -1,6 +1,10 @@
 package store
 
-import "time"
+import (
+	"time"
+
+	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
+)
 
 type ProjectID string
 type EnvironmentID string
@@ -212,4 +216,61 @@ type OneTimeToken struct {
 	CreatedAt time.Time           `json:"created_at"`
 	ExpiresAt time.Time           `json:"expires_at"`
 	UsedAt    *time.Time          `json:"used_at,omitempty"`
+}
+
+type OperationEventID int64
+type IdempotencyKey string
+
+type Operation struct {
+	ID                lifecycle.OperationID     `json:"id"`
+	ServiceID         ServiceID                 `json:"service_id"`
+	ProjectID         ProjectID                 `json:"project_id"`
+	EnvironmentID     EnvironmentID             `json:"environment_id"`
+	Kind              lifecycle.OperationKind   `json:"kind"`
+	Status            lifecycle.OperationStatus `json:"status"`
+	Stage             lifecycle.Stage           `json:"stage"`
+	Progress          lifecycle.Progress        `json:"progress"`
+	TargetReleaseID   ReleaseID                 `json:"target_release_id,omitempty"`
+	PreviousReleaseID ReleaseID                 `json:"previous_release_id,omitempty"`
+	PreviousHealthy   bool                      `json:"previous_healthy,omitempty"`
+	TargetReplicas    int                       `json:"target_replicas,omitempty"`
+	PurgeData         bool                      `json:"purge_data,omitempty"`
+	Failure           lifecycle.FailureReason   `json:"failure_reason,omitempty"`
+	ErrorCode         lifecycle.ErrorCode       `json:"error_code,omitempty"`
+	Message           string                    `json:"message,omitempty"`
+	RequestMetadata   string                    `json:"request_metadata,omitempty"`
+	CreatedAt         time.Time                 `json:"created_at"`
+	UpdatedAt         time.Time                 `json:"updated_at"`
+	StartedAt         *time.Time                `json:"started_at,omitempty"`
+	FinishedAt        *time.Time                `json:"finished_at,omitempty"`
+}
+
+type OperationEvent struct {
+	ID          OperationEventID          `json:"id"`
+	OperationID lifecycle.OperationID     `json:"operation_id"`
+	Kind        lifecycle.EventKind       `json:"kind"`
+	Stage       lifecycle.Stage           `json:"stage"`
+	Status      lifecycle.OperationStatus `json:"status,omitempty"`
+	Progress    lifecycle.Progress        `json:"progress"`
+	ReleaseID   ReleaseID                 `json:"release_id,omitempty"`
+	Replicas    int                       `json:"replicas,omitempty"`
+	PurgeData   bool                      `json:"purge_data,omitempty"`
+	Failure     lifecycle.FailureReason   `json:"failure_reason,omitempty"`
+	Message     string                    `json:"message,omitempty"`
+	CreatedAt   time.Time                 `json:"created_at"`
+}
+
+type IdempotencyRecord struct {
+	Key         IdempotencyKey        `json:"key"`
+	Fingerprint string                `json:"fingerprint"`
+	OperationID lifecycle.OperationID `json:"operation_id"`
+	CreatedAt   time.Time             `json:"created_at"`
+	ExpiresAt   time.Time             `json:"expires_at"`
+}
+
+type OperationFilter struct {
+	ServiceID     ServiceID
+	EnvironmentID EnvironmentID
+	ProjectID     ProjectID
+	Status        lifecycle.OperationStatus
 }

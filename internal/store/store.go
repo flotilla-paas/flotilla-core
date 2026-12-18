@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 )
 
 var (
@@ -60,6 +62,16 @@ type Store interface {
 
 	CreateEvent(ctx context.Context, e *DeployEvent) error
 	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
+
+	CreateOperation(ctx context.Context, op *Operation) error
+	UpdateOperation(ctx context.Context, op *Operation) error
+	GetOperation(ctx context.Context, id lifecycle.OperationID) (*Operation, error)
+	ListOperations(ctx context.Context, filter OperationFilter) ([]*Operation, error)
+	AppendOperationEvent(ctx context.Context, ev *OperationEvent) error
+	ListOperationEvents(ctx context.Context, id lifecycle.OperationID, after OperationEventID) ([]*OperationEvent, error)
+	GetIdempotencyRecord(ctx context.Context, key IdempotencyKey) (*IdempotencyRecord, error)
+	CreateIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error
+	DeleteIdempotencyRecord(ctx context.Context, key IdempotencyKey) error
 
 	GetAdmin(ctx context.Context) (*Admin, error)
 	CreateAdmin(ctx context.Context, a *Admin) error

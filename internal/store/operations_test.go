@@ -1,0 +1,112 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
+)
+
+func TestOperationStoreEventsAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	_, sv := seedService(t, st)
+	now := time.Now().UTC()
+	op := &Operation{
+		ID:              lifecycle.OperationID("op_1"),
+		ServiceID:       sv.ID,
+		ProjectID:       sv.ProjectID,
+		EnvironmentID:   sv.EnvironmentID,
+		Kind:            lifecycle.OperationDeploy,
+		Status:          lifecycle.OperationPending,
+		Stage:           lifecycle.StageQueued,
+		Progress:        lifecycle.Progress{Stage: lifecycle.StageQueued},
+		TargetReleaseID: "rel_1",
+		TargetReplicas:  2,
+		RequestMetadata: "req_1",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := st.CreateOperation(ctx, op); err != nil {
+		t.Fatalf("create operation: %v", err)
+	}
+	if err := st.CreateOperation(ctx, op); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate operation error = %v, want conflict", err)
+	}
+	op.Status = lifecycle.OperationRunning
+	op.Stage = lifecycle.StageBuild
+	op.Progress = lifecycle.Progress{Stage: lifecycle.StageBuild, Current: 1, Total: 6}
+	op.UpdatedAt = now.Add(time.Second)
+	if err := st.UpdateOperation(ctx, op); err != nil {
+		t.Fatalf("update operation: %v", err)
+	}
+	got, err := st.GetOperation(ctx, op.ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+	if got.Status != lifecycle.OperationRunning || got.Progress.Stage != lifecycle.StageBuild || got.RequestMetadata != "req_1" {
+		t.Fatalf("operation = %+v", got)
+	}
+	for i := 0; i < 3; i++ {
+		ev := &OperationEvent{
+			OperationID: op.ID,
+			Kind:        lifecycle.EventStage,
+			Stage:       lifecycle.StageBuild,
+			Status:      lifecycle.OperationRunning,
+			Progress:    op.Progress,
+			CreatedAt:   now.Add(time.Duration(i) * time.Second),
+		}
+		if err := st.AppendOperationEvent(ctx, ev); err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+		if ev.ID == 0 {
+			t.Fatalf("event %d missing id", i)
+		}
+	}
+	events, err := st.ListOperationEvents(ctx, op.ID, 0)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("list events = %+v err=%v", events, err)
+	}
+	for i := 1; i < len(events); i++ {
+		if events[i].ID <= events[i-1].ID {
+			t.Fatalf("event ids not monotonic: %+v", events)
+		}
+	}
+	later, err := st.ListOperationEvents(ctx, op.ID, events[0].ID)
+	if err != nil || len(later) != 2 {
+		t.Fatalf("replay events = %+v err=%v", later, err)
+	}
+	ops, err := st.ListOperations(ctx, OperationFilter{ServiceID: sv.ID, EnvironmentID: sv.EnvironmentID, ProjectID: sv.ProjectID})
+	if err != nil || len(ops) != 1 || ops[0].ID != op.ID {
+		t.Fatalf("list operations = %+v err=%v", ops, err)
+	}
+	filtered, err := st.ListOperations(ctx, OperationFilter{Status: lifecycle.OperationRunning})
+	if err != nil || len(filtered) != 1 {
+		t.Fatalf("status filter = %+v err=%v", filtered, err)
+	}
+	rec := &IdempotencyRecord{
+		Key:         "key_1",
+		Fingerprint: "fp",
+		OperationID: op.ID,
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(24 * time.Hour),
+	}
+	if err := st.CreateIdempotencyRecord(ctx, rec); err != nil {
+		t.Fatalf("create idempotency: %v", err)
+	}
+	gotRec, err := st.GetIdempotencyRecord(ctx, "key_1")
+	if err != nil || gotRec.OperationID != op.ID || gotRec.Fingerprint != "fp" {
+		t.Fatalf("idempotency record = %+v err=%v", gotRec, err)
+	}
+	if err := st.CreateIdempotencyRecord(ctx, rec); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate idempotency error = %v, want conflict", err)
+	}
+	if err := st.DeleteIdempotencyRecord(ctx, "key_1"); err != nil {
+		t.Fatalf("delete idempotency: %v", err)
+	}
+	if _, err := st.GetIdempotencyRecord(ctx, "key_1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing idempotency error = %v, want not found", err)
+	}
+}

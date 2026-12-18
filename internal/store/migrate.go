@@ -120,6 +120,7 @@ var migrations = []migration{
 	{version: 2, up: migrateEnvironments},
 	{version: 3, up: migrateAuth},
 	{version: 4, up: migrateAuthSingleton},
+	{version: 5, up: migrateOperations},
 }
 
 func migrate(db *sql.DB) error {
@@ -318,6 +319,66 @@ CREATE INDEX IF NOT EXISTS idx_one_time_tokens_hash ON one_time_tokens(token_has
 
 func migrateAuthSingleton(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_singleton ON admins((1))`)
+	return err
+}
+
+func migrateOperations(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS operations (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  environment_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  progress_stage TEXT NOT NULL,
+  progress_current INTEGER NOT NULL DEFAULT 0,
+  progress_total INTEGER NOT NULL DEFAULT 0,
+  target_release_id TEXT,
+  previous_release_id TEXT,
+  previous_healthy INTEGER NOT NULL DEFAULT 0,
+  target_replicas INTEGER NOT NULL DEFAULT 0,
+  purge_data INTEGER NOT NULL DEFAULT 0,
+  failure_reason TEXT,
+  error_code TEXT,
+  message TEXT,
+  request_metadata TEXT,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL,
+  started_at TIMESTAMP,
+  finished_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_operations_service ON operations(service_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_operations_environment ON operations(environment_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_operations_project ON operations(project_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status);
+CREATE TABLE IF NOT EXISTS operation_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  operation_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  status TEXT,
+  progress_stage TEXT NOT NULL,
+  progress_current INTEGER NOT NULL DEFAULT 0,
+  progress_total INTEGER NOT NULL DEFAULT 0,
+  release_id TEXT,
+  replicas INTEGER NOT NULL DEFAULT 0,
+  purge_data INTEGER NOT NULL DEFAULT 0,
+  failure_reason TEXT,
+  message TEXT,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_operation_events_operation ON operation_events(operation_id, seq);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL,
+  expires_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
+`)
 	return err
 }
 
