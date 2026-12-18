@@ -34,9 +34,10 @@ Conventions:
 
 All `/api/v1` routes require authentication except `/health`, `/version`, `/auth/login`,
 and first-run `/setup` while no admin exists.
-Send either the `flotilla_session` cookie from login or `Authorization: Bearer <token>`. Cookie-authenticated
-mutations also require an allowlisted `Origin` plus `X-CSRF-Token` from the session endpoint;
-Bearer requests are exempt from CSRF.
+Send either the host-only `flotilla_session` cookie from login or `Authorization: Bearer <token>`.
+The session cookie is scoped only to the API host (`Domain` is omitted) and is never sent to
+managed service hosts. Cookie-authenticated mutations also require an allowlisted exact
+`Origin` plus `X-CSRF-Token` from the session endpoint; Bearer requests are exempt from CSRF.
 
 On first start, when no admin exists, `flotillad` prints a one-time setup token when attached
 to a terminal, or writes it to `$FLOTILLA_ROOT/data/setup-token` with mode `0600`. It is
@@ -50,6 +51,7 @@ longer public: unauthenticated requests return `401`, and authenticated calls re
 | POST | `/auth/logout` | — | Revoke the current session (if any) and clear the cookie |
 | POST | `/auth/logout-all` | — | Revoke all sessions for the admin |
 | GET | `/auth/session` | — | Current admin plus `csrf_token` for cookie mutations |
+| POST | `/auth/console/handoff` | — | Mint a short-lived single-use Console handoff for the current cookie session; requires exact `Origin` + CSRF. → `201` `{handoff_token,complete_url}` |
 | POST | `/auth/password` | `{"current_password":"…","new_password":"…"}` | Session-scoped password change; revokes every session and API token |
 | POST | `/auth/tokens` | `{"name":"cli","expires_at":"2026-01-01T00:00:00Z"}` | Create a named full-admin token; `expires_at` optional (or `expires_in` seconds). Raw token is returned once. → `201` |
 | GET | `/auth/tokens` | — | `{"tokens":[...]}` without token hashes or raw values |
@@ -60,15 +62,24 @@ API token responses expose metadata (`id`, `name`,
 only in the create response. Tokens are stored hashed, revocable, optionally expiring, and
 track last use.
 
-Sessions expire after 7 days idle and 30 days absolute. The cookie is
-`HttpOnly; Secure; SameSite=Lax`, scoped to the configured cookie domain. Local password
+Sessions expire after 7 days idle and 30 days absolute. The `flotilla_session` cookie is
+`HttpOnly; Secure; SameSite=Lax`, `Path=/`, and host-only to the API host (no `Domain`
+attribute). Local password
 reset is `flotillad reset-password` with the new password from `FLOTILLA_RESET_PASSWORD` or
 stdin, and revokes all sessions and tokens. Admin passwords must be at least 8 characters. Login, setup, and failed Bearer-token attempts are rate-limited; the
 limit returns `429` with the standard error envelope. Forwarded client-IP headers are used for
 rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`.
 
 The API listener also serves a minimal public `GET /login` page. It posts to `POST /login`,
-sets the session cookie, and redirects to the configured Console origin. CORS uses the exact
+sets the host-only session cookie, and redirects to the Console handoff route at
+`<console-origin>/auth/console/complete` with a one-time handoff token.
+
+The control plane also serves Console system routes used only on the Console host:
+`GET /auth/console/complete?token=…` consumes the one-time handoff and sets a host-only
+`flotilla_console_session` cookie (`HttpOnly; Secure; SameSite=Lax`) before redirecting to `/`;
+`GET /auth/console/verify` validates that cookie for nginx `auth_request` (`204` when valid,
+`401` otherwise). The Console cookie is never accepted for `/api/v1` authentication, and both
+cookies are host-only so managed service origin requests receive neither. CORS uses the exact
 origin allowlist from config with credentials enabled.
 
 ---

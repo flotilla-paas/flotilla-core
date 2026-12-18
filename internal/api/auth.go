@@ -311,18 +311,34 @@ func (s *Server) writeAuthError(w http.ResponseWriter, r *http.Request, err erro
 }
 
 func (s *Server) sessionCookie(value string, maxAge int, expires time.Time) *http.Cookie {
-	cfg := s.auth.Config()
+	return s.hostOnlyCookie(s.auth.Config().CookieName, value, maxAge, expires)
+}
+
+func (s *Server) hostOnlyCookie(name, value string, maxAge int, expires time.Time) *http.Cookie {
 	return &http.Cookie{
-		Name:     cfg.CookieName,
+		Name:     name,
 		Value:    value,
 		Path:     "/",
-		Domain:   cfg.CookieDomain,
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 		Expires:  expires,
 	}
+}
+
+func (s *Server) setConsoleCookie(w http.ResponseWriter, value string, session *store.Session) {
+	cfg := s.auth.Config()
+	expires := s.auth.Now().Add(cfg.SessionAbsoluteTTL)
+	maxAge := int(cfg.SessionAbsoluteTTL.Seconds())
+	if session != nil && !session.AbsoluteExpiresAt.IsZero() {
+		expires = session.AbsoluteExpiresAt
+		maxAge = int(session.AbsoluteExpiresAt.Sub(s.auth.Now()).Seconds())
+		if maxAge < 1 {
+			maxAge = 1
+		}
+	}
+	http.SetCookie(w, s.hostOnlyCookie(cfg.ConsoleCookieName, value, maxAge, expires))
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
@@ -409,9 +425,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, result.Token)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"admin":      result.Admin,
-		"session":    result.Session,
-		"csrf_token": result.CSRFToken,
+		"admin":           result.Admin,
+		"session":         result.Session,
+		"csrf_token":      result.CSRFToken,
+		"console_handoff": result.ConsoleHandoff,
+	})
+}
+
+func (s *Server) createConsoleHandoff(w http.ResponseWriter, r *http.Request) {
+	p := principalFrom(r)
+	if p == nil || p.Session == nil {
+		writeErr(w, r, http.StatusForbidden, codeForbidden, "session authentication required", nil)
+		return
+	}
+	token, err := s.auth.CreateConsoleHandoff(r.Context(), p.Session)
+	if err != nil {
+		s.writeAuthError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"handoff_token": token,
+		"complete_url":  s.consoleCompleteURL(token),
 	})
 }
 
@@ -575,9 +609,57 @@ func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, result.Token)
+	http.Redirect(w, r, s.consoleCompleteURL(result.ConsoleHandoff), http.StatusSeeOther)
+}
+
+func (s *Server) consoleCompleteURL(token string) string {
 	target := strings.TrimSpace(s.auth.Config().ConsoleOrigin)
 	if target == "" {
-		target = "/"
+		if token == "" {
+			return "/"
+		}
+		return "/auth/console/complete?token=" + url.QueryEscape(token)
 	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	u, err := url.Parse(target)
+	if err != nil {
+		if token == "" {
+			return "/"
+		}
+		return "/auth/console/complete?token=" + url.QueryEscape(token)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/auth/console/complete"
+	u.RawQuery = ""
+	u.Fragment = ""
+	if token != "" {
+		q := url.Values{}
+		q.Set("token", token)
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func (s *Server) consoleComplete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	result, err := s.auth.ExchangeConsoleHandoff(r.Context(), strings.TrimSpace(r.URL.Query().Get("token")))
+	if err != nil {
+		http.Error(w, "invalid handoff", http.StatusUnauthorized)
+		return
+	}
+	s.setConsoleCookie(w, result.Token, result.Session)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) consoleVerify(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	cookie, err := r.Cookie(s.auth.Config().ConsoleCookieName)
+	if err != nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if _, err := s.auth.AuthenticateConsoleSession(r.Context(), cookie.Value, s.auth.Now()); err != nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

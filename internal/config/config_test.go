@@ -25,11 +25,12 @@ func TestAuthConfigDefaultsFromPublicDomain(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("FLOTILLA_PUBLIC_DOMAIN", "example.com")
 	t.Setenv("FLOTILLA_PUBLIC_SUFFIX", "example.com")
+	t.Setenv("FLOTILLA_COOKIE_DOMAIN", ".example.com")
 	cfg := Default()
 	if cfg.PublicDomain != "example.com" || cfg.PublicSuffix != "example.com" {
 		t.Fatalf("public domain/suffix = %q/%q", cfg.PublicDomain, cfg.PublicSuffix)
 	}
-	if cfg.CookieDomain != ".example.com" {
+	if cfg.CookieDomain != "" {
 		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
 	}
 	if cfg.ConsoleOrigin != "https://console.example.com" {

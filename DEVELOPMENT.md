@@ -93,11 +93,16 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_INTERNAL_SUFFIX` | `vm.internal` | platform-mode nginx `server_name` suffix |
 | `FLOTILLA_INGRESS_MODE` | `generic` | `generic` (self-managed DNS) or `platform` (explicit Abacus IMDS/hostname adapter) |
 | `FLOTILLA_PUBLIC_DOMAIN` | `FLOTILLA_PUBLIC_SUFFIX` or `flotilla.local` | public apex domain used for auth/CORS defaults |
-| `FLOTILLA_COOKIE_DOMAIN` | `.<public-domain>` | session cookie scope |
-| `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login redirect and CORS origin |
+| `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login Console handoff redirect and CORS origin |
 | `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
 | `FLOTILLA_TRUSTED_PROXIES` | unset | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys |
 | `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`/`yes`/`on`; alias `FLOTILLA_LOCAL_TEST_MODE`) |
+
+The admin API session cookie is always host-only to the API host (`Domain` is never set and
+`FLOTILLA_COOKIE_DOMAIN` is ignored). The Console gate uses a separate host-only
+`flotilla_console_session` cookie minted by the single-use `/auth/console/complete` handoff
+and validated by `/auth/console/verify`; see `API.md` and `docs/V1-CONTRACT.md` for the system
+route contract.
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
 key — **back this up; losing it makes sealed secrets unrecoverable**), `flotillad.log`.

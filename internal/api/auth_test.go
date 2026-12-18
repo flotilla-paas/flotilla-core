@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -71,6 +73,15 @@ func decodeBody(t *testing.T, rr *httptest.ResponseRecorder) map[string]any {
 	return out
 }
 
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse url %q: %v", raw, err)
+	}
+	return u
+}
+
 func findCookie(rr *httptest.ResponseRecorder, name string) *http.Cookie {
 	for _, cookie := range rr.Result().Cookies() {
 		if cookie.Name == name {
@@ -130,7 +141,7 @@ func TestSetupLoginSessionCookieAndCSRF(t *testing.T) {
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("cookie attributes = %+v", cookie)
 	}
-	if strings.TrimPrefix(cookie.Domain, ".") != "example.test" || cookie.Path != "/" {
+	if cookie.Domain != "" || cookie.Path != "/" {
 		t.Fatalf("cookie scope = %+v", cookie)
 	}
 	rr = requestJSON(t, h, http.MethodGet, "/api/v1/auth/session", "", nil, cookie)
@@ -239,7 +250,7 @@ func TestLoginCookieAlwaysSecure(t *testing.T) {
 		t.Fatalf("local test login status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	cookie := findCookie(rec, "flotilla_session")
-	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || !cookie.Secure {
+	if cookie == nil || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("login cookie = %+v", cookie)
 	}
 }
@@ -259,7 +270,7 @@ func TestCookiePolicyIgnoresRequestHost(t *testing.T) {
 		t.Fatalf("login status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	cookie := findCookie(rec, "flotilla_session")
-	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || !cookie.Secure {
+	if cookie == nil || cookie.Domain != "" || !cookie.Secure {
 		t.Fatalf("loopback host cookie = %+v", cookie)
 	}
 }
@@ -642,10 +653,198 @@ func TestLoginRateLimitAndLoginForm(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("login form status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get("Location") != "https://console.example.test" {
-		t.Fatalf("login form redirect = %q", rec.Header().Get("Location"))
+	location := rec.Header().Get("Location")
+	if !strings.HasPrefix(location, "https://console.example.test/auth/console/complete?token=hnd_") {
+		t.Fatalf("login form redirect = %q", location)
 	}
-	if findCookie(rec, "flotilla_session") == nil {
-		t.Fatal("login form did not set cookie")
+	cookie := findCookie(rec, "flotilla_session")
+	if cookie == nil || cookie.Domain != "" {
+		t.Fatalf("login form cookie = %+v", cookie)
+	}
+}
+
+func TestSessionCookieScopeIsHostOnly(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	apiURL := mustURL(t, "https://api.example.test/api/v1/auth/login")
+	req := httptest.NewRequest(http.MethodPost, apiURL.String(), strings.NewReader(`{"password":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var session *http.Cookie
+	for _, c := range cookies {
+		if c.Name == "flotilla_session" {
+			session = c
+		}
+	}
+	if session == nil || session.Domain != "" {
+		t.Fatalf("session cookie = %+v", session)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+	jar.SetCookies(apiURL, cookies)
+	serviceURL := mustURL(t, "https://app-demo.example.test/")
+	if got := jar.Cookies(serviceURL); len(got) != 0 {
+		t.Fatalf("service host received cookies: %+v", got)
+	}
+	consoleURL := mustURL(t, "https://console.example.test/")
+	if got := jar.Cookies(consoleURL); len(got) != 0 {
+		t.Fatalf("console host received api cookies: %+v", got)
+	}
+	apiCookies := jar.Cookies(apiURL)
+	found := false
+	for _, c := range apiCookies {
+		if c.Name == "flotilla_session" && c.Value == session.Value {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("api host cookies = %+v", apiCookies)
+	}
+}
+
+func TestConsoleHandoffAndGateAreHostIsolated(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	formReq := httptest.NewRequest(http.MethodPost, "https://api.example.test/login", strings.NewReader("username=admin&password=password123"))
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formRec := httptest.NewRecorder()
+	h.ServeHTTP(formRec, formReq)
+	if formRec.Code != http.StatusSeeOther {
+		t.Fatalf("form login status = %d body = %s", formRec.Code, formRec.Body.String())
+	}
+	apiCookie := findCookie(formRec, "flotilla_session")
+	if apiCookie == nil || apiCookie.Domain != "" {
+		t.Fatalf("api cookie = %+v", apiCookie)
+	}
+	location, err := url.Parse(formRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse location: %v", err)
+	}
+	token := location.Query().Get("token")
+	if !strings.HasPrefix(token, "hnd_") {
+		t.Fatalf("handoff token = %q", token)
+	}
+	rr := requestJSON(t, h, http.MethodGet, "/api/v1/auth/session", "", nil, apiCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("session status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	csrf, _ := decodeBody(t, rr)["csrf_token"].(string)
+	completeURL := "https://console.example.test/auth/console/complete?token=" + url.QueryEscape(token)
+	completeReq := httptest.NewRequest(http.MethodGet, completeURL, nil)
+	completeRec := httptest.NewRecorder()
+	h.ServeHTTP(completeRec, completeReq)
+	if completeRec.Code != http.StatusSeeOther || completeRec.Header().Get("Location") != "/" {
+		t.Fatalf("complete status = %d location = %q body = %s", completeRec.Code, completeRec.Header().Get("Location"), completeRec.Body.String())
+	}
+	consoleCookie := findCookie(completeRec, "flotilla_console_session")
+	if consoleCookie == nil || consoleCookie.Domain != "" || !consoleCookie.HttpOnly || !consoleCookie.Secure || consoleCookie.SameSite != http.SameSiteLaxMode || consoleCookie.Path != "/" {
+		t.Fatalf("console cookie = %+v", consoleCookie)
+	}
+	replayRec := httptest.NewRecorder()
+	h.ServeHTTP(replayRec, httptest.NewRequest(http.MethodGet, completeURL, nil))
+	if replayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed handoff status = %d", replayRec.Code)
+	}
+	verifyURL := httptest.NewRequest(http.MethodGet, "https://console.example.test/auth/console/verify", nil)
+	verifyRec := httptest.NewRecorder()
+	h.ServeHTTP(verifyRec, verifyURL)
+	if verifyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated gate status = %d", verifyRec.Code)
+	}
+	verifyReq := httptest.NewRequest(http.MethodGet, "https://console.example.test/auth/console/verify", nil)
+	verifyReq.AddCookie(consoleCookie)
+	verifyRec = httptest.NewRecorder()
+	h.ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusNoContent {
+		t.Fatalf("authenticated gate status = %d body = %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	verifyReq = httptest.NewRequest(http.MethodGet, "https://console.example.test/auth/console/verify", nil)
+	verifyReq.AddCookie(apiCookie)
+	verifyRec = httptest.NewRecorder()
+	h.ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("api cookie satisfied console gate: %d", verifyRec.Code)
+	}
+	rr = requestJSON(t, h, http.MethodGet, "/api/v1/projects", "", nil, consoleCookie)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("console cookie authenticated api: %d body = %s", rr.Code, rr.Body.String())
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+	consoleURL := mustURL(t, "https://console.example.test/")
+	jar.SetCookies(consoleURL, completeRec.Result().Cookies())
+	serviceURL := mustURL(t, "https://app-demo.example.test/")
+	if got := jar.Cookies(serviceURL); len(got) != 0 {
+		t.Fatalf("service host received console cookies: %+v", got)
+	}
+	apiHostURL := mustURL(t, "https://api.example.test/")
+	if got := jar.Cookies(apiHostURL); len(got) != 0 {
+		t.Fatalf("api host received console cookies: %+v", got)
+	}
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/auth/logout", `{}`, map[string]string{
+		"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+	}, apiCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logout status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	verifyReq = httptest.NewRequest(http.MethodGet, "https://console.example.test/auth/console/verify", nil)
+	verifyReq.AddCookie(consoleCookie)
+	verifyRec = httptest.NewRecorder()
+	h.ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("console gate after logout = %d body = %s", verifyRec.Code, verifyRec.Body.String())
+	}
+}
+
+func TestConsoleHandoffEndpointRequiresCookieCSRFAndSession(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	cookie, csrf := loginCookie(t, h)
+	rr := requestJSON(t, h, http.MethodPost, "/api/v1/auth/console/handoff", `{}`, map[string]string{
+		"Origin": "https://console.example.test",
+	}, cookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("handoff without csrf status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/auth/console/handoff", `{}`, map[string]string{
+		"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+	}, cookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("handoff status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	body := decodeBody(t, rr)
+	if !strings.HasPrefix(strings.TrimSpace(body["handoff_token"].(string)), "hnd_") {
+		t.Fatalf("handoff body = %v", body)
+	}
+	if !strings.Contains(body["complete_url"].(string), "/auth/console/complete?token=hnd_") {
+		t.Fatalf("complete url = %v", body["complete_url"])
+	}
+	_, raw, err := srv.auth.CreateAPIToken(context.Background(), "cli", nil)
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/auth/console/handoff", `{}`, map[string]string{
+		"Authorization": "Bearer " + raw,
+	})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("bearer handoff status = %d body = %s", rr.Code, rr.Body.String())
 	}
 }

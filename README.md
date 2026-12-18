@@ -125,7 +125,7 @@ curl -s http://127.0.0.1:8099/api/v1/health
 Deploy a public image and get a routable hostname:
 
 ```bash
-# Cookie auth requires the configured public API origin over HTTPS (local `.test` uses a local CA).
+# Cookie auth uses a host-only API-host session cookie over HTTPS (local `.test` uses a local CA).
 API=https://api.flotilla.test/api/v1
 # First run only: use the setup token printed by flotillad (or in data/setup-token), then log in and mint an API token.
 # Local maintenance: `flotillad help` lists subcommands; reset the admin password via FLOTILLA_RESET_PASSWORD or stdin.

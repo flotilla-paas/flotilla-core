@@ -156,6 +156,49 @@ func TestLoginSessionIdleAbsoluteAndLogout(t *testing.T) {
 	}
 }
 
+func TestConsoleHandoffIsSingleUseExpiringAndRevokedWithSession(t *testing.T) {
+	ctx := context.Background()
+	svc, _, now := newTestService(t)
+	if _, err := svc.Bootstrap(ctx, "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	login, err := svc.Login(ctx, "admin", "password123")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if !strings.HasPrefix(login.ConsoleHandoff, "hnd_") {
+		t.Fatalf("handoff = %q", login.ConsoleHandoff)
+	}
+	exchanged, err := svc.ExchangeConsoleHandoff(ctx, login.ConsoleHandoff)
+	if err != nil {
+		t.Fatalf("exchange handoff: %v", err)
+	}
+	if !strings.HasPrefix(exchanged.Token, "flc_") || exchanged.ConsoleSession.SessionID != login.Session.ID {
+		t.Fatalf("console login = %+v", exchanged)
+	}
+	if _, err := svc.ExchangeConsoleHandoff(ctx, login.ConsoleHandoff); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("reused handoff error = %v", err)
+	}
+	p, err := svc.AuthenticateConsoleSession(ctx, exchanged.Token, *now)
+	if err != nil || p.Session == nil || p.Session.ID != login.Session.ID {
+		t.Fatalf("authenticate console session = %+v, %v", p, err)
+	}
+	if err := svc.Logout(ctx, login.Session); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if _, err := svc.AuthenticateConsoleSession(ctx, exchanged.Token, *now); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("console session after logout error = %v", err)
+	}
+	login2, err := svc.Login(ctx, "admin", "password123")
+	if err != nil {
+		t.Fatalf("login second: %v", err)
+	}
+	*now = now.Add(2 * time.Minute)
+	if _, err := svc.ExchangeConsoleHandoff(ctx, login2.ConsoleHandoff); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("expired handoff error = %v", err)
+	}
+}
+
 func TestAPITokenLifecycleAndPasswordChangeRevocation(t *testing.T) {
 	ctx := context.Background()
 	svc, _, now := newTestService(t)

@@ -25,12 +25,14 @@ var (
 type Config struct {
 	CookieName         string
 	CookieDomain       string
+	ConsoleCookieName  string
 	ConsoleOrigin      string
 	AllowedOrigins     []string
 	TrustedProxies     []string
 	SetupTokenPath     string
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
+	ConsoleHandoffTTL  time.Duration
 	SetupTokenTTL      time.Duration
 	RateLimitWindow    time.Duration
 	RateLimitMax       int
@@ -41,8 +43,10 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		CookieName:         "flotilla_session",
+		ConsoleCookieName:  "flotilla_console_session",
 		SessionIdleTTL:     7 * 24 * time.Hour,
 		SessionAbsoluteTTL: 30 * 24 * time.Hour,
+		ConsoleHandoffTTL:  60 * time.Second,
 		SetupTokenTTL:      24 * time.Hour,
 		RateLimitWindow:    time.Minute,
 		RateLimitMax:       10,
@@ -57,10 +61,17 @@ type Principal struct {
 }
 
 type LoginResult struct {
-	Admin     *store.Admin
-	Session   *store.Session
-	Token     string
-	CSRFToken string
+	Admin          *store.Admin
+	Session        *store.Session
+	Token          string
+	CSRFToken      string
+	ConsoleHandoff string
+}
+
+type ConsoleLoginResult struct {
+	Session        *store.Session
+	ConsoleSession *store.ConsoleSession
+	Token          string
 }
 
 type Service struct {
@@ -74,11 +85,17 @@ func New(st store.Store, cfg Config) *Service {
 	if cfg.CookieName == "" {
 		cfg.CookieName = "flotilla_session"
 	}
+	if cfg.ConsoleCookieName == "" {
+		cfg.ConsoleCookieName = "flotilla_console_session"
+	}
 	if cfg.SessionIdleTTL <= 0 {
 		cfg.SessionIdleTTL = 7 * 24 * time.Hour
 	}
 	if cfg.SessionAbsoluteTTL <= 0 {
 		cfg.SessionAbsoluteTTL = 30 * 24 * time.Hour
+	}
+	if cfg.ConsoleHandoffTTL <= 0 {
+		cfg.ConsoleHandoffTTL = 60 * time.Second
 	}
 	if cfg.SetupTokenTTL <= 0 {
 		cfg.SetupTokenTTL = 24 * time.Hour
@@ -289,7 +306,85 @@ func (s *Service) startSession(ctx context.Context, admin *store.Admin) (*LoginR
 		}
 		return nil, err
 	}
-	return &LoginResult{Admin: admin, Session: session, Token: raw, CSRFToken: csrf}, nil
+	handoff, err := s.CreateConsoleHandoff(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	return &LoginResult{Admin: admin, Session: session, Token: raw, CSRFToken: csrf, ConsoleHandoff: handoff}, nil
+}
+
+func (s *Service) CreateConsoleHandoff(ctx context.Context, session *store.Session) (string, error) {
+	if session == nil {
+		return "", ErrUnauthenticated
+	}
+	now := s.Now()
+	raw, err := randomToken("hnd_")
+	if err != nil {
+		return "", err
+	}
+	h := &store.ConsoleHandoff{
+		ID:        store.ConsoleHandoffID(newID("chf_")),
+		SessionID: session.ID,
+		TokenHash: hashToken(raw),
+		CreatedAt: now,
+		ExpiresAt: now.Add(s.cfg.ConsoleHandoffTTL),
+	}
+	if err := s.st.CreateConsoleHandoff(ctx, h); err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+func (s *Service) ExchangeConsoleHandoff(ctx context.Context, token string) (*ConsoleLoginResult, error) {
+	if token == "" {
+		return nil, ErrUnauthenticated
+	}
+	now := s.Now()
+	session, err := s.st.ConsumeConsoleHandoff(ctx, hashToken(token), now)
+	if err != nil {
+		return nil, authLookupError(err)
+	}
+	raw, err := randomToken("flc_")
+	if err != nil {
+		return nil, err
+	}
+	consoleSession := &store.ConsoleSession{
+		ID:        store.ConsoleSessionID(newID("cses_")),
+		SessionID: session.ID,
+		TokenHash: hashToken(raw),
+		CreatedAt: now,
+	}
+	if err := s.st.CreateConsoleSession(ctx, consoleSession); err != nil {
+		return nil, err
+	}
+	return &ConsoleLoginResult{Session: session, ConsoleSession: consoleSession, Token: raw}, nil
+}
+
+func (s *Service) AuthenticateConsoleSession(ctx context.Context, token string, now time.Time) (*Principal, error) {
+	if token == "" {
+		return nil, ErrUnauthenticated
+	}
+	consoleSession, session, err := s.st.GetConsoleSessionByTokenHash(ctx, hashToken(token))
+	if err != nil {
+		return nil, authLookupError(err)
+	}
+	if consoleSession.RevokedAt != nil || session.RevokedAt != nil || !now.Before(session.AbsoluteExpiresAt) || !now.Before(session.IdleExpiresAt) {
+		return nil, ErrUnauthenticated
+	}
+	admin, err := s.st.GetAdmin(ctx)
+	if err != nil {
+		return nil, authLookupError(err)
+	}
+	idle := now.Add(s.cfg.SessionIdleTTL)
+	if idle.After(session.AbsoluteExpiresAt) {
+		idle = session.AbsoluteExpiresAt
+	}
+	session.LastSeenAt = now
+	session.IdleExpiresAt = idle
+	if err := s.st.TouchSession(ctx, session.ID, now, idle); err != nil {
+		return nil, authLookupError(err)
+	}
+	return &Principal{Admin: admin, Session: session}, nil
 }
 
 func (s *Service) Authenticate(ctx context.Context, sessionToken, bearerToken string, now time.Time) (*Principal, error) {

@@ -53,7 +53,7 @@ func Default() Config {
 		InternalSuffix: envOr("FLOTILLA_INTERNAL_SUFFIX", "vm.internal"),
 		IngressMode:    envOr("FLOTILLA_INGRESS_MODE", "generic"),
 		PublicDomain:   publicDomain,
-		CookieDomain:   envOr("FLOTILLA_COOKIE_DOMAIN", "."+publicDomain),
+		CookieDomain:   "",
 		ConsoleOrigin:  consoleOrigin,
 		CORSOrigins:    envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
 		TrustedProxies: envList("FLOTILLA_TRUSTED_PROXIES", nil),

@@ -201,6 +201,99 @@ func (s *SQLiteStore) RevokeAllSessions(ctx context.Context, adminID AdminID, no
 	return err
 }
 
+func (s *SQLiteStore) CreateConsoleHandoff(ctx context.Context, h *ConsoleHandoff) error {
+	var used any
+	if h.UsedAt != nil {
+		used = *h.UsedAt
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO console_handoffs (id,session_id,token_hash,created_at,expires_at,used_at) VALUES (?,?,?,?,?,?)`,
+		h.ID, h.SessionID, h.TokenHash, h.CreatedAt, h.ExpiresAt, used)
+	return err
+}
+
+func (s *SQLiteStore) ConsumeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time) (*Session, error) {
+	var sess Session
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE console_handoffs SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?`,
+			now, tokenHash, now)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		var revoked sql.NullTime
+		err = tx.QueryRowContext(ctx,
+			`SELECT s.id,s.admin_id,s.token_hash,s.csrf_token,s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,s.revoked_at
+			 FROM console_handoffs h JOIN sessions s ON s.id=h.session_id
+			 WHERE h.token_hash=? AND s.revoked_at IS NULL AND s.idle_expires_at>? AND s.absolute_expires_at>?`,
+			tokenHash, now, now).
+			Scan(&sess.ID, &sess.AdminID, &sess.TokenHash, &sess.CSRFToken, &sess.CreatedAt, &sess.LastSeenAt,
+				&sess.IdleExpiresAt, &sess.AbsoluteExpiresAt, &revoked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if revoked.Valid {
+			t := revoked.Time
+			sess.RevokedAt = &t
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &sess, nil
+}
+
+func (s *SQLiteStore) CreateConsoleSession(ctx context.Context, cs *ConsoleSession) error {
+	var revoked any
+	if cs.RevokedAt != nil {
+		revoked = *cs.RevokedAt
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO console_sessions (id,session_id,token_hash,created_at,revoked_at) VALUES (?,?,?,?,?)`,
+		cs.ID, cs.SessionID, cs.TokenHash, cs.CreatedAt, revoked)
+	return err
+}
+
+func (s *SQLiteStore) GetConsoleSessionByTokenHash(ctx context.Context, tokenHash string) (*ConsoleSession, *Session, error) {
+	var cs ConsoleSession
+	var sess Session
+	var csRevoked, sessRevoked sql.NullTime
+	err := s.db.QueryRowContext(ctx,
+		`SELECT c.id,c.session_id,c.token_hash,c.created_at,c.revoked_at,
+		        s.id,s.admin_id,s.token_hash,s.csrf_token,s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,s.revoked_at
+		 FROM console_sessions c JOIN sessions s ON s.id=c.session_id
+		 WHERE c.token_hash=?`, tokenHash).
+		Scan(&cs.ID, &cs.SessionID, &cs.TokenHash, &cs.CreatedAt, &csRevoked,
+			&sess.ID, &sess.AdminID, &sess.TokenHash, &sess.CSRFToken, &sess.CreatedAt, &sess.LastSeenAt,
+			&sess.IdleExpiresAt, &sess.AbsoluteExpiresAt, &sessRevoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if csRevoked.Valid {
+		t := csRevoked.Time
+		cs.RevokedAt = &t
+	}
+	if sessRevoked.Valid {
+		t := sessRevoked.Time
+		sess.RevokedAt = &t
+	}
+	return &cs, &sess, nil
+}
+
 func (s *SQLiteStore) CreateAPIToken(ctx context.Context, t *APIToken) error {
 	var expires, revoked any
 	if t.ExpiresAt != nil {

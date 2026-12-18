@@ -86,20 +86,32 @@ leak; portable, self-hostable intent.
 - Sessions are persisted in SQLite with 7-day idle and 30-day absolute expiry.
 - Logout revokes the current session. "Sign out everywhere" revokes all
   sessions. Password change or reset revokes all sessions and all API tokens.
-- The session cookie is `HttpOnly; Secure; SameSite=Lax`, scoped to
-  `.<domain>`.
+- The admin API session cookie is `flotilla_session`, `HttpOnly; Secure;
+  SameSite=Lax`, `Path=/`, and host-only to `api.<domain>` (no `Domain`
+  attribute). It is never scoped to `.<domain>` and is never sent to managed
+  service hostnames.
 - `api.<domain>` serves `/api/v1`, CLI and webhook traffic, and a minimal public
   login page at `/login`. The apex Login button links to that page. Successful
-  login redirects to `console.<domain>`.
-- `console.<domain>` is gated by nginx `auth_request`. Unauthenticated requests
-  receive `444` rather than an application response. Authenticated requests are
-  proxied to the static Console SPA.
+  login sets the host-only API cookie and redirects to the Console handoff
+  endpoint on `console.<domain>` with a short-lived, single-use handoff token.
+- `console.<domain>` exchanges the one-time handoff at
+  `/auth/console/complete` for a host-only `flotilla_console_session` cookie,
+  separate from the admin API session credential. The control plane validates
+  that cookie at `/auth/console/verify`. Both routes are proxied to the control
+  plane as Console system routes; deployed-service vhosts never serve or alias
+  them.
+- `console.<domain>` is gated by nginx `auth_request` against the control-plane
+  Console session verification route. Unauthenticated requests receive `444`
+  rather than an application response. Authenticated requests are proxied to
+  the static Console SPA.
 - The Console calls `api.<domain>` directly with credentials. CORS uses an
   exact-origin allowlist for the apex and Console origins with credentials
-  enabled.
-- Cookie-authenticated mutations require an allowlisted `Origin` and the
+  enabled. The Console cookie is only for the host gate and cannot authenticate
+  admin API calls; the API still requires the host-only API cookie or a Bearer
+  token.
+- Cookie-authenticated mutations require an allowlisted exact `Origin` and the
   `X-CSRF-Token` returned by the session endpoint. Bearer-token requests are
-  exempt.
+  exempt. Logout or session revocation invalidates the linked Console session.
 - Local `.test` development uses the same topology with a local CA/mkcert.
 - Authentication is enforced independently on every API route. The Console host
   gate is concealment and UX, not the security boundary.

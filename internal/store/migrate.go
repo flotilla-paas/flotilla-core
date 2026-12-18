@@ -124,6 +124,7 @@ var migrations = []migration{
 	{version: 6, up: migrateReleaseSnapshots},
 	{version: 7, up: migrateWebhooks},
 	{version: 8, up: migratePendingWebhookDeploys},
+	{version: 9, up: migrateConsoleSessions},
 }
 
 func migrate(db *sql.DB) error {
@@ -482,4 +483,27 @@ func foreignKeyCheck(db *sql.DB) error {
 		return fmt.Errorf("foreign key check failed")
 	}
 	return rows.Err()
+}
+
+func migrateConsoleSessions(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS console_handoffs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMP NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  used_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_console_handoffs_token ON console_handoffs(token_hash);
+CREATE TABLE IF NOT EXISTS console_sessions (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMP NOT NULL,
+  revoked_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_console_sessions_session ON console_sessions(session_id);
+`)
+	return err
 }

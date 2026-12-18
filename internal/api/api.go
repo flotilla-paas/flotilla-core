@@ -77,6 +77,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	m.HandleFunc("POST /api/v1/auth/logout-all", s.logoutAll)
 	m.HandleFunc("GET /api/v1/auth/session", s.sessionInfo)
+	m.HandleFunc("POST /api/v1/auth/console/handoff", s.createConsoleHandoff)
 	m.HandleFunc("POST /api/v1/auth/password", s.changePassword)
 	m.HandleFunc("POST /api/v1/auth/tokens", s.createToken)
 	m.HandleFunc("GET /api/v1/auth/tokens", s.listTokens)
@@ -84,6 +85,8 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /login", s.loginPage)
 	m.HandleFunc("POST /login", s.loginForm)
+	m.HandleFunc("GET /auth/console/complete", s.consoleComplete)
+	m.HandleFunc("GET /auth/console/verify", s.consoleVerify)
 
 	m.HandleFunc("POST /api/v1/projects", s.createProject)
 	m.HandleFunc("GET /api/v1/projects", s.listProjects)

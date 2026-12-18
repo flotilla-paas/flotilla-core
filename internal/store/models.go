@@ -182,6 +182,8 @@ type AdminID string
 type SessionID string
 type APITokenID string
 type OneTimeTokenID string
+type ConsoleHandoffID string
+type ConsoleSessionID string
 
 type TokenScope string
 
@@ -213,6 +215,23 @@ type Session struct {
 	IdleExpiresAt     time.Time  `json:"idle_expires_at"`
 	AbsoluteExpiresAt time.Time  `json:"absolute_expires_at"`
 	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
+}
+
+type ConsoleHandoff struct {
+	ID        ConsoleHandoffID `json:"id"`
+	SessionID SessionID        `json:"session_id"`
+	TokenHash string           `json:"-"`
+	CreatedAt time.Time        `json:"created_at"`
+	ExpiresAt time.Time        `json:"expires_at"`
+	UsedAt    *time.Time       `json:"used_at,omitempty"`
+}
+
+type ConsoleSession struct {
+	ID        ConsoleSessionID `json:"id"`
+	SessionID SessionID        `json:"session_id"`
+	TokenHash string           `json:"-"`
+	CreatedAt time.Time        `json:"created_at"`
+	RevokedAt *time.Time       `json:"revoked_at,omitempty"`
 }
 
 type APIToken struct {
