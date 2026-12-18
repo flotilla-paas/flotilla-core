@@ -118,6 +118,9 @@ func main() {
 	ctrl.SetPublicAddress(cfg.PublicAddress)
 	ctrl.SetPublicDomain(cfg.PublicDomain)
 	ctrl.SetLocalTest(cfg.LocalTest)
+	if cfg.LocalTLSCert != "" && cfg.LocalTLSKey != "" {
+		ctrl.SetLocalTLS(cfg.LocalTLSCert, cfg.LocalTLSKey)
+	}
 	db.SetIntentResolver(ctrl.ResolveIntent)
 	apiUpstream := systemAPIUpstream(cfg)
 	consoleUpstream := cfg.ConsoleUpstream

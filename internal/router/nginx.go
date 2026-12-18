@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -144,7 +145,9 @@ func (n *NginxManager) tlsFor(hostname string) (tlsFiles, bool) {
 		return t, true
 	}
 	if n.localTLSCert != "" && n.localTLSKey != "" && (strings.HasSuffix(h, ".test") || h == "test") {
-		return tlsFiles{certFile: n.localTLSCert, keyFile: n.localTLSKey}, true
+		if _, _, err := certmanager.ValidateCertificateFiles(h, n.localTLSCert, n.localTLSKey); err == nil {
+			return tlsFiles{certFile: n.localTLSCert, keyFile: n.localTLSKey}, true
+		}
 	}
 	return tlsFiles{}, false
 }
@@ -159,24 +162,30 @@ func (n *NginxManager) writeChallengeLocation(b *strings.Builder) {
 	b.WriteString("    }\n")
 }
 
+func (n *NginxManager) writeProxyHeaders(b *strings.Builder, hostHeader, protoHeader string, websocket bool) {
+	fmt.Fprintf(b, "        proxy_set_header Host %s;\n", hostHeader)
+	b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+	b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+	fmt.Fprintf(b, "        proxy_set_header X-Forwarded-Proto %s;\n", protoHeader)
+	if websocket {
+		b.WriteString("        proxy_http_version 1.1;\n")
+		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
+		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+	}
+}
+
 func (n *NginxManager) writeProxyLocation(b *strings.Builder, up, hostname string) {
 	b.WriteString("    location / {\n")
 	fmt.Fprintf(b, "        proxy_pass http://%s;\n", up)
-	if n.platform && strings.HasSuffix(hostname, "."+n.publicSfx) {
-		b.WriteString("        proxy_set_header Host $http_x_original_host;\n")
-	} else {
-		b.WriteString("        proxy_set_header Host $host;\n")
-	}
-	b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-	b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+	hostHeader := "$host"
+	protoHeader := "$scheme"
 	if n.platform {
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n")
-	} else {
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		protoHeader = "$http_x_forwarded_proto"
+		if strings.HasSuffix(hostname, "."+n.publicSfx) {
+			hostHeader = "$http_x_original_host"
+		}
 	}
-	b.WriteString("        proxy_http_version 1.1;\n")
-	b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
-	b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+	n.writeProxyHeaders(b, hostHeader, protoHeader, true)
 	b.WriteString("        proxy_read_timeout 300s;\n")
 	b.WriteString("    }\n")
 }
@@ -251,20 +260,11 @@ func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream s
 		}
 		b.WriteString("    location = /login {\n")
 		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
-		b.WriteString("        proxy_set_header Host $host;\n")
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		n.writeProxyHeaders(&b, "$host", "$scheme", false)
 		b.WriteString("    }\n")
 		b.WriteString("    location / {\n")
 		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
-		b.WriteString("        proxy_set_header Host $host;\n")
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
-		b.WriteString("        proxy_http_version 1.1;\n")
-		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
-		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+		n.writeProxyHeaders(&b, "$host", "$scheme", true)
 		b.WriteString("    }\n")
 		b.WriteString("}\n\n")
 	}
@@ -290,29 +290,17 @@ func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream s
 		b.WriteString("    }\n")
 		b.WriteString("    location = /auth/console/complete {\n")
 		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
-		b.WriteString("        proxy_set_header Host $host;\n")
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		n.writeProxyHeaders(&b, "$host", "$scheme", false)
 		b.WriteString("    }\n")
 		b.WriteString("    location = /auth/console/verify {\n")
 		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
-		b.WriteString("        proxy_set_header Host $host;\n")
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		n.writeProxyHeaders(&b, "$host", "$scheme", false)
 		b.WriteString("    }\n")
 		b.WriteString("    location / {\n")
 		b.WriteString("        auth_request /_flotilla_console_auth;\n")
 		b.WriteString("        error_page 401 403 = @console_unauthorized;\n")
 		b.WriteString("        proxy_pass http://flotilla_system_console;\n")
-		b.WriteString("        proxy_set_header Host $host;\n")
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
-		b.WriteString("        proxy_http_version 1.1;\n")
-		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
-		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+		n.writeProxyHeaders(&b, "$host", "$scheme", true)
 		b.WriteString("    }\n")
 		b.WriteString("    location @console_unauthorized {\n")
 		b.WriteString("        return 444;\n")

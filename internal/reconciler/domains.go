@@ -51,10 +51,12 @@ func (c *Controller) SetLocalTest(enabled bool) {
 	c.localTest = enabled
 }
 
+func (c *Controller) SetLocalTLS(certFile, keyFile string) {
+	c.localTLSCert = strings.TrimSpace(certFile)
+	c.localTLSKey = strings.TrimSpace(keyFile)
+}
+
 func (c *Controller) applyDNSTarget(d *store.Domain) {
-	if d.Managed || d.Type == store.DomainManaged {
-		return
-	}
 	if c.publicAddress == "" {
 		return
 	}
@@ -69,17 +71,20 @@ func (c *Controller) AddDomain(ctx context.Context, serviceID store.ServiceID, r
 		unlock()
 		return nil, err
 	}
-	if sv.Type != store.TypeWeb {
+	if err != nil {
 		unlock()
-		return nil, fmt.Errorf("%w: custom domains require a web service", ErrValidation)
+		return nil, err
 	}
 	host, err := certmanager.NormalizeHostname(rawHostname)
 	if err != nil {
 		unlock()
 		return nil, fmt.Errorf("%w: invalid hostname", ErrValidation)
 	}
-	suffix := strings.Trim(strings.ToLower(c.publicSuffix), ".")
-	if suffix != "" && (host == "api."+suffix || host == "console."+suffix) {
+	reserved := strings.Trim(strings.ToLower(c.publicDomain), ".")
+	if reserved == "" {
+		reserved = strings.Trim(strings.ToLower(c.publicSuffix), ".")
+	}
+	if reserved != "" && (host == "api."+reserved || host == "console."+reserved) {
 		unlock()
 		return nil, fmt.Errorf("%w: hostname is reserved for a system route", ErrValidation)
 	}
@@ -156,7 +161,7 @@ func (c *Controller) DeleteDomain(ctx context.Context, serviceID store.ServiceID
 		unlock()
 		return fmt.Errorf("%w: managed hostname cannot be deleted", ErrValidation)
 	}
-	if err := c.st.DeleteDomain(ctx, domainID); err != nil {
+	if err := c.st.DeleteDomain(ctx, d.ID); err != nil {
 		unlock()
 		return err
 	}
@@ -233,8 +238,9 @@ func (c *Controller) VerifyDomain(ctx context.Context, serviceID store.ServiceID
 		return nil, err
 	}
 	unlock()
-	if !strings.HasSuffix(strings.ToLower(d.Hostname), ".test") {
-		c.processDomainCertificate(ctx, domainID)
+	changed := c.processDomainCertificate(ctx, domainID)
+	if changed {
+		c.reconcileDomainService(ctx, serviceID)
 	}
 	updated, err := c.st.GetDomain(ctx, domainID)
 	if err != nil {
@@ -259,27 +265,32 @@ func (c *Controller) RenewCertificates(ctx context.Context) {
 		}
 	}
 	for sid := range changedServices {
-		sv, err := c.st.GetService(ctx, sid)
-		if err != nil {
-			continue
-		}
-		target := sv.DesiredReleaseID
-		if target == "" {
-			target = sv.ActiveReleaseID
-		}
-		if target == "" {
-			continue
-		}
-		unlock, ok := c.tryLockService(sid)
-		if !ok {
-			continue
-		}
-		if _, gerr := c.st.GetService(ctx, sid); gerr == nil {
-			c.reconcileActiveRelease(ctx, sid, target)
-		}
-		unlock()
+		c.reconcileDomainService(ctx, sid)
 	}
 	c.renewSystemCertificates(ctx)
+}
+
+func (c *Controller) reconcileDomainService(ctx context.Context, serviceID store.ServiceID) {
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
+		return
+	}
+	target := sv.DesiredReleaseID
+	if target == "" {
+		target = sv.ActiveReleaseID
+	}
+	if target == "" {
+		return
+	}
+	unlock, ok := c.tryLockService(serviceID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	if _, err := c.st.GetService(ctx, serviceID); err != nil {
+		return
+	}
+	c.reconcileActiveRelease(ctx, serviceID, target)
 }
 
 func (c *Controller) renewSystemCertificates(ctx context.Context) {
@@ -356,7 +367,7 @@ func (c *Controller) processDomainCertificate(ctx context.Context, domainID stor
 		return false
 	}
 	if strings.HasSuffix(strings.ToLower(d.Hostname), ".test") {
-		return false
+		return c.processLocalCertificate(ctx, d)
 	}
 	now := c.certs.Now()
 	issued, loadErr := c.certs.Load(d.Hostname)
@@ -423,6 +434,50 @@ func (c *Controller) lockServiceForDomain(ctx context.Context, domainID store.Do
 	return c.lockService(d.ServiceID)
 }
 
+func (c *Controller) processLocalCertificate(ctx context.Context, d *store.Domain) bool {
+	if c.certs == nil || c.localTLSCert == "" || c.localTLSKey == "" {
+		return false
+	}
+	now := c.certs.Now()
+	dnsTarget := d.DNSVerificationTarget
+	instructions := d.DNSInstructions
+	c.applyDNSTarget(d)
+	dnsChanged := d.DNSVerificationTarget != dnsTarget || d.DNSInstructions != instructions
+	notBefore, notAfter, err := certmanager.ValidateCertificateFiles(d.Hostname, c.localTLSCert, c.localTLSKey)
+	if err != nil {
+		if d.CertificateNextAttempt != nil && now.Before(*d.CertificateNextAttempt) {
+			if dnsChanged {
+				d.UpdatedAt = now
+				if uerr := c.st.UpdateDomain(ctx, d); uerr != nil {
+					c.logf("update domain %s: %v", d.Hostname, uerr)
+				}
+			}
+			return dnsChanged
+		}
+		c.recordCertificateFailure(ctx, d, now, err)
+		return true
+	}
+	issued := &certmanager.Issued{
+		CertificatePath: c.localTLSCert,
+		KeyPath:         c.localTLSKey,
+		NotBefore:       notBefore,
+		NotAfter:        notAfter,
+	}
+	needsRender := c.ng != nil && !c.ng.CertificateConfigured(d.Hostname)
+	changed := c.recordCertificateLoaded(ctx, d, issued, now)
+	if !changed && dnsChanged {
+		d.UpdatedAt = now
+		if err := c.st.UpdateDomain(ctx, d); err != nil {
+			c.logf("update domain %s: %v", d.Hostname, err)
+		}
+		changed = true
+	}
+	if c.ng != nil {
+		c.ng.SetCertificate(d.Hostname, c.localTLSCert, c.localTLSKey)
+	}
+	return changed || needsRender
+}
+
 func (c *Controller) recordCertificateLoaded(ctx context.Context, d *store.Domain, issued *certmanager.Issued, now time.Time) bool {
 	expires := issued.NotAfter
 	changed := d.CertificateStatus != store.CertificateActive ||
@@ -449,9 +504,6 @@ func (c *Controller) recordCertificateFailure(ctx context.Context, d *store.Doma
 	d.CertificateAttempts++
 	next := c.certs.NextAttempt(now, d.CertificateAttempts)
 	d.CertificateNextAttempt = &next
-	if !d.Managed {
-		d.Status = store.DomainError
-	}
 	d.UpdatedAt = now
 	if err := c.st.UpdateDomain(ctx, d); err != nil {
 		c.logf("update domain failure %s: %v", d.Hostname, err)

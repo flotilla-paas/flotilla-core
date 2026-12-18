@@ -41,6 +41,8 @@ type Controller struct {
 	publicDomain     string
 	certs            *certmanager.Manager
 	localTest        bool
+	localTLSCert     string
+	localTLSKey      string
 	systemCertMu     sync.Mutex
 	systemCertRetry  map[string]systemCertRetryState
 }
@@ -449,13 +451,11 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 	if err := c.st.CreateService(ctx, sv); err != nil {
 		return nil, "", err
 	}
-	if sv.Type == store.TypeWeb {
-		if _, err := c.EnsureDomain(ctx, sv); err != nil {
-			if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
-				c.logf("rollback service %s: %v", sv.ID, derr)
-			}
-			return nil, "", err
+	if _, err := c.EnsureDomain(ctx, sv); err != nil {
+		if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
+			c.logf("rollback service %s: %v", sv.ID, derr)
 		}
+		return nil, "", err
 	}
 	secret := ""
 	if c.sealer != nil {
@@ -613,6 +613,11 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 				d.Hostname = expectedHost
 				changed = true
 			}
+			targetBefore, instructionsBefore := d.DNSVerificationTarget, d.DNSInstructions
+			c.applyDNSTarget(d)
+			if d.DNSVerificationTarget != targetBefore || d.DNSInstructions != instructionsBefore {
+				changed = true
+			}
 			if changed {
 				d.Managed = true
 				d.Type = store.DomainManaged
@@ -662,11 +667,7 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 }
 
 func (c *Controller) managedHostname(s *store.Service, e *store.Environment, p *store.Project) string {
-	suffix := strings.Trim(strings.ToLower(c.publicSuffix), ".")
-	if suffix == "" {
-		suffix = "flotilla.local"
-	}
-	return strings.ToLower(s.Slug) + "." + strings.ToLower(e.Slug) + "." + strings.ToLower(p.Slug) + "." + suffix
+	return ManagedHostname(s.Slug, e.Slug, p.Slug, c.publicSuffix)
 }
 
 func (c *Controller) hostnames(ctx context.Context, serviceID store.ServiceID) ([]string, error) {
@@ -1101,10 +1102,8 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 }
 
 func (c *Controller) convergeRelease(ctx context.Context, sv *store.Service, rel *store.Release, env map[string]string) (backend.ServiceState, error) {
-	if sv.Type == store.TypeWeb {
-		if _, err := c.EnsureDomain(ctx, sv); err != nil {
-			return backend.ServiceState{}, err
-		}
+	if _, err := c.EnsureDomain(ctx, sv); err != nil {
+		return backend.ServiceState{}, err
 	}
 	envCopy := make(map[string]string, len(env))
 	for k, v := range env {
