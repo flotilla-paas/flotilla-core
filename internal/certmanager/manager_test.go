@@ -141,8 +141,8 @@ func TestObtainStoresRestrictiveMaterialAndRejectsWrongNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new manager: %v", err)
 	}
-	if m.DirectoryURL() != DefaultDirectory {
-		t.Fatalf("default directory = %q", m.DirectoryURL())
+	if m.directory != DefaultDirectory {
+		t.Fatalf("default directory = %q", m.directory)
 	}
 	info, err := os.Stat(dir)
 	if err != nil || info.Mode().Perm() != 0o700 {
@@ -192,8 +192,8 @@ func TestObtainStoresRestrictiveMaterialAndRejectsWrongNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("override manager: %v", err)
 	}
-	if override.DirectoryURL() != StagingDirectory {
-		t.Fatalf("override directory = %q", override.DirectoryURL())
+	if override.directory != StagingDirectory {
+		t.Fatalf("override directory = %q", override.directory)
 	}
 }
 

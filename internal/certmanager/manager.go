@@ -149,14 +149,6 @@ func ensurePrivateDir(path string) error {
 	return os.Chmod(path, 0o700)
 }
 
-func (m *Manager) Dir() string { return m.dir }
-
-func (m *Manager) Email() string { return m.email }
-
-func (m *Manager) DirectoryURL() string { return m.directory }
-
-func (m *Manager) ChallengeDir() string { return m.challengeDir }
-
 func (m *Manager) Now() time.Time { return m.now().UTC() }
 
 func (m *Manager) SetClient(c Client) {
@@ -502,18 +494,11 @@ func (m *Manager) NextAttempt(now time.Time, attempts int) time.Time {
 	return NextAttempt(now, attempts, m.retryBase, m.retryMax)
 }
 
-func (m *Manager) RenewBefore() time.Duration {
-	return m.renewBefore
-}
-
-func RenewalDue(notAfter, now time.Time, before time.Duration) bool {
-	if notAfter.IsZero() {
-		return true
+func NextAttempt(now time.Time, attempts int, base, max time.Duration) time.Time {
+	if attempts < 1 {
+		attempts = 1
 	}
-	if before <= 0 {
-		before = DefaultRenewBefore
-	}
-	return !now.Add(before).Before(notAfter)
+	return now.Add(Backoff(attempts, base, max))
 }
 
 func Backoff(attempt int, base, max time.Duration) time.Duration {
@@ -539,11 +524,14 @@ func Backoff(attempt int, base, max time.Duration) time.Duration {
 	return d
 }
 
-func NextAttempt(now time.Time, attempts int, base, max time.Duration) time.Time {
-	if attempts < 1 {
-		attempts = 1
+func RenewalDue(notAfter, now time.Time, before time.Duration) bool {
+	if notAfter.IsZero() {
+		return true
 	}
-	return now.Add(Backoff(attempts, base, max))
+	if before <= 0 {
+		before = DefaultRenewBefore
+	}
+	return !now.Add(before).Before(notAfter)
 }
 
 type fileSolver struct {
