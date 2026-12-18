@@ -147,7 +147,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const minLogRedactionFragment = 4
+const minLogRedactionFragment = 2
 
 type logRedactor struct {
 	patterns []string
@@ -176,23 +176,21 @@ func newLogRedactor(secrets []string) *logRedactor {
 		seen[value] = struct{}{}
 		patterns = append(patterns, value)
 	}
-	addFragment := func(value string) {
-		if value == "" {
-			return
-		}
-		if len(value) < minLogRedactionFragment {
-			short[value] = struct{}{}
-			return
-		}
-		addPattern(value)
-	}
 	for _, secret := range secrets {
 		addPattern(secret)
 		if !strings.ContainsAny(secret, "\r\n") {
 			continue
 		}
 		for _, fragment := range strings.Split(secret, "\n") {
-			addFragment(strings.TrimSuffix(fragment, "\r"))
+			fragment = strings.TrimSuffix(fragment, "\r")
+			if fragment == "" {
+				continue
+			}
+			if len(fragment) < minLogRedactionFragment {
+				short[fragment] = struct{}{}
+				continue
+			}
+			addPattern(fragment)
 		}
 	}
 	sort.Slice(patterns, func(i, j int) bool {
@@ -204,9 +202,14 @@ func newLogRedactor(secrets []string) *logRedactor {
 	return &logRedactor{patterns: patterns, short: short}
 }
 
+const maxLogLineBytes = 64 * 1024
+
 func (r *logRedactor) redact(line string) string {
 	if line == "" {
 		return line
+	}
+	if len(line) > maxLogLineBytes {
+		line = line[:maxLogLineBytes]
 	}
 	if _, ok := r.short[line]; ok {
 		return "[redacted]"
