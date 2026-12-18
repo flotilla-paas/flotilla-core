@@ -125,6 +125,8 @@ route contract.
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
 key — **back this up; losing it makes sealed secrets unrecoverable**), `flotillad.log`.
+Manual backup archives live under `FLOTILLA_ROOT/backups` (directory `0700`, `bkp_*.tar`
+files `0600`).
 
 ---
 
@@ -135,11 +137,12 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown; `reset-password`/`help` subcommands and first-run setup-token handling |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
-| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Operation/OperationEvent/IdempotencyRecord/Admin/Session/ConsoleHandoff/ConsoleSession/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`operations.go`/`auth.go` (`SQLiteStore`) |
-| `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
+| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/Backup/DeployEvent/Operation/OperationEvent/IdempotencyRecord/Admin/Session/ConsoleHandoff/ConsoleSession/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`operations.go`/`backups.go`/`auth.go` (`SQLiteStore`) |
+| `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`/`VolumeSpec`), `docker.go` (`DockerBackend`) |
+| `internal/persistence` | Engine/data-path presets and normalization, deterministic volume naming, safe backup archive names/paths |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
-| `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `logbus.go` (build-log SSE fan-out) |
+| `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `backups.go` (backup/restore lifecycle), `logbus.go` (build-log SSE fan-out) |
 | `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
 | `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
@@ -196,8 +199,17 @@ type Backend interface {
     Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error
     Destroy(ctx context.Context, serviceID store.ServiceID) error
     RemoveNetwork(ctx context.Context, name string) error
+    ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
+    RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
+    DeleteVolume(ctx context.Context, spec VolumeSpec) error
 }
 ```
+
+Persistence uses the same seam: `ArchiveVolume`, `RestoreVolume`, and `DeleteVolume` are part
+of `Backend` rather than optional type-asserted extensions. `DockerBackend` backs them with a
+helper container (`alpine:3.20`) mounted on the service's deterministic named volume; restore
+clears the volume before extracting the archive. A `K3sBackend` would map these to volume
+snapshot/restore and PVC deletion operations.
 
 To go multi-node:
 

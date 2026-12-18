@@ -97,7 +97,8 @@ SQLite intent store and encryption key kept under `$FLOTILLA_ROOT/data`
 - **Intent store** (desired state) is SQLite behind a `store.Store` repository interface, so
   Postgres can replace it for HA.
 - **Reconciler** converges actual state → desired intent and only ever talks to the
-  `backend.Backend` interface — the single seam the future `K3sBackend` plugs into.
+  `backend.Backend` interface — the single seam the future `K3sBackend` plugs into, including
+  persistent volume archive/restore/delete operations.
 - **DockerBackend** is the v0 implementation: replicas as containers on a per-project bridge
   network; nginx upstream load-balances; rolling deploy with a health gate.
 - **Router** allocates `<sub>.<public-suffix>` subdomains and atomically validates,

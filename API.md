@@ -1,9 +1,9 @@
 # Flotilla v1 — REST + SSE API Reference (`/api/v1`)
 
 Base URL on the control plane: **`http://127.0.0.1:8099/api/v1`**. This document covers the
-v1 foundation (projects, environments, services, runtime operations, and persisted operation
-streaming), plus single-admin auth, sessions, API tokens, and signed git webhooks. Domains,
-volumes, and observability follow in later tickets.
+v1 foundation (projects, environments, services, persistence/backups, runtime operations,
+and persisted operation streaming), plus single-admin auth, sessions, API tokens, and signed
+git webhooks. Domains and observability follow in later tickets.
 
 All request/response bodies are JSON unless noted; SSE endpoints stream
 `text/event-stream` with `data: ` lines.
@@ -11,7 +11,7 @@ All request/response bodies are JSON unless noted; SSE endpoints stream
 Conventions:
 
 - IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `op_`, `dom_`, `att_`,
-  `evt_`, `adm_`, `ses_`, `tok_`.
+  `evt_`, `bkp_`, `adm_`, `ses_`, `tok_`.
 - Timestamps are UTC RFC3339.
 - Lists use cursor pagination: `?limit=N&cursor=...`. Default limit is 50, maximum 200.
   Responses include `limit` and, when more items exist, `next_cursor`.
@@ -131,21 +131,31 @@ CORS uses the exact origin allowlist from config with credentials enabled.
   "container_port": 80,          // port the app listens on
   "health_path": "/",            // HTTP health check path
   "replicas": 1,
-  "engine": "redis"              // for type=database: postgres|mysql|redis
+  "engine": "redis",             // for type=database: postgres|postgresql|mysql|mariadb|redis
+  "data_path": "/var/lib/redis"  // optional advanced volume mount override
 }
 ```
 
 Service responses include `id`, `project_id`, `environment_id`, `slug`, `name`, `type`,
 `source`, `image`, `repo_url`, `git_ref`, `build_path`, `start_cmd`, `container_port`,
-`health_path`, `replicas`, and `engine`. Project slugs are globally unique; environment
-slugs are unique within a project; service slugs are unique within an environment. All
-slugs are lowercase, DNS-safe, and at most 63 characters.
+`health_path`, `replicas`, `engine`, and `data_path`. Project slugs are globally unique;
+environment slugs are unique within a project; service slugs are unique within an environment.
+All slugs are lowercase, DNS-safe, and at most 63 characters.
+
+Persistence: PostgreSQL (`/var/lib/postgresql/data`), MySQL/MariaDB (`/var/lib/mysql`), and
+Redis (`/data`) presets are applied automatically for database services (including detection
+from standard images), while `data_path` overrides the mount path. Unknown images get no
+volume unless `data_path` is configured. Each persistent service gets a deterministic named
+Docker volume labeled with its owning service; container replacement, reconcile, and rolling
+deploys preserve that volume.
 
 Validation (`400`): service `name` must slugify to a non-empty value (max 63 chars); `type`
 must be `web` or `database`; `source` must be `image` (requires `image`) or `git` (requires
 `repo_url`); `container_port` is 1–65535 (default 80); `health_path` must start with `/`
-(default `/`); `replicas` must be >= 1 (default 1; negative rejected). `PATCH` applies the
-same validation to the resulting service.
+(default `/`); `replicas` must be >= 1 (default 1; negative rejected); `engine` must be empty
+or one of `postgres`, `postgresql`, `mysql`, `mariadb`, `redis`; `data_path` must be an
+absolute normalized path other than `/` without `..` traversal. `PATCH` applies the same
+validation to the resulting service.
 
 ## Services
 
@@ -153,7 +163,7 @@ same validation to the resulting service.
 |---|---|---|---|
 | GET | `/services/{id}` | — | Service (includes `desired_release_id`, `active_release_id`) |
 | PATCH | `/services/{id}` | partial spec | Update image/repo/port/health/start_cmd (pointers; only sent fields change); validated |
-| DELETE | `/services/{id}` | — | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing and delete the service on success |
+| DELETE | `/services/{id}` | `{"purge_data":true}` (required for databases) | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing, delete the named volume when `purge_data=true`, remove backup archives, and delete the service on success. Database destroy without `purge_data=true` is rejected with `400`; `?purge_data=true` is also accepted |
 | POST | `/services/{id}/deploy` | — | Create a deploy Operation to build and roll out a new release. → `202` Operation |
 | POST | `/services/{id}/scale` | `{"replicas":3}` | Create a scale Operation from the desired/active release intent (`replicas >= 1`; zero rejected). → `202` Operation |
 | POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Create a new Release and rollback Operation with `rollback_of` pointing at the target release; restores its exact runtime snapshot (image/config/env/attachments/replicas) while leaving domains unchanged. Rejects failed/pending/building or snapshotless targets. → `202` Operation |
@@ -162,10 +172,31 @@ same validation to the resulting service.
 | GET | `/services/{id}/domains` | — | `{"domains":[{"hostname","managed",...}]}` |
 | GET | `/services/{id}/metrics` | — | `ResourceStats` (cpu%, mem, per-replica) |
 
+## Backups
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| POST | `/services/{id}/backups` | — | Create a volume backup archive for a deployed persistent service. → `201` Backup |
+| GET | `/services/{id}/backups` | — | Cursor-paginated backups for one service |
+| POST | `/backups` | `{"service_id":"svc_…"}` | Create a volume backup archive. → `201` Backup |
+| GET | `/backups` | `?service_id=svc_…` | Cursor-paginated backups (optionally filtered by service) |
+| GET | `/backups/{id}` | — | Backup metadata |
+| GET | `/backups/{id}/download` | — | Download the `application/x-tar` archive |
+| DELETE | `/backups/{id}` | — | Delete backup metadata and archive |
+| POST | `/backups/{id}/restore` | — | Create a single offline restore Operation. → `202` Operation |
+
+Backup archives are stored as `bkp_<suffix>.tar` under `$FLOTILLA_ROOT/backups` with directory
+mode `0700` and file mode `0600`. Creation stops the service containers while archiving and
+restarts them afterward. Restore stops the service, archives the current volume as a safety
+copy, clears and restores the volume from the backup, then restarts the service; a failed
+restore attempts to reopen the safety copy and restart the last-good service, and the Operation
+reports failure. Restored service destruction removes its backup archives along with metadata.
+Backup contents are never included in logs or JSON responses.
+
 ## Operations
 
-All mutating asynchronous service actions (`deploy`, `scale`, `rollback`, `destroy`, and
-operation retry) create a persisted Operation and return `202` with the Operation body,
+All mutating asynchronous service actions (`deploy`, `scale`, `rollback`, `destroy`, `restore`,
+and operation retry) create a persisted Operation and return `202` with the Operation body,
 including both `id` and `operation_id`. Operations record kind, status (`pending`, `running`,
 `succeeded`, `failed`, `cancelled`), stage/progress, service/project/environment references,
 target and previous releases, timestamps, failure reason/error code/message, and request
