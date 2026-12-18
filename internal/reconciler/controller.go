@@ -654,9 +654,6 @@ func (c *Controller) Deploy(ctx context.Context, serviceID store.ServiceID) (*st
 		return rel, werr
 	}
 	if final.Status != lifecycle.OperationSucceeded {
-		if rel != nil {
-			return rel, fmt.Errorf("deploy %s", final.Status)
-		}
 		return rel, fmt.Errorf("deploy %s", final.Status)
 	}
 	return rel, nil
@@ -1185,6 +1182,7 @@ func (c *Controller) recoverOperations(ctx context.Context) error {
 				return err
 			}
 		}
+		committed := lifecycle.Committed(*toLifecycleOperation(op))
 		next, _, terr := lifecycle.Transition(state, lifecycle.Event{
 			Kind:        lifecycle.EventRecover,
 			OperationID: op.ID,
@@ -1204,19 +1202,8 @@ func (c *Controller) recoverOperations(ctx context.Context) error {
 			unlock()
 			return err
 		}
-		if serr == nil && updated.TargetReleaseID != "" && updated.TargetReleaseID != sv.ActiveReleaseID {
-			if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
-				if updated.Kind == lifecycle.OperationDeploy || updated.Kind == lifecycle.OperationBuild || updated.Kind == lifecycle.OperationScale {
-					rel.Message = "interrupted by control plane restart"
-					if _, merr := c.st.MarkReleaseFailed(ctx, rel); merr != nil {
-						unlock()
-						return merr
-					}
-				}
-				if err := c.st.ClearFailedRelease(ctx, sv, rel); err != nil {
-					c.logf("clear interrupted release %s: %v", rel.ID, err)
-				}
-			}
+		if serr == nil {
+			c.compensateFailedLocked(ctx, sv, updated, committed, updated.Message)
 		}
 		unlock()
 	}

@@ -264,3 +264,95 @@ func TestConcurrentOperationStartsRejected(t *testing.T) {
 		t.Fatalf("wait first deploy: %v", err)
 	}
 }
+
+func TestRecoverInterruptedCommittedDeployRestoresPreviousRelease(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	target := &store.Release{
+		ID:        store.ReleaseID(NewID("rel")),
+		ServiceID: sv.ID,
+		Image:     "busybox:latest",
+		Source:    store.SourceImage,
+		Status:    store.ReleaseActive,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := ctrl.Store().CreateRelease(ctx, target); err != nil {
+		t.Fatalf("create target release: %v", err)
+	}
+	firstRel, err := ctrl.Store().GetRelease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get first release: %v", err)
+	}
+	firstRel.Status = store.ReleaseInactive
+	if err := ctrl.Store().UpdateRelease(ctx, firstRel); err != nil {
+		t.Fatalf("deactivate first release: %v", err)
+	}
+	cur, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	cur.ActiveReleaseID = target.ID
+	cur.DesiredReleaseID = target.ID
+	if err := ctrl.Store().UpdateService(ctx, cur); err != nil {
+		t.Fatalf("promote target service: %v", err)
+	}
+	now := time.Now().UTC()
+	op := &store.Operation{
+		ID:                lifecycle.OperationID(NewID("op")),
+		ServiceID:         sv.ID,
+		ProjectID:         sv.ProjectID,
+		EnvironmentID:     sv.EnvironmentID,
+		Kind:              lifecycle.OperationDeploy,
+		Status:            lifecycle.OperationRunning,
+		Stage:             lifecycle.StageDrain,
+		Progress:          lifecycle.Progress{Stage: lifecycle.StageDrain, Current: 4, Total: 6},
+		TargetReleaseID:   target.ID,
+		PreviousReleaseID: first.ID,
+		TargetReplicas:    cur.Replicas,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := ctrl.Store().CreateOperation(ctx, op); err != nil {
+		t.Fatalf("create operation: %v", err)
+	}
+	calls := be.reconcileCalls
+	if err := ctrl.RecoverInterrupted(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	gotOp, err := ctrl.Store().GetOperation(ctx, op.ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+	if gotOp.Status != lifecycle.OperationFailed || gotOp.Failure != lifecycle.FailureInterrupted {
+		t.Fatalf("recovered operation = %+v", gotOp)
+	}
+	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	if gotSvc.ActiveReleaseID != first.ID || gotSvc.DesiredReleaseID != first.ID {
+		t.Fatalf("recovered service = %+v, want release %s", gotSvc, first.ID)
+	}
+	gotTarget, err := ctrl.Store().GetRelease(ctx, target.ID)
+	if err != nil {
+		t.Fatalf("get target release: %v", err)
+	}
+	if gotTarget.Status != store.ReleaseFailed {
+		t.Fatalf("target release status = %q, want failed", gotTarget.Status)
+	}
+	gotFirst, err := ctrl.Store().GetRelease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get first release: %v", err)
+	}
+	if gotFirst.Status != store.ReleaseActive {
+		t.Fatalf("first release status = %q, want active", gotFirst.Status)
+	}
+	if be.reconcileCalls <= calls || be.reconcileIntent.ReleaseID != first.ID {
+		t.Fatalf("recovery did not reconcile previous release: calls=%d intent=%s", be.reconcileCalls, be.reconcileIntent.ReleaseID)
+	}
+}
