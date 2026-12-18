@@ -627,15 +627,7 @@ func TestDeleteEnvironmentDestroysServicesAndNetwork(t *testing.T) {
 	if err := ctrl.DeleteEnvironment(ctx, env.ID); err != nil {
 		t.Fatalf("delete environment: %v", err)
 	}
-	if be.destroyCalls != 1 {
-		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
-	}
-	if len(be.removedNetworks) != 1 || be.removedNetworks[0] != env.Network {
-		t.Fatalf("removed networks = %v, want %q", be.removedNetworks, env.Network)
-	}
-	if _, err := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("service after delete = %v, want not found", err)
-	}
+	assertDestroyedServiceAndNetwork(t, ctrl, be, sv.ID, env.Network)
 	if _, err := ctrl.Store().GetEnvironment(ctx, env.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("environment after delete = %v, want not found", err)
 	}
@@ -656,17 +648,22 @@ func TestDeleteProjectDestroysServicesAndNetwork(t *testing.T) {
 	if err := ctrl.DeleteProject(ctx, p.ID); err != nil {
 		t.Fatalf("delete project: %v", err)
 	}
+	assertDestroyedServiceAndNetwork(t, ctrl, be, sv.ID, envs[0].Network)
+	if _, err := ctrl.Store().GetProject(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("project after delete = %v, want not found", err)
+	}
+}
+
+func assertDestroyedServiceAndNetwork(t *testing.T, ctrl *Controller, be *fakeBackend, svID store.ServiceID, network string) {
+	t.Helper()
 	if be.destroyCalls != 1 {
 		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
 	}
-	if len(be.removedNetworks) != 1 || be.removedNetworks[0] != envs[0].Network {
-		t.Fatalf("removed networks = %v, want %q", be.removedNetworks, envs[0].Network)
+	if len(be.removedNetworks) != 1 || be.removedNetworks[0] != network {
+		t.Fatalf("removed networks = %v, want %q", be.removedNetworks, network)
 	}
-	if _, err := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := ctrl.Store().GetService(context.Background(), svID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("service after delete = %v, want not found", err)
-	}
-	if _, err := ctrl.Store().GetProject(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("project after delete = %v, want not found", err)
 	}
 }
 

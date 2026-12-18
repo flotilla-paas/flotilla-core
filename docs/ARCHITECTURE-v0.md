@@ -15,12 +15,13 @@ multi-node K3s backend slots in later without touching the Console, CLI, API, or
 ## The Backend interface (the K3s seam)
 ```
 type Backend interface {
-  Reconcile(ctx, service Intent) (ServiceState, error)   // converge actual -> desired
-  Scale(ctx, intent Intent) error
-  Logs(ctx, serviceID string) (stream, error)
-  Metrics(ctx, serviceID string) (ResourceStats, error)
-  Rollback(ctx, serviceID, releaseID string) error
-  Destroy(ctx, serviceID string) error
+  Reconcile(ctx context.Context, intent Intent) (ServiceState, error)   // converge actual -> desired
+  Scale(ctx context.Context, intent Intent) error
+  Logs(ctx context.Context, serviceID store.ServiceID, follow bool) (io.ReadCloser, error)
+  Metrics(ctx context.Context, serviceID store.ServiceID) (ResourceStats, error)
+  Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error
+  Destroy(ctx context.Context, serviceID store.ServiceID) error
+  RemoveNetwork(ctx context.Context, name string) error
 }
 ```
 Docker backend: replicas = N containers on a user-defined bridge network, round-robin via nginx upstream. Rolling deploy reuses healthy matching containers, starts only missing replicas with config-hash-qualified names, health-gates them, swaps the upstream, then drains old containers. Rollback is transactional: validate the target release/snapshot, converge the target first, then atomically restore env + desired/active pointers. Controller operations and loop ticks serialize per service; startup recovery fails interrupted `building`/`pending` releases. This is genuinely zero-downtime on one host and the same choreography the K3s backend will express as a Deployment rollout.

@@ -30,9 +30,10 @@ type Controller struct {
 
 	buildLogs *LogBus
 
-	locksMu      sync.Mutex
-	serviceLocks map[store.ServiceID]*sync.Mutex
-	publicSuffix string
+	locksMu          sync.Mutex
+	serviceLocks     map[store.ServiceID]*sync.Mutex
+	environmentLocks map[store.EnvironmentID]*sync.Mutex
+	publicSuffix     string
 }
 
 var ErrValidation = errors.New("validation")
@@ -40,7 +41,7 @@ var ErrValidation = errors.New("validation")
 var ErrConflict = store.ErrConflict
 
 func NewController(st store.Store, be backend.Backend, bld *build.Builder, sealer *crypto.Sealer, ng *router.NginxManager, ingress *router.Ingress, logf func(string, ...any)) *Controller {
-	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, publicSuffix: "flotilla.local"}
+	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, environmentLocks: map[store.EnvironmentID]*sync.Mutex{}, publicSuffix: "flotilla.local"}
 	return c
 }
 
@@ -56,6 +57,22 @@ func (c *Controller) lockService(sid store.ServiceID) func() {
 	c.locksMu.Unlock()
 	m.Lock()
 	return m.Unlock
+}
+
+func (c *Controller) lockEnvironment(eid store.EnvironmentID) func() {
+	c.locksMu.Lock()
+	m := c.environmentLocks[eid]
+	if m == nil {
+		m = &sync.Mutex{}
+		c.environmentLocks[eid] = m
+	}
+	c.locksMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (c *Controller) Logf(format string, args ...any) {
+	c.logf(format, args...)
 }
 
 func (c *Controller) tryLockService(sid store.ServiceID) (func(), bool) {
@@ -168,12 +185,16 @@ func (c *Controller) createEnvironment(ctx context.Context, p *store.Project, na
 		return nil, fmt.Errorf("%w: invalid environment name", ErrValidation)
 	}
 	id := store.EnvironmentID(NewID("env"))
+	network := environmentNetwork(p.Slug, slug, id)
+	if slug == "production" {
+		network = p.Network
+	}
 	e := &store.Environment{
 		ID:        id,
 		ProjectID: p.ID,
 		Name:      name,
 		Slug:      slug,
-		Network:   environmentNetwork(p.Slug, slug, id),
+		Network:   network,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := c.st.CreateEnvironment(ctx, e); err != nil {
@@ -238,12 +259,14 @@ func (c *Controller) DeleteProject(ctx context.Context, id store.ProjectID) erro
 }
 
 func (c *Controller) deleteEnvironment(ctx context.Context, e *store.Environment) error {
+	unlock := c.lockEnvironment(e.ID)
+	defer unlock()
 	services, err := c.st.ListServicesByEnvironment(ctx, e.ID)
 	if err != nil {
 		return err
 	}
 	for _, sv := range services {
-		if err := c.Destroy(ctx, sv.ID); err != nil {
+		if err := c.Destroy(ctx, sv.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 	}
@@ -274,6 +297,7 @@ type CreateServiceInput struct {
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
 	var env *store.Environment
+	var err error
 	if in.EnvironmentID == "" {
 		if in.ProjectID == "" {
 			return nil, fmt.Errorf("%w: environment is required", ErrValidation)
@@ -290,6 +314,12 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 			return nil, fmt.Errorf("environment: %w", err)
 		}
 		env = found
+	}
+	unlock := c.lockEnvironment(env.ID)
+	defer unlock()
+	env, err = c.st.GetEnvironment(ctx, env.ID)
+	if err != nil {
+		return nil, fmt.Errorf("environment: %w", err)
 	}
 	if in.ProjectID == "" {
 		in.ProjectID = env.ProjectID
@@ -516,7 +546,7 @@ func (c *Controller) setEnvLocked(ctx context.Context, sid store.ServiceID, key,
 		return err
 	}
 	return c.st.UpsertEnvVar(ctx, &store.EnvVar{
-		ID:        store.EnvVarID(NewID("env")),
+		ID:        store.EnvVarID(NewID("evv")),
 		ServiceID: sid,
 		Key:       key,
 		Sealed:    sealed,
@@ -1129,7 +1159,7 @@ func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid store.ServiceI
 			return nil, err
 		}
 		vars = append(vars, &store.EnvVar{
-			ID:        store.EnvVarID(NewID("env")),
+			ID:        store.EnvVarID(NewID("evv")),
 			ServiceID: sid,
 			Key:       k,
 			Sealed:    sealed,

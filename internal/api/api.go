@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -161,8 +160,8 @@ func validRequestID(raw string) bool {
 }
 
 func requestID(r *http.Request) string {
-	if id := r.Header.Get("X-Request-Id"); validRequestID(id) {
-		return id
+	if raw := r.Header.Get("X-Request-Id"); raw != "" {
+		return raw
 	}
 	return newRequestID()
 }
@@ -199,8 +198,9 @@ func pageLimit(r *http.Request) int {
 type pageItemID string
 
 type pageCursorValue struct {
-	Offset int        `json:"offset"`
-	LastID pageItemID `json:"last_id,omitempty"`
+	Offset        int        `json:"offset"`
+	LastID        pageItemID `json:"last_id,omitempty"`
+	LastCreatedAt time.Time  `json:"last_created_at,omitempty"`
 }
 
 func encodePageCursor(c pageCursorValue) string {
@@ -232,24 +232,36 @@ func pageCursor(r *http.Request) (pageCursorValue, error) {
 
 type pageItem interface {
 	PageID() string
+	PageCreatedAt() time.Time
 }
 
-func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int) ([]T, string) {
-	start := cursor.Offset
-	if cursor.LastID != "" {
-		found := -1
-		for i := range items {
-			if items[i].PageID() == string(cursor.LastID) {
-				found = i
-				break
-			}
-		}
-		if found >= 0 {
-			start = found + 1
-		} else if start > 0 {
-			start--
+func resumeIndex[T pageItem](items []T, cursor pageCursorValue, descending bool) int {
+	if cursor.LastID == "" {
+		return cursor.Offset
+	}
+	for i := range items {
+		if items[i].PageID() == string(cursor.LastID) {
+			return i + 1
 		}
 	}
+	if cursor.LastCreatedAt.IsZero() {
+		return cursor.Offset
+	}
+	for i := range items {
+		created := items[i].PageCreatedAt()
+		if descending {
+			if created.Before(cursor.LastCreatedAt) || (created.Equal(cursor.LastCreatedAt) && items[i].PageID() < string(cursor.LastID)) {
+				return i
+			}
+		} else if created.After(cursor.LastCreatedAt) || (created.Equal(cursor.LastCreatedAt) && items[i].PageID() > string(cursor.LastID)) {
+			return i
+		}
+	}
+	return len(items)
+}
+
+func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int, descending bool) ([]T, string) {
+	start := resumeIndex(items, cursor, descending)
 	if start < 0 {
 		start = 0
 	}
@@ -262,19 +274,24 @@ func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int) ([]T, s
 	}
 	next := ""
 	if end < len(items) {
-		next = encodePageCursor(pageCursorValue{Offset: end, LastID: pageItemID(items[end-1].PageID())})
+		last := items[end-1]
+		next = encodePageCursor(pageCursorValue{
+			Offset:        end,
+			LastID:        pageItemID(last.PageID()),
+			LastCreatedAt: last.PageCreatedAt(),
+		})
 	}
 	return items[start:end], next
 }
 
-func writePage[T pageItem](w http.ResponseWriter, r *http.Request, key string, items []T) {
+func writePage[T pageItem](w http.ResponseWriter, r *http.Request, key string, items []T, descending bool) {
 	cursor, err := pageCursor(r)
 	if err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid cursor", nil)
 		return
 	}
 	limit := pageLimit(r)
-	page, next := pageSlice(items, cursor, limit)
+	page, next := pageSlice(items, cursor, limit, descending)
 	out := map[string]any{key: page, "limit": limit}
 	if next != "" {
 		out["next_cursor"] = next
@@ -323,7 +340,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "projects", ps)
+	writePage(w, r, "projects", ps, false)
 }
 
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +401,7 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "environments", envs)
+	writePage(w, r, "environments", envs, false)
 }
 
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +482,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "services", svcs)
+	writePage(w, r, "services", svcs, false)
 }
 
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +587,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
-		log.Printf("deploy service %s failed: %v", r.PathValue("id"), err)
+		s.ctrl.Logf("deploy service %s failed: %v", r.PathValue("id"), err)
 		writeErr(w, r, http.StatusBadGateway, "deploy_failed", "deploy failed", map[string]any{"release": rel})
 		return
 	}
@@ -613,16 +630,16 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "releases", rels)
+	writePage(w, r, "releases", rels, true)
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
-	evs, err := s.ctrl.Store().ListEvents(r.Context(), store.ServiceID(r.PathValue("id")), pageLimit(r))
+	evs, err := s.ctrl.Store().ListEvents(r.Context(), store.ServiceID(r.PathValue("id")), 0)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": evs})
+	writePage(w, r, "events", evs, true)
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
@@ -631,7 +648,7 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "domains", ds)
+	writePage(w, r, "domains", ds, false)
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
@@ -771,7 +788,7 @@ func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "attachments", atts)
+	writePage(w, r, "attachments", atts, false)
 }
 
 func (s *Server) detach(w http.ResponseWriter, r *http.Request) {

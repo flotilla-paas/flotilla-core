@@ -93,7 +93,7 @@ func (s *SQLiteStore) scanProject(row *sql.Row) (*Project, error) {
 }
 
 func (s *SQLiteStore) ListProjects(ctx context.Context) ([]*Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,slug,network,created_at FROM projects ORDER BY created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,slug,network,created_at FROM projects ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +329,7 @@ func (s *SQLiteStore) GetRelease(ctx context.Context, id ReleaseID) (*Release, e
 
 func (s *SQLiteStore) ListReleases(ctx context.Context, serviceID ServiceID) ([]*Release, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE service_id=? ORDER BY created_at DESC`, serviceID)
+		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE service_id=? ORDER BY created_at DESC,id DESC`, serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func (s *SQLiteStore) CreateDomain(ctx context.Context, d *Domain) error {
 
 func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID ServiceID) ([]*Domain, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,hostname,managed,created_at FROM domains WHERE service_id=? ORDER BY created_at`, serviceID)
+		`SELECT id,service_id,hostname,managed,created_at FROM domains WHERE service_id=? ORDER BY created_at,id`, serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +477,7 @@ func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID ServiceID) ([]*
 }
 
 func (s *SQLiteStore) ListAllDomains(ctx context.Context) ([]*Domain, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,hostname,managed,created_at FROM domains ORDER BY created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,hostname,managed,created_at FROM domains ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +529,7 @@ func (s *SQLiteStore) CreateAttachment(ctx context.Context, a *Attachment) error
 
 func (s *SQLiteStore) ListAttachments(ctx context.Context, serviceID ServiceID) ([]*Attachment, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,provider_id,env_key,created_at FROM attachments WHERE service_id=? ORDER BY created_at`, serviceID)
+		`SELECT id,service_id,provider_id,env_key,created_at FROM attachments WHERE service_id=? ORDER BY created_at,id`, serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -558,11 +558,13 @@ func (s *SQLiteStore) CreateEvent(ctx context.Context, e *DeployEvent) error {
 }
 
 func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID ServiceID, limit int) ([]*DeployEvent, error) {
-	if limit <= 0 {
-		limit = 50
+	query := `SELECT id,service_id,release_id,kind,status,message,created_at FROM deploy_events WHERE service_id=? ORDER BY created_at DESC,id DESC`
+	args := []any{serviceID}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,release_id,kind,status,message,created_at FROM deploy_events WHERE service_id=? ORDER BY created_at DESC LIMIT ?`, serviceID, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

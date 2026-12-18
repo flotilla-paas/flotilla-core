@@ -153,12 +153,13 @@ The reconciler **only ever calls the `backend.Backend` interface** (`internal/ba
 
 ```go
 type Backend interface {
-    Reconcile(ctx, intent Intent) (ServiceState, error) // converge actual -> desired
-    Scale(ctx, intent Intent) error                     // converge desired replicas from intent
-    Logs(ctx, serviceID string, follow bool) (io.ReadCloser, error)
-    Metrics(ctx, serviceID string) (ResourceStats, error)
-    Rollback(ctx, serviceID, releaseID string) error
-    Destroy(ctx, serviceID string) error
+    Reconcile(ctx context.Context, intent Intent) (ServiceState, error) // converge actual -> desired
+    Scale(ctx context.Context, intent Intent) error                     // converge desired replicas from intent
+    Logs(ctx context.Context, serviceID store.ServiceID, follow bool) (io.ReadCloser, error)
+    Metrics(ctx context.Context, serviceID store.ServiceID) (ResourceStats, error)
+    Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error
+    Destroy(ctx context.Context, serviceID store.ServiceID) error
+    RemoveNetwork(ctx context.Context, name string) error
 }
 ```
 
