@@ -127,6 +127,7 @@ Deploy a public image and get a routable hostname:
 ```bash
 API=http://127.0.0.1:8099/api/v1
 # First run only: use the setup token printed by flotillad (or in data/setup-token), then log in and mint an API token.
+# Local maintenance: `flotillad help` lists subcommands; reset the admin password via FLOTILLA_RESET_PASSWORD or stdin.
 # Set Origin to the configured Console origin (default shown).
 curl -s -XPOST $API/setup -d '{"token":"stp_...","password":"change-me"}'
 COOKIES=$(mktemp)

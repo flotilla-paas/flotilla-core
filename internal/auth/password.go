@@ -24,10 +24,17 @@ const (
 var ErrInvalidHash = errors.New("invalid password hash")
 
 var argonSlots = make(chan struct{}, 2)
+var argonWaiters = make(chan struct{}, 8)
 
 var ErrPasswordBusy = errors.New("password hashing busy")
 
 func deriveKey(ctx context.Context, password string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
+	select {
+	case argonWaiters <- struct{}{}:
+		defer func() { <-argonWaiters }()
+	default:
+		return nil, ErrPasswordBusy
+	}
 	select {
 	case argonSlots <- struct{}{}:
 		defer func() { <-argonSlots }()

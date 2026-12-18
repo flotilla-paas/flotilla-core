@@ -71,6 +71,10 @@ curl -s http://127.0.0.1:8099/api/v1/health
   Console/CLI call it locally or over an SSH tunnel).
 - Logs are appended to `data/flotillad.log` (the shipped unit does this because some
   environments have volatile journald).
+- First-run bootstrap: when no admin exists, `flotillad` prints the one-time setup token
+  on a terminal or writes it to `data/setup-token` (`0600`) when stdout is redirected.
+- Local maintenance subcommands: `flotillad reset-password` (password from
+  `FLOTILLA_RESET_PASSWORD` or stdin) and `flotillad help`.
 
 Or run in the foreground for debugging:
 
@@ -104,7 +108,7 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 
 | Package | Responsibility |
 |---|---|
-| `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown |
+| `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown; `reset-password`/`help` subcommands and first-run setup-token handling |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
 | `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Admin/Session/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`auth.go` (`SQLiteStore`) |

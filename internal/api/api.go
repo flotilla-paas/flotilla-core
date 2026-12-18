@@ -48,15 +48,12 @@ type apiErrorEnvelope struct {
 }
 
 func New(ctrl *reconciler.Controller, cfg auth.Config) *Server {
-	origins := make(map[string]struct{}, len(cfg.AllowedOrigins)+1)
+	origins := make(map[string]struct{}, len(cfg.AllowedOrigins))
 	for _, origin := range cfg.AllowedOrigins {
 		origin = normalizeOrigin(origin)
 		if origin != "" {
 			origins[origin] = struct{}{}
 		}
-	}
-	if console := normalizeOrigin(cfg.ConsoleOrigin); console != "" {
-		origins[console] = struct{}{}
 	}
 	s := &Server{ctrl: ctrl, mux: http.NewServeMux(), auth: auth.New(ctrl.Store(), cfg), allowedOrigins: origins}
 	s.routes()

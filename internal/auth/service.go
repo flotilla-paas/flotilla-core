@@ -243,11 +243,14 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 		return nil, err
 	}
 	username = strings.TrimSpace(username)
-	if username != "" && !strings.EqualFold(username, admin.Username) {
+	ok, err := VerifyPasswordContext(ctx, admin.PasswordHash, password)
+	if errors.Is(err, ErrPasswordBusy) {
+		return nil, ErrRateLimited
+	}
+	if err != nil || !ok {
 		return nil, ErrInvalidCredentials
 	}
-	ok, err := VerifyPasswordContext(ctx, admin.PasswordHash, password)
-	if err != nil || !ok {
+	if username != "" && !strings.EqualFold(username, admin.Username) {
 		return nil, ErrInvalidCredentials
 	}
 	return s.startSession(ctx, admin)

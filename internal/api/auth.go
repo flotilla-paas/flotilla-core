@@ -62,7 +62,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
 		bearer := bearerToken(rawAuth)
-		if rawAuth != "" && bearer == "" {
+		if rawAuth != "" && bearer == "" && sessionToken == "" {
 			key := "token:" + s.clientKey(r)
 			if err := s.reserveAttempt(key); err != nil {
 				s.writeAuthError(w, r, err)
@@ -270,7 +270,7 @@ func authErrorFor(err error) authErrorResponse {
 		return authErrorResponse{http.StatusUnauthorized, codeUnauthenticated, "authentication required"}
 	case errors.Is(err, auth.ErrForbidden):
 		return authErrorResponse{http.StatusForbidden, codeForbidden, "forbidden"}
-	case errors.Is(err, auth.ErrRateLimited):
+	case errors.Is(err, auth.ErrRateLimited), errors.Is(err, auth.ErrPasswordBusy):
 		return authErrorResponse{http.StatusTooManyRequests, codeRateLimited, "too many attempts"}
 	case errors.Is(err, auth.ErrValidation):
 		return authErrorResponse{http.StatusBadRequest, codeValidation, "invalid request"}
