@@ -1712,13 +1712,13 @@ func (c *Controller) event(ctx context.Context, serviceID store.ServiceID, relea
 	}
 }
 
-func (c *Controller) LogSecrets(ctx context.Context, sid store.ServiceID) []string {
+func (c *Controller) LogSecrets(ctx context.Context, sid store.ServiceID) ([]string, error) {
 	if c.sealer == nil {
-		return nil
+		return nil, nil
 	}
 	vars, err := c.st.ListEnvVars(ctx, sid)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	seen := map[string]struct{}{}
 	var out []string
@@ -1727,7 +1727,10 @@ func (c *Controller) LogSecrets(ctx context.Context, sid store.ServiceID) []stri
 			continue
 		}
 		pt, err := c.sealer.Open(v.Sealed)
-		if err != nil || pt == "" {
+		if err != nil {
+			return nil, err
+		}
+		if pt == "" {
 			continue
 		}
 		if _, ok := seen[pt]; ok {
@@ -1736,7 +1739,7 @@ func (c *Controller) LogSecrets(ctx context.Context, sid store.ServiceID) []stri
 		seen[pt] = struct{}{}
 		out = append(out, pt)
 	}
-	return out
+	return out, nil
 }
 
 func (c *Controller) BuildLogs() *LogBus { return c.buildLogs }

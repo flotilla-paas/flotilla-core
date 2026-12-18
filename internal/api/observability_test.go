@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -176,7 +177,7 @@ func TestMetricsAPIRangesDownsamplingAndErrors(t *testing.T) {
 		t.Fatalf("metrics response = %+v", out)
 	}
 	p := out.Samples[0]
-	if p.CPUPercent != 20 || p.MemUsedBytes != 200 || p.MemLimitBytes != 3000 || p.NetworkRXBytes != 20 || p.NetworkTXBytes != 10 || p.RestartCount != 2 {
+	if p.CPUPercent != 20 || p.MemUsedBytes != 200 || p.MemLimitBytes != 3000 || p.NetworkRXBytes != 30 || p.NetworkTXBytes != 15 || p.RestartCount != 2 {
 		t.Fatalf("downsampled point = %+v", p)
 	}
 	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/metrics?range=24h", "")
@@ -200,6 +201,93 @@ func TestMetricsAPIRangesDownsamplingAndErrors(t *testing.T) {
 	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/svc_missing/metrics", "")
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("missing service metrics status = %d", rr.Code)
+	}
+}
+
+type logOptionsTestBackend struct {
+	stubBackend
+	lines []string
+	opts  backend.LogOptions
+}
+
+func (b *logOptionsTestBackend) LogsOptions(_ context.Context, _ store.ServiceID, opts backend.LogOptions) (io.ReadCloser, error) {
+	b.opts = opts
+	return io.NopCloser(strings.NewReader(strings.Join(b.lines, "\n") + "\n")), nil
+}
+
+func TestLogsRedactsOverlappingAndMultilineSecrets(t *testing.T) {
+	be := &logTestBackend{lines: []string{
+		"long=abcdef end",
+		"short=abc end",
+		"-----BEGIN KEY-----",
+		"secret-body-line",
+		"-----END KEY-----",
+	}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	secrets := map[string]string{
+		"LONG":  "abcdef",
+		"SHORT": "abc",
+		"PEM":   "-----BEGIN KEY-----\nsecret-body-line\n-----END KEY-----",
+	}
+	for key, value := range secrets {
+		body, err := json.Marshal(map[string]any{"key": key, "value": value, "secret": true})
+		if err != nil {
+			t.Fatalf("marshal secret: %v", err)
+		}
+		code, out := doJSON(t, h, http.MethodPut, "/api/v1/services/"+sid+"/env", string(body))
+		if code != http.StatusOK {
+			t.Fatalf("set secret %s status = %d body = %v", key, code, out)
+		}
+	}
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=false&tail=100", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("redacted logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	for _, leaked := range []string{"abcdef", "abc", "BEGIN KEY", "secret-body-line", "END KEY"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("logs leaked %q: %s", leaked, body)
+		}
+	}
+	lines := sseLogLines(body)
+	if len(lines) != 5 || !strings.Contains(lines[0], "[redacted]") || !strings.Contains(lines[2], "[redacted]") {
+		t.Fatalf("redacted lines = %v", lines)
+	}
+}
+
+func TestLogsFailClosedWhenSecretsUnreadable(t *testing.T) {
+	be := &logTestBackend{lines: []string{"token raw-secret-value end"}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	if err := srv.ctrl.Store().UpsertEnvVar(context.Background(), &store.EnvVar{
+		ID: store.EnvVarID("env_bad"), ServiceID: store.ServiceID(sid), Key: "BAD",
+		Sealed: "not-valid-ciphertext", Secret: true, UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed corrupt secret: %v", err)
+	}
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=false", "")
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "raw-secret-value") {
+		t.Fatalf("logs failed open: %s", rr.Body.String())
+	}
+}
+
+func TestLogsFollowFilterHonorsTail(t *testing.T) {
+	be := &logOptionsTestBackend{lines: []string{"keep one", "keep two", "drop"}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=true&filter=keep&tail=10", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if be.opts.Tail != 10 || !be.opts.Follow {
+		t.Fatalf("log options = %+v", be.opts)
 	}
 }
 

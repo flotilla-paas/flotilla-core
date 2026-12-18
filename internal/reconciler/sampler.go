@@ -33,6 +33,12 @@ func NewMetricsSamplerWithInterval(st store.Store, be backend.Backend, interval,
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	if interval <= 0 {
+		interval = defaultSampleInterval
+	}
+	if retention <= 0 {
+		retention = defaultSampleRetention
+	}
 	return &MetricsSampler{st: st, be: be, logf: logf, interval: interval, retention: retention}
 }
 

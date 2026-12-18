@@ -2,9 +2,11 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -67,6 +69,11 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if _, err := s.logRedactor(r.Context(), sid); err != nil {
+		s.ctrl.Logf("logs secrets %s: %v", sid, err)
+		writeErr(w, r, http.StatusInternalServerError, codeInternal, "logs unavailable", nil)
+		return
+	}
 	f, ok := sseHeaders(w)
 	if !ok {
 		writeErr(w, r, http.StatusInternalServerError, codeInternal, "streaming unsupported", nil)
@@ -89,7 +96,6 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	sc := bufio.NewScanner(rc)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	done := r.Context().Done()
-	secrets := s.ctrl.LogSecrets(r.Context(), sid)
 	if q.follow {
 		for sc.Scan() {
 			select {
@@ -101,7 +107,13 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			if q.filter != "" && !strings.Contains(line, q.filter) {
 				continue
 			}
-			sseEvent(w, f, "log", redactSecretValues(line, secrets))
+			lineRedactor, err := s.logRedactor(r.Context(), sid)
+			if err != nil {
+				s.ctrl.Logf("logs secrets %s: %v", sid, err)
+				sseEvent(w, f, "error", "logs unavailable")
+				return
+			}
+			sseEvent(w, f, "log", lineRedactor.redact(line))
 		}
 		return
 	}
@@ -121,22 +133,88 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			buf = buf[len(buf)-q.tail:]
 		}
 	}
+	resultRedactor, err := s.logRedactor(r.Context(), sid)
+	if err != nil {
+		s.ctrl.Logf("logs secrets %s: %v", sid, err)
+		sseEvent(w, f, "error", "logs unavailable")
+		return
+	}
 	for _, line := range buf {
-		sseEvent(w, f, "log", redactSecretValues(line, secrets))
+		sseEvent(w, f, "log", resultRedactor.redact(line))
 	}
 }
 
-func redactSecretValues(line string, secrets []string) string {
-	for _, secret := range secrets {
-		line = strings.ReplaceAll(line, secret, "[redacted]")
+type logRedactor struct {
+	patterns []string
+}
+
+func (s *Server) logRedactor(ctx context.Context, sid store.ServiceID) (*logRedactor, error) {
+	secrets, err := s.ctrl.LogSecrets(ctx, sid)
+	if err != nil {
+		return nil, err
 	}
-	return line
+	return newLogRedactor(secrets), nil
+}
+
+func newLogRedactor(secrets []string) *logRedactor {
+	seen := map[string]struct{}{}
+	patterns := make([]string, 0, len(secrets))
+	add := func(value string) {
+		if value == "" {
+			return
+		}
+		if _, ok := seen[value]; ok {
+			return
+		}
+		seen[value] = struct{}{}
+		patterns = append(patterns, value)
+	}
+	for _, secret := range secrets {
+		add(secret)
+		if !strings.ContainsAny(secret, "\r\n") {
+			continue
+		}
+		for _, fragment := range strings.Split(secret, "\n") {
+			add(strings.TrimSuffix(fragment, "\r"))
+		}
+	}
+	sort.Slice(patterns, func(i, j int) bool {
+		if len(patterns[i]) != len(patterns[j]) {
+			return len(patterns[i]) > len(patterns[j])
+		}
+		return patterns[i] < patterns[j]
+	})
+	return &logRedactor{patterns: patterns}
+}
+
+func (r *logRedactor) redact(line string) string {
+	if len(r.patterns) == 0 || line == "" {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		matched := false
+		for _, pattern := range r.patterns {
+			if strings.HasPrefix(line[i:], pattern) {
+				b.WriteString("[redacted]")
+				i += len(pattern)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			b.WriteByte(line[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 func (s *Server) openLogStream(r *http.Request, sid store.ServiceID, q logQuery) (io.ReadCloser, error) {
 	if lb, ok := s.ctrl.Backend().(backend.LogOptionsBackend); ok {
 		tail := maxLogLines
-		if q.follow && q.filter == "" {
+		if q.follow {
 			tail = q.tail
 		}
 		return lb.LogsOptions(r.Context(), sid, backend.LogOptions{Follow: q.follow, Tail: tail, Since: q.since})

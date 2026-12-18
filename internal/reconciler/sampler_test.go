@@ -69,3 +69,14 @@ func TestMetricsSamplerRecordsPrunesAndStops(t *testing.T) {
 		t.Fatalf("stopped service added sample: %d -> %d", before, len(after))
 	}
 }
+
+func TestMetricsSamplerNormalizesIntervals(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sampler := NewMetricsSamplerWithInterval(ctrl.Store(), be, 0, 0, nil)
+	if sampler.interval != defaultSampleInterval || sampler.retention != defaultSampleRetention {
+		t.Fatalf("intervals = %v %v", sampler.interval, sampler.retention)
+	}
+	sampler.Start(ctx)
+	sampler.Stop()
+}

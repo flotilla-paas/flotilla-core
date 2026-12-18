@@ -112,11 +112,12 @@ type metricBucket struct {
 	sumCPU      float64
 	sumMemUsed  float64
 	maxMemLimit uint64
-	sumRX       float64
-	sumTX       float64
+	rxBytes     uint64
+	txBytes     uint64
 	maxRestarts int
 	count       int
 	sampledAt   time.Time
+	networkAt   time.Time
 	serviceID   store.ServiceID
 }
 
@@ -140,8 +141,11 @@ func downsampleMetricSamples(samples []*store.MetricSample, bucket time.Duration
 		if s.MemLimitBytes > b.maxMemLimit {
 			b.maxMemLimit = s.MemLimitBytes
 		}
-		b.sumRX += float64(s.NetworkRXBytes)
-		b.sumTX += float64(s.NetworkTXBytes)
+		if !s.SampledAt.Before(b.networkAt) {
+			b.rxBytes = s.NetworkRXBytes
+			b.txBytes = s.NetworkTXBytes
+			b.networkAt = s.SampledAt
+		}
 		if s.RestartCount > b.maxRestarts {
 			b.maxRestarts = s.RestartCount
 		}
@@ -155,8 +159,8 @@ func downsampleMetricSamples(samples []*store.MetricSample, bucket time.Duration
 			CPUPercent:     b.sumCPU / float64(b.count),
 			MemUsedBytes:   uint64(b.sumMemUsed / float64(b.count)),
 			MemLimitBytes:  b.maxMemLimit,
-			NetworkRXBytes: uint64(b.sumRX / float64(b.count)),
-			NetworkTXBytes: uint64(b.sumTX / float64(b.count)),
+			NetworkRXBytes: b.rxBytes,
+			NetworkTXBytes: b.txBytes,
 			RestartCount:   b.maxRestarts,
 		})
 	}
