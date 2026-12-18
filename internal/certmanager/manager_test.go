@@ -272,3 +272,29 @@ func TestObtainSerializesConcurrentIssuance(t *testing.T) {
 		t.Fatalf("concurrent client calls = %d, want 1", client.max.Load())
 	}
 }
+
+func TestRemoveDeletesStoredCertificateMaterial(t *testing.T) {
+	m, err := New(Config{Dir: filepath.Join(t.TempDir(), "certs"), ChallengeDir: filepath.Join(t.TempDir(), "challenges"), Email: "ops@example.com"})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	m.SetClient(&fakeClient{material: certMaterial(t, []string{"app.example.com"}, time.Now().Add(90*24*time.Hour))})
+	issued, err := m.Obtain(context.Background(), "app.example.com")
+	if err != nil {
+		t.Fatalf("obtain: %v", err)
+	}
+	if err := m.Remove("App.Example.Com."); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	for _, path := range []string{issued.CertificatePath, issued.KeyPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("file %s still exists: %v", path, err)
+		}
+	}
+	if _, err := m.Load("app.example.com"); err == nil {
+		t.Fatal("removed certificate still loads")
+	}
+	if err := m.Remove("app.example.com"); err != nil {
+		t.Fatalf("idempotent remove: %v", err)
+	}
+}

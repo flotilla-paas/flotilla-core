@@ -178,6 +178,12 @@ func (c *Controller) DeleteDomain(ctx context.Context, serviceID store.ServiceID
 			return err
 		}
 	}
+	if c.certs != nil {
+		if err := c.certs.Remove(d.Hostname); err != nil {
+			unlock()
+			return err
+		}
+	}
 	if err := c.st.DeleteDomain(ctx, d.ID); err != nil {
 		unlock()
 		return err
@@ -348,11 +354,13 @@ func (c *Controller) renewSystemCertificate(ctx context.Context, host string) bo
 		delete(c.systemCertRetry, host)
 		return needsRender
 	}
-	if !retry.next.IsZero() && now.Before(retry.next) {
-		return false
-	}
+	needsRender := false
 	if loadErr == nil && c.ng != nil {
+		needsRender = !c.ng.CertificateConfigured(host)
 		c.ng.SetCertificate(host, issued.CertificatePath, issued.KeyPath)
+	}
+	if !retry.next.IsZero() && now.Before(retry.next) {
+		return needsRender
 	}
 	fail := func(err error) bool {
 		state := c.systemCertRetry[host]
@@ -360,7 +368,7 @@ func (c *Controller) renewSystemCertificate(ctx context.Context, host string) bo
 		state.next = c.certs.NextAttempt(now, state.attempts)
 		c.systemCertRetry[host] = state
 		c.logf("certificate issuance for %s failed (attempt %d): %v", host, state.attempts, err)
-		return false
+		return needsRender
 	}
 	if err := c.certs.VerifyDNS(ctx, host, c.publicAddress); err != nil {
 		return fail(err)
@@ -392,6 +400,15 @@ func (c *Controller) processDomainCertificate(ctx context.Context, domainID stor
 	now := c.certs.Now()
 	issued, loadErr := c.certs.Load(d.Hostname)
 	if loadErr == nil && !c.certs.RenewalDue(issued.NotAfter) {
+		if !isManagedDomain(d) && d.Status == store.DomainPending {
+			if d.CertificateNextAttempt != nil && now.Before(*d.CertificateNextAttempt) {
+				return false
+			}
+			if err := c.certs.VerifyDNS(ctx, d.Hostname, c.publicAddress); err != nil {
+				c.recordCertificateFailure(ctx, d, now, err)
+				return true
+			}
+		}
 		needsRender := c.ng != nil && !c.ng.CertificateConfigured(d.Hostname)
 		changed := c.recordCertificateLoaded(ctx, d, issued, now)
 		if c.ng != nil {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
+	"github.com/flotilla-paas/flotilla-core/internal/router"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -446,5 +447,156 @@ func TestLocalTestCertificateReportsStatusAndExpiry(t *testing.T) {
 	}
 	if got.CertificateStatus != store.CertificateActive || got.CertificateExpiresAt == nil || !got.CertificateExpiresAt.Equal(notAfter) {
 		t.Fatalf("local certificate status = %+v", got)
+	}
+}
+
+func TestDeleteDomainRemovesCertificateMaterial(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	ctrl.SetPublicSuffix("example.com")
+	ctrl.SetPublicAddress("203.0.113.10")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	notAfter := now.Add(90 * 24 * time.Hour).Truncate(time.Second)
+	mgr, err := certmanager.New(certmanager.Config{
+		Dir:          filepath.Join(t.TempDir(), "certs"),
+		ChallengeDir: filepath.Join(t.TempDir(), "challenges"),
+		Email:        "ops@example.com",
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("new cert manager: %v", err)
+	}
+	mgr.SetResolver(testDNS{records: map[string][]string{"app.example.com": {"203.0.113.10"}}})
+	mgr.SetClient(&testACME{material: testCertificate(t, "app.example.com", notAfter)})
+	ctrl.SetCertManager(mgr)
+	first := createWebService(t, ctrl, "Shop", "Web")
+	second := createWebService(t, ctrl, "Blog", "Site")
+	domain, err := ctrl.AddDomain(ctx, first.ID, "app.example.com")
+	if err != nil {
+		t.Fatalf("add domain: %v", err)
+	}
+	ctrl.RenewCertificates(ctx)
+	certPath, keyPath := mgr.CertificateFiles(domain.Hostname)
+	if err := ctrl.DeleteDomain(ctx, first.ID, domain.ID); err != nil {
+		t.Fatalf("delete domain: %v", err)
+	}
+	for _, path := range []string{certPath, keyPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("certificate file %s still exists: %v", path, err)
+		}
+	}
+	mgr.SetResolver(testDNS{records: map[string][]string{"app.example.com": {"198.51.100.9"}}})
+	readded, err := ctrl.AddDomain(ctx, second.ID, "app.example.com")
+	if err != nil {
+		t.Fatalf("readd domain: %v", err)
+	}
+	ctrl.RenewCertificates(ctx)
+	got, err := ctrl.Store().GetDomain(ctx, readded.ID)
+	if err != nil {
+		t.Fatalf("get readded domain: %v", err)
+	}
+	if got.CertificateStatus != store.CertificateError || got.Status == store.DomainVerified {
+		t.Fatalf("readded domain trusted stale certificate: %+v", got)
+	}
+}
+
+func TestPendingDomainDoesNotTrustExistingCertificateWithoutDNS(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	ctrl.SetPublicSuffix("example.com")
+	ctrl.SetPublicAddress("203.0.113.10")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	notAfter := now.Add(90 * 24 * time.Hour).Truncate(time.Second)
+	mgr, err := certmanager.New(certmanager.Config{
+		Dir:          filepath.Join(t.TempDir(), "certs"),
+		ChallengeDir: filepath.Join(t.TempDir(), "challenges"),
+		Email:        "ops@example.com",
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("new cert manager: %v", err)
+	}
+	mgr.SetResolver(testDNS{records: map[string][]string{"app.example.com": {"203.0.113.10"}}})
+	fake := &testACME{material: testCertificate(t, "app.example.com", notAfter)}
+	mgr.SetClient(fake)
+	if _, err := mgr.Obtain(ctx, "app.example.com"); err != nil {
+		t.Fatalf("seed certificate: %v", err)
+	}
+	mgr.SetResolver(testDNS{records: map[string][]string{"app.example.com": {"198.51.100.9"}}})
+	ctrl.SetCertManager(mgr)
+	sv := createWebService(t, ctrl, "Shop", "Web")
+	domain, err := ctrl.AddDomain(ctx, sv.ID, "app.example.com")
+	if err != nil {
+		t.Fatalf("add domain: %v", err)
+	}
+	ctrl.RenewCertificates(ctx)
+	got, err := ctrl.Store().GetDomain(ctx, domain.ID)
+	if err != nil {
+		t.Fatalf("get domain: %v", err)
+	}
+	if got.CertificateStatus != store.CertificateError || got.Status == store.DomainVerified || fake.calls != 1 {
+		t.Fatalf("pending domain trusted stale certificate: %+v calls=%d", got, fake.calls)
+	}
+}
+
+func writeFakeNginx(t *testing.T, dir string) {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	nginx := "#!/bin/sh\nexit 0\n"
+	systemctl := "#!/bin/sh\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "nginx"), []byte(nginx), 0o755); err != nil {
+		t.Fatalf("write nginx: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(systemctl), 0o755); err != nil {
+		t.Fatalf("write systemctl: %v", err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
+func TestExistingDueSystemCertificateRenderedWhenRenewalFails(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	ctrl.SetPublicDomain("example.com")
+	ctrl.SetPublicAddress("203.0.113.10")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	notAfter := now.Add(10 * 24 * time.Hour).Truncate(time.Second)
+	mgr, err := certmanager.New(certmanager.Config{
+		Dir:          filepath.Join(t.TempDir(), "certs"),
+		ChallengeDir: filepath.Join(t.TempDir(), "challenges"),
+		Email:        "ops@example.com",
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("new cert manager: %v", err)
+	}
+	mgr.SetResolver(testDNS{records: map[string][]string{}})
+	fake := &testACME{material: testCertificate(t, "api.example.com", notAfter)}
+	mgr.SetClient(fake)
+	if _, err := mgr.Obtain(ctx, "api.example.com"); err != nil {
+		t.Fatalf("seed system certificate: %v", err)
+	}
+	dir := t.TempDir()
+	writeFakeNginx(t, dir)
+	ng, err := router.NewNginxManager(filepath.Join(dir, "deploy"), filepath.Join(dir, "conf"), "example.com", "vm.internal", false)
+	if err != nil {
+		t.Fatalf("new nginx manager: %v", err)
+	}
+	if err := ng.UpdateSystemRoutes("example.com", "127.0.0.1:8099", "127.0.0.1:8098"); err != nil {
+		t.Fatalf("seed system routes: %v", err)
+	}
+	ctrl.ng = ng
+	ctrl.SetCertManager(mgr)
+	ctrl.RenewCertificates(ctx)
+	content, err := os.ReadFile(filepath.Join(dir, "deploy", "flotilla-system.conf"))
+	if err != nil {
+		t.Fatalf("read system vhost: %v", err)
+	}
+	certPath, keyPath := mgr.CertificateFiles("api.example.com")
+	out := string(content)
+	if !strings.Contains(out, "ssl_certificate "+certPath+";") || !strings.Contains(out, "ssl_certificate_key "+keyPath+";") {
+		t.Fatalf("existing system certificate not rendered:\n%s", out)
 	}
 }

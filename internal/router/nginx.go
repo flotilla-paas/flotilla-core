@@ -354,6 +354,8 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func (n *NginxManager) validateCandidate(path string) error {
+	unlock := certmanager.ReadLockCertificateFiles()
+	defer unlock()
 	wrapper := filepath.Join(n.deployDir, "flotilla-nginx-test.conf")
 	mapFile := filepath.Join(n.deployDir, "flotilla-maps.conf")
 	content := fmt.Sprintf("events {}\nhttp {\n include %q;\n include %q;\n}\n", mapFile, path)
@@ -503,6 +505,8 @@ func (n *NginxManager) removeLocked(sid store.ServiceID) error {
 }
 
 func (n *NginxManager) testAndReload() error {
+	unlock := certmanager.ReadLockCertificateFiles()
+	defer unlock()
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
 		return fmt.Errorf("nginx -t failed: %s", strings.TrimSpace(string(out)))
 	}

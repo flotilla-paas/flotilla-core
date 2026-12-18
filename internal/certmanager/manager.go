@@ -311,6 +311,18 @@ func (m *Manager) CertificateFiles(hostname string) (string, string) {
 	return CertFiles(m.dir, hostname)
 }
 
+var certificatePairMu sync.RWMutex
+
+func LockCertificateFiles() func() {
+	certificatePairMu.Lock()
+	return certificatePairMu.Unlock
+}
+
+func ReadLockCertificateFiles() func() {
+	certificatePairMu.RLock()
+	return certificatePairMu.RUnlock
+}
+
 func createPrivateTemp(dir string, data []byte) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
@@ -330,33 +342,55 @@ func createPrivateTemp(dir string, data []byte) (string, error) {
 }
 
 func installCertificatePair(dir, certPath, keyPath string, certPEM, keyPEM []byte) error {
+	unlock := LockCertificateFiles()
+	defer unlock()
 	certTmp, err := createPrivateTemp(dir, certPEM)
 	if err != nil {
 		return err
 	}
 	keyTmp, err := createPrivateTemp(dir, keyPEM)
 	if err != nil {
-		return errors.Join(err, os.Remove(certTmp))
+		return errors.Join(err, removeIfExistsLocal(certTmp))
 	}
 	oldCert, certReadErr := os.ReadFile(certPath)
 	hadCert := certReadErr == nil
 	if certReadErr != nil && !errors.Is(certReadErr, os.ErrNotExist) {
-		return errors.Join(certReadErr, os.Remove(certTmp), os.Remove(keyTmp))
+		return errors.Join(certReadErr, removeIfExistsLocal(certTmp), removeIfExistsLocal(keyTmp))
 	}
 	if _, err := os.ReadFile(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.Join(err, os.Remove(certTmp), os.Remove(keyTmp))
+		return errors.Join(err, removeIfExistsLocal(certTmp), removeIfExistsLocal(keyTmp))
+	}
+	certBackup := ""
+	if hadCert {
+		certBackup, err = createPrivateTemp(dir, oldCert)
+		if err != nil {
+			return errors.Join(err, removeIfExistsLocal(certTmp), removeIfExistsLocal(keyTmp))
+		}
+	}
+	cleanup := func() error {
+		err := errors.Join(removeIfExistsLocal(certTmp), removeIfExistsLocal(keyTmp))
+		if certBackup != "" {
+			err = errors.Join(err, removeIfExistsLocal(certBackup))
+		}
+		return err
 	}
 	if err := os.Rename(certTmp, certPath); err != nil {
-		return errors.Join(fmt.Errorf("install certificate: %w", err), os.Remove(certTmp), os.Remove(keyTmp))
+		return errors.Join(fmt.Errorf("install certificate: %w", err), cleanup())
 	}
 	if err := os.Rename(keyTmp, keyPath); err != nil {
 		var restoreErr error
-		if hadCert {
-			restoreErr = writePrivateFileAtomic(certPath, oldCert)
+		if certBackup != "" {
+			restoreErr = os.Rename(certBackup, certPath)
+			if restoreErr == nil {
+				certBackup = ""
+			}
 		} else {
 			restoreErr = removeIfExistsLocal(certPath)
 		}
-		return errors.Join(fmt.Errorf("install private key: %w", err), restoreErr, os.Remove(keyTmp))
+		return errors.Join(fmt.Errorf("install private key: %w", err), restoreErr, cleanup())
+	}
+	if certBackup != "" {
+		return removeIfExistsLocal(certBackup)
 	}
 	return nil
 }
@@ -369,22 +403,12 @@ func removeIfExistsLocal(path string) error {
 }
 
 func writePrivateFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	name, err := createPrivateTemp(filepath.Dir(path), data)
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		return errors.Join(fmt.Errorf("chmod temp file: %w", err), os.Remove(name))
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("write temp file: %w", err), tmp.Close(), os.Remove(name))
-	}
-	if err := tmp.Close(); err != nil {
-		return errors.Join(fmt.Errorf("close temp file: %w", err), os.Remove(name))
-	}
 	if err := os.Rename(name, path); err != nil {
-		return errors.Join(fmt.Errorf("install file: %w", err), os.Remove(name))
+		return errors.Join(fmt.Errorf("install file: %w", err), removeIfExistsLocal(name))
 	}
 	return nil
 }
@@ -458,6 +482,8 @@ func ValidateCertificateFiles(hostname, certFile, keyFile string) (time.Time, ti
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	unlock := ReadLockCertificateFiles()
+	defer unlock()
 	certPEM, err := os.ReadFile(certFile)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -517,6 +543,8 @@ func (m *Manager) Load(hostname string) (*Issued, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock := ReadLockCertificateFiles()
+	defer unlock()
 	certPath, keyPath := m.CertificateFiles(host)
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
@@ -538,6 +566,16 @@ func (m *Manager) Load(hostname string) (*Issued, error) {
 		CertificatePEM:  certPEM,
 		PrivateKeyPEM:   keyPEM,
 	}, nil
+}
+
+func (m *Manager) Remove(hostname string) error {
+	host, err := NormalizeHostname(hostname)
+	if err != nil {
+		return err
+	}
+	unlock := LockCertificateFiles()
+	defer unlock()
+	return os.RemoveAll(filepath.Join(m.dir, host))
 }
 
 func (m *Manager) RenewalDue(notAfter time.Time) bool {
