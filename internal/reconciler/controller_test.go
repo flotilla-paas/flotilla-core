@@ -24,6 +24,8 @@ type fakeBackend struct {
 	failScale       bool
 	destroyErr      error
 	onReconcile     func()
+	onScale         func()
+	onDestroy       func()
 }
 
 func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
@@ -45,6 +47,9 @@ func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backe
 func (f *fakeBackend) Scale(_ context.Context, intent backend.Intent) error {
 	f.scaleCalls++
 	f.scaleIntent = intent
+	if f.onScale != nil {
+		f.onScale()
+	}
 	if f.failScale {
 		return errors.New("scale failed")
 	}
@@ -63,6 +68,9 @@ func (f *fakeBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID
 
 func (f *fakeBackend) Destroy(context.Context, store.ServiceID) error {
 	f.destroyCalls++
+	if f.onDestroy != nil {
+		f.onDestroy()
+	}
 	return f.destroyErr
 }
 

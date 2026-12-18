@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
@@ -34,6 +35,7 @@ type Server struct {
 	mux            *http.ServeMux
 	auth           *auth.Service
 	allowedOrigins map[string]struct{}
+	idempotencyMu  sync.Mutex
 }
 
 type apiErrorBody struct {
@@ -104,6 +106,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/services/{id}/rollback", s.rollback)
 	m.HandleFunc("GET /api/v1/services/{id}/releases", s.listReleases)
 	m.HandleFunc("GET /api/v1/services/{id}/events", s.listEvents)
+	m.HandleFunc("POST /api/v1/services/{id}/destroy", s.destroyService)
 	m.HandleFunc("GET /api/v1/services/{id}/domains", s.listDomains)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics", s.metrics)
 	m.HandleFunc("GET /api/v1/services/{id}/logs", s.logs)
@@ -119,6 +122,12 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/services/{id}/attach/{attachment_id}", s.detach)
 
 	m.HandleFunc("GET /api/v1/releases/{id}/buildlog", s.buildLog)
+
+	m.HandleFunc("GET /api/v1/operations", s.listOperations)
+	m.HandleFunc("GET /api/v1/operations/{id}", s.getOperation)
+	m.HandleFunc("POST /api/v1/operations/{id}/cancel", s.cancelOperation)
+	m.HandleFunc("POST /api/v1/operations/{id}/retry", s.retryOperation)
+	m.HandleFunc("GET /api/v1/operations/{id}/events", s.operationEvents)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -146,6 +155,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, r, http.StatusConflict, codeConflict, trimErr(err, "conflict: "), nil)
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, r, http.StatusNotFound, codeNotFound, "resource not found", nil)
+	case isLifecycleError(err):
+		code, status, msg := lifecycleErrorResponse(err)
+		writeErr(w, r, status, code, msg, nil)
 	default:
 		writeErr(w, r, http.StatusInternalServerError, codeInternal, "internal server error", nil)
 	}
@@ -678,25 +690,16 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.Destroy(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "destroyed"})
+	s.destroyService(w, r)
 }
 
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
-	rel, err := s.ctrl.Deploy(r.Context(), store.ServiceID(r.PathValue("id")))
-	if err != nil {
-		if errors.Is(err, reconciler.ErrValidation) || errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, err)
-			return
-		}
-		s.ctrl.Logf("deploy service %s failed: %v", r.PathValue("id"), err)
-		writeErr(w, r, http.StatusBadGateway, "deploy_failed", "deploy failed", map[string]any{"release": rel})
-		return
-	}
-	writeJSON(w, http.StatusCreated, rel)
+	sid := store.ServiceID(r.PathValue("id"))
+	fp := requestFingerprint("deploy", string(sid))
+	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
+		op, _, err := s.ctrl.StartDeploy(ctx, sid, requestID(r))
+		return op, err
+	})
 }
 
 func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
@@ -707,11 +710,15 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	if err := s.ctrl.Scale(r.Context(), store.ServiceID(r.PathValue("id")), body.Replicas); err != nil {
-		s.fail(w, r, err)
+	if body.Replicas < 1 {
+		writeErr(w, r, http.StatusBadRequest, codeValidation, "replicas must be >= 1", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "scaled", "replicas": body.Replicas})
+	sid := store.ServiceID(r.PathValue("id"))
+	fp := requestFingerprint("scale", string(sid), strconv.Itoa(body.Replicas))
+	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
+		return s.ctrl.StartScale(ctx, sid, body.Replicas)
+	})
 }
 
 func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
@@ -722,11 +729,11 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	if err := s.ctrl.Rollback(r.Context(), store.ServiceID(r.PathValue("id")), body.ReleaseID); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "rolledback", "release_id": string(body.ReleaseID)})
+	sid := store.ServiceID(r.PathValue("id"))
+	fp := requestFingerprint("rollback", string(sid), string(body.ReleaseID))
+	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
+		return s.ctrl.StartRollback(ctx, sid, body.ReleaseID)
+	})
 }
 
 func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {

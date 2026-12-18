@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
@@ -138,6 +139,25 @@ func createService(t *testing.T, h http.Handler, env, body string) string {
 		t.Fatalf("create service status = %d body = %v", code, svc)
 	}
 	return svc["id"].(string)
+}
+
+func waitOperationTerminal(t *testing.T, h http.Handler, operationRef string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		code, op := doJSON(t, h, http.MethodGet, "/api/v1/operations/"+operationRef, "")
+		if code != http.StatusOK {
+			t.Fatalf("get operation status = %d body = %v", code, op)
+		}
+		status, _ := op["status"].(string)
+		if status != "pending" && status != "running" {
+			return op
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("operation %s did not finish: %v", operationRef, op)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func setupProjectAndService(t *testing.T, h http.Handler) (string, string, string) {
@@ -376,8 +396,12 @@ func TestAttachmentsAndEnvLifecycle(t *testing.T) {
 	_, env, consumer := setupProjectAndService(t, h)
 	provider := createService(t, h, env, `{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7-alpine","container_port":6379}`)
 	code, deployBody := doJSON(t, h, http.MethodPost, "/api/v1/services/"+consumer+"/deploy", `{}`)
-	if code != http.StatusCreated {
+	if code != http.StatusAccepted {
 		t.Fatalf("deploy status = %d body = %v", code, deployBody)
+	}
+	op := waitOperationTerminal(t, h, deployBody["operation_id"].(string))
+	if op["status"] != "succeeded" {
+		t.Fatalf("deploy operation = %v", op)
 	}
 	code, out := doJSON(t, h, http.MethodPut, "/api/v1/services/"+consumer+"/env", `{"key":"A","value":"1","restart":true}`)
 	if code != http.StatusOK || out["restarted"] != true {

@@ -15,6 +15,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/build"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
+	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/router"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
@@ -639,104 +640,25 @@ func (c *Controller) envMap(ctx context.Context, serviceID store.ServiceID) (map
 }
 
 func (c *Controller) Deploy(ctx context.Context, serviceID store.ServiceID) (*store.Release, error) {
-	unlock := c.lockService(serviceID)
-	defer unlock()
-	sv, err := c.st.GetService(ctx, serviceID)
+	op, rel, err := c.StartDeploy(ctx, serviceID, "")
 	if err != nil {
-		return nil, err
-	}
-	rel := &store.Release{
-		ID:        store.ReleaseID(NewID("rel")),
-		ServiceID: serviceID,
-		Source:    sv.Source,
-		Status:    store.ReleasePending,
-		CreatedAt: time.Now().UTC(),
-	}
-	switch sv.Source {
-	case store.SourceImage:
-		rel.Image = sv.Image
-		rel.Status = store.ReleaseBuilt
-	case store.SourceGit:
-		rel.Image = fmt.Sprintf("flotilla/%s:%s", sv.Slug, rel.ID)
-		rel.Status = store.ReleaseBuilding
-	default:
-		return nil, fmt.Errorf("%w: unknown source %q", ErrValidation, sv.Source)
-	}
-	if err := c.st.CreateRelease(ctx, rel); err != nil {
-		return nil, err
-	}
-	c.event(ctx, serviceID, rel.ID, "deploy", "started", "release created")
-
-	if sv.Source == store.SourceGit {
-		logw := c.buildLogs.Writer(string(rel.ID))
-		res, berr := c.bld.Build(ctx, build.Request{
-			RepoURL:   sv.RepoURL,
-			GitRef:    sv.GitRef,
-			BuildPath: sv.BuildPath,
-			Image:     rel.Image,
-			StartCmd:  sv.StartCmd,
-		}, logw)
-		if berr != nil {
-			rel.Status = store.ReleaseFailed
-			rel.Message = berr.Error()
-			bctx := context.WithoutCancel(ctx)
-			if uerr := c.st.UpdateRelease(bctx, rel); uerr != nil {
-				c.logf("mark build failure %s: %v", rel.ID, uerr)
-			}
-			c.event(bctx, serviceID, rel.ID, "deploy", "failed", "build failed: "+berr.Error())
-			c.buildLogs.Close(string(rel.ID))
-			return rel, berr
-		}
-		rel.GitCommit = res.GitCommit
-		rel.Status = store.ReleaseBuilt
-		if uerr := c.st.UpdateRelease(ctx, rel); uerr != nil {
-			c.buildLogs.Close(string(rel.ID))
-			c.event(context.WithoutCancel(ctx), serviceID, rel.ID, "deploy", "failed", uerr.Error())
-			return rel, uerr
-		}
-		c.buildLogs.Close(string(rel.ID))
-	}
-
-	snap, err := c.sealedEnvSnapshot(ctx, serviceID)
-	if err != nil {
-		bctx := context.WithoutCancel(ctx)
-		rel.Status = store.ReleaseFailed
-		rel.Message = err.Error()
-		if uerr := c.st.UpdateRelease(bctx, rel); uerr != nil {
-			c.logf("mark snapshot failure %s: %v", rel.ID, uerr)
-		}
-		c.event(bctx, serviceID, rel.ID, "deploy", "failed", err.Error())
 		return rel, err
 	}
-	rel.EnvSnapshot = snap
-	if err := c.st.UpdateRelease(ctx, rel); err != nil {
-		c.event(context.WithoutCancel(ctx), serviceID, rel.ID, "deploy", "failed", err.Error())
-		return rel, err
-	}
-
-	sv.DesiredReleaseID = rel.ID
-	if err := c.st.SetDesiredRelease(ctx, sv, rel); err != nil {
-		return rel, err
-	}
-	if rerr := c.reconcileService(ctx, sv, rel); rerr != nil {
-		bctx := context.WithoutCancel(ctx)
-		rel.Message = rerr.Error()
-		failed, ferr := c.st.MarkReleaseFailed(bctx, rel)
-		if ferr != nil {
-			c.logf("mark release %s failed: %v", rel.ID, ferr)
-			c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
-			return rel, fmt.Errorf("%w (mark release failed: %v)", rerr, ferr)
-		}
-		if failed {
-			rel.Status = store.ReleaseFailed
-			c.clearFailedRelease(bctx, sv, rel)
-		} else if cur, gerr := c.st.GetRelease(bctx, rel.ID); gerr == nil {
+	final, werr := c.WaitOperation(context.Background(), op.ID)
+	if rel != nil {
+		if cur, gerr := c.st.GetRelease(context.Background(), rel.ID); gerr == nil {
 			rel = cur
 		}
-		c.event(bctx, serviceID, rel.ID, "deploy", "failed", rerr.Error())
-		return rel, rerr
 	}
-	c.event(ctx, serviceID, rel.ID, "deploy", "succeeded", "reconciled")
+	if werr != nil {
+		return rel, werr
+	}
+	if final.Status != lifecycle.OperationSucceeded {
+		if rel != nil {
+			return rel, fmt.Errorf("deploy %s", final.Status)
+		}
+		return rel, fmt.Errorf("deploy %s", final.Status)
+	}
 	return rel, nil
 }
 
@@ -1067,122 +989,21 @@ func (c *Controller) restartForConfigLocked(ctx context.Context, sid store.Servi
 }
 
 func (c *Controller) Scale(ctx context.Context, serviceID store.ServiceID, replicas int) error {
-	unlock := c.lockService(serviceID)
-	defer unlock()
-	if replicas < 1 {
-		return fmt.Errorf("%w: replicas must be >= 1", ErrValidation)
-	}
-	sv, err := c.st.GetService(ctx, serviceID)
+	op, err := c.StartScale(ctx, serviceID, replicas)
 	if err != nil {
 		return err
 	}
-	relID := sv.DesiredReleaseID
-	if relID == "" {
-		relID = sv.ActiveReleaseID
-	}
-	if relID == "" {
-		return fmt.Errorf("%w: service has no deployed release", ErrValidation)
-	}
-	rel, err := c.st.GetRelease(ctx, relID)
-	if err != nil {
-		return err
-	}
-	if rel.Status == store.ReleaseFailed || rel.Status == store.ReleasePending || rel.Status == store.ReleaseBuilding {
-		return fmt.Errorf("%w: release %s is not deployable", ErrValidation, rel.ID)
-	}
-	if sv.Type == store.TypeWeb {
-		if _, err := c.EnsureDomain(ctx, sv); err != nil {
-			return err
-		}
-	}
-	env, err := c.envMap(ctx, serviceID)
-	if err != nil {
-		return err
-	}
-	if err := c.applyAttachments(ctx, sv, env); err != nil {
-		return err
-	}
-	intent, err := c.buildIntent(ctx, sv, rel, env)
-	if err != nil {
-		return err
-	}
-	intent.Replicas = replicas
-	c.event(ctx, serviceID, rel.ID, "scale", "started", fmt.Sprintf("to %d replicas", replicas))
-	if err := c.be.Scale(ctx, intent); err != nil {
-		c.event(ctx, serviceID, rel.ID, "scale", "failed", err.Error())
-		return err
-	}
-	oldReplicas := sv.Replicas
-	sv.Replicas = replicas
-	if err := c.st.UpdateService(ctx, sv); err != nil {
-		intent.Replicas = oldReplicas
-		if rerr := c.be.Scale(ctx, intent); rerr != nil {
-			c.logf("restore replicas for %s: %v", serviceID, rerr)
-		}
-		c.event(ctx, serviceID, rel.ID, "scale", "failed", err.Error())
-		return err
-	}
-	c.event(ctx, serviceID, rel.ID, "scale", "succeeded", fmt.Sprintf("now %d replicas", replicas))
-	return nil
+	_, err = c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 func (c *Controller) Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error {
-	unlock := c.lockService(serviceID)
-	defer unlock()
-	sv, err := c.st.GetService(ctx, serviceID)
+	op, err := c.StartRollback(ctx, serviceID, releaseID)
 	if err != nil {
 		return err
 	}
-	rel, err := c.st.GetRelease(ctx, releaseID)
-	if err != nil {
-		return err
-	}
-	if rel.ServiceID != serviceID {
-		return fmt.Errorf("%w: release %s does not belong to service %s", ErrValidation, releaseID, serviceID)
-	}
-	switch rel.Status {
-	case store.ReleaseFailed, store.ReleasePending, store.ReleaseBuilding:
-		return fmt.Errorf("%w: release %s is not deployable", ErrValidation, rel.ID)
-	case store.ReleaseBuilt, store.ReleaseActive, store.ReleaseInactive:
-	default:
-		return fmt.Errorf("%w: release %s has unknown status", ErrValidation, rel.ID)
-	}
-	if rel.EnvSnapshot == "" {
-		return fmt.Errorf("%w: release %s has no env snapshot", ErrValidation, rel.ID)
-	}
-	snapEnv, err := c.envFromSnapshot(rel.EnvSnapshot)
-	if err != nil {
-		return fmt.Errorf("%w: release %s has unusable env snapshot: %v", ErrValidation, rel.ID, err)
-	}
-	c.event(ctx, serviceID, releaseID, "rollback", "started", "rolling back")
-	if _, err := c.convergeRelease(ctx, sv, rel, snapEnv); err != nil {
-		c.event(ctx, serviceID, releaseID, "rollback", "failed", err.Error())
-		return err
-	}
-	vars, err := c.envVarsFromSnapshot(ctx, serviceID, rel.EnvSnapshot)
-	if err != nil {
-		c.event(ctx, serviceID, releaseID, "rollback", "failed", "prepare env: "+err.Error())
-		return err
-	}
-	if err := c.st.CommitRollback(ctx, sv, rel, vars); err != nil {
-		c.event(ctx, serviceID, releaseID, "rollback", "failed", "commit: "+err.Error())
-		if sv.ActiveReleaseID != "" && sv.ActiveReleaseID != rel.ID {
-			if prev, gerr := c.st.GetRelease(ctx, sv.ActiveReleaseID); gerr == nil {
-				if prevEnv, perr := c.envMap(ctx, sv.ID); perr == nil {
-					if _, rerr := c.convergeRelease(ctx, sv, prev, prevEnv); rerr != nil {
-						c.logf("restore previous release %s: %v", prev.ID, rerr)
-					}
-				}
-			}
-		}
-		return err
-	}
-	sv.DesiredReleaseID = rel.ID
-	sv.ActiveReleaseID = rel.ID
-	rel.Status = store.ReleaseActive
-	rel.Message = ""
-	c.event(ctx, serviceID, releaseID, "rollback", "succeeded", "rolled back")
-	return nil
+	_, err = c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid store.ServiceID, snapshot string) ([]*store.EnvVar, error) {
@@ -1248,29 +1069,23 @@ func (c *Controller) ResolveIntent(ctx context.Context, serviceID store.ServiceI
 }
 
 func (c *Controller) Destroy(ctx context.Context, serviceID store.ServiceID) error {
-	unlock := c.lockService(serviceID)
-	defer unlock()
-	if _, err := c.st.GetService(ctx, serviceID); err != nil {
+	op, err := c.StartDestroy(ctx, serviceID, false)
+	if err != nil {
 		return err
 	}
-	c.event(ctx, serviceID, "", "destroy", "started", "destroying service")
-	if err := c.be.Destroy(ctx, serviceID); err != nil {
-		c.logf("destroy backend: %v", err)
-		c.event(ctx, serviceID, "", "destroy", "failed", err.Error())
-		return err
-	}
-	if err := c.st.DeleteService(ctx, serviceID); err != nil {
-		c.event(ctx, serviceID, "", "destroy", "failed", err.Error())
-		return err
-	}
-	return nil
+	_, err = c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 func (c *Controller) RecoverInterrupted(ctx context.Context) error {
+	if err := c.recoverOperations(ctx); err != nil {
+		return err
+	}
 	svcs, err := c.st.ListAllServices(ctx)
 	if err != nil {
 		return err
 	}
+	sort.Slice(svcs, func(i, j int) bool { return svcs[i].ID < svcs[j].ID })
 	for _, snap := range svcs {
 		unlock := c.lockService(snap.ID)
 		releases, lerr := c.st.ListReleases(ctx, snap.ID)
@@ -1301,9 +1116,119 @@ func (c *Controller) RecoverInterrupted(ctx context.Context) error {
 				c.clearFailedRelease(ctx, sv, rel)
 			}
 		}
+		fresh, ferr := c.st.GetService(ctx, sv.ID)
+		if ferr != nil {
+			unlock()
+			if errors.Is(ferr, store.ErrNotFound) {
+				continue
+			}
+			return ferr
+		}
+		if fresh.ActiveReleaseID != "" {
+			if rel, rerr := c.st.GetRelease(ctx, fresh.ActiveReleaseID); rerr == nil && rel.Status != store.ReleaseFailed && rel.Status != store.ReleasePending && rel.Status != store.ReleaseBuilding {
+				if cerr := c.reconcileService(ctx, fresh, rel); cerr != nil {
+					c.logf("recover reconcile service %s release %s: %v", fresh.ID, rel.ID, cerr)
+				}
+			}
+		}
 		unlock()
 	}
 	return nil
+}
+
+func (c *Controller) recoverOperations(ctx context.Context) error {
+	active, err := c.st.ListOperations(ctx, store.OperationFilter{Status: lifecycle.OperationPending})
+	if err != nil {
+		return err
+	}
+	running, err := c.st.ListOperations(ctx, store.OperationFilter{Status: lifecycle.OperationRunning})
+	if err != nil {
+		return err
+	}
+	ops := append(active, running...)
+	for _, candidate := range ops {
+		unlock := c.lockService(candidate.ServiceID)
+		op, gerr := c.st.GetOperation(ctx, candidate.ID)
+		if gerr != nil {
+			unlock()
+			if errors.Is(gerr, store.ErrNotFound) {
+				continue
+			}
+			return gerr
+		}
+		if !operationStatusActive(op.Status) {
+			unlock()
+			continue
+		}
+		sv, serr := c.st.GetService(ctx, op.ServiceID)
+		var state lifecycle.State
+		if serr != nil {
+			if !errors.Is(serr, store.ErrNotFound) {
+				unlock()
+				return serr
+			}
+			used, uerr := c.st.ListOperations(ctx, store.OperationFilter{ServiceID: op.ServiceID})
+			if uerr != nil {
+				unlock()
+				return uerr
+			}
+			state = lifecycle.State{
+				ServiceID:        lifecycle.ServiceID(op.ServiceID),
+				Replicas:         op.TargetReplicas,
+				Operation:        toLifecycleOperation(op),
+				UsedOperationIDs: operationIDs(used),
+			}
+		} else {
+			state, err = c.lifecycleState(ctx, sv, op)
+			if err != nil {
+				unlock()
+				return err
+			}
+		}
+		next, _, terr := lifecycle.Transition(state, lifecycle.Event{
+			Kind:        lifecycle.EventRecover,
+			OperationID: op.ID,
+			Message:     "interrupted by control plane restart",
+		})
+		if terr != nil {
+			unlock()
+			continue
+		}
+		now := time.Now().UTC()
+		updated := c.persistOperation(op, next.Operation, now)
+		if err := c.appendOperationEvent(ctx, updated, lifecycle.EventRecover, updated.Message); err != nil {
+			unlock()
+			return err
+		}
+		if err := c.st.UpdateOperation(ctx, updated); err != nil {
+			unlock()
+			return err
+		}
+		if serr == nil && updated.TargetReleaseID != "" && updated.TargetReleaseID != sv.ActiveReleaseID {
+			if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
+				if updated.Kind == lifecycle.OperationDeploy || updated.Kind == lifecycle.OperationBuild || updated.Kind == lifecycle.OperationScale {
+					rel.Message = "interrupted by control plane restart"
+					if _, merr := c.st.MarkReleaseFailed(ctx, rel); merr != nil {
+						unlock()
+						return merr
+					}
+				}
+				if err := c.st.ClearFailedRelease(ctx, sv, rel); err != nil {
+					c.logf("clear interrupted release %s: %v", rel.ID, err)
+				}
+			}
+		}
+		unlock()
+	}
+	return nil
+}
+
+func operationIDs(ops []*store.Operation) []lifecycle.OperationID {
+	out := make([]lifecycle.OperationID, 0, len(ops))
+	for _, op := range ops {
+		out = append(out, op.ID)
+	}
+	return out
 }
 
 func (c *Controller) event(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID, kind store.EventKind, status store.EventStatus, msg string) {
@@ -1369,6 +1294,10 @@ func (l *Loop) tick(ctx context.Context) {
 		}
 		sv, gerr := l.c.st.GetService(ctx, snap.ID)
 		if gerr != nil {
+			unlock()
+			continue
+		}
+		if op, oerr := l.c.LatestOperation(ctx, sv.ID); oerr == nil && operationStatusActive(op.Status) {
 			unlock()
 			continue
 		}
