@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -60,10 +61,10 @@ func main() {
 			logger.Fatalf("create setup token: %v", err)
 		}
 		if err := writeSetupToken(cfg.Root, token, logf); err != nil {
-			logger.Fatalf("write setup token: %v", err)
+			logger.Fatalf("deliver setup token: %v", err)
 		}
 		logf("complete first-run setup with POST /api/v1/setup")
-	} else if err := os.Remove(filepath.Join(cfg.Root, "data", "setup-token")); err != nil && !os.IsNotExist(err) {
+	} else if err := removeSetupToken(cfg.Root); err != nil {
 		logf("remove stale setup token: %v", err)
 	}
 
@@ -145,22 +146,92 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 }
 
 func writeSetupToken(root, token string, logf func(string, ...any)) error {
-	dir := filepath.Join(root, "data")
+	interactive, err := stdoutIsTerminal(os.Stdout)
+	if err != nil {
+		return err
+	}
+	return deliverSetupToken(root, token, interactive, printSetupToken, logf)
+}
+
+func stdoutIsTerminal(stdout *os.File) (bool, error) {
+	if stdout == nil {
+		return false, fmt.Errorf("stdout is nil")
+	}
+	fi, err := stdout.Stat()
+	if err != nil {
+		return false, fmt.Errorf("stat stdout: %w", err)
+	}
+	return fi.Mode()&os.ModeCharDevice != 0, nil
+}
+
+func printSetupToken(token string) error {
+	_, err := fmt.Fprintf(os.Stdout, "flotillad no admin configured; one-time setup token: %s\n", token)
+	return err
+}
+
+func deliverSetupToken(root, token string, interactive bool, printToken func(string) error, logf func(string, ...any)) error {
+	path := filepath.Join(root, "data", "setup-token")
+	if interactive {
+		if err := printToken(token); err != nil {
+			return fmt.Errorf("print setup token: %w", err)
+		}
+		if err := removeSetupToken(root); err != nil {
+			return fmt.Errorf("remove stale setup token: %w", err)
+		}
+		return nil
+	}
+	if err := writeSetupTokenFile(path, token); err != nil {
+		return err
+	}
+	logf("no admin configured; one-time setup token written to %s (mode 0600)", path)
+	return nil
+}
+
+func writeSetupTokenFile(path, token string) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	path := filepath.Join(dir, "setup-token")
-	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".setup-token-*")
+	if err != nil {
+		return fmt.Errorf("create setup token file: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		return cleanupSetupTokenTemp(tmp, tmpName, fmt.Errorf("write setup token file: %w", err))
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return cleanupSetupTokenTemp(tmp, tmpName, fmt.Errorf("chmod setup token file: %w", err))
+	}
+	if err := tmp.Close(); err != nil {
+		return errors.Join(fmt.Errorf("close setup token file: %w", err), removeSetupTokenTemp(tmpName))
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return errors.Join(fmt.Errorf("install setup token file: %w", err), removeSetupTokenTemp(tmpName))
+	}
+	return nil
+}
+
+func cleanupSetupTokenTemp(tmp *os.File, name string, cause error) error {
+	var closeErr error
+	if err := tmp.Close(); err != nil {
+		closeErr = fmt.Errorf("close setup token file: %w", err)
+	}
+	return errors.Join(cause, closeErr, removeSetupTokenTemp(name))
+}
+
+func removeSetupTokenTemp(name string) error {
+	if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove setup token temp: %w", err)
+	}
+	return nil
+}
+
+func removeSetupToken(root string) error {
+	path := filepath.Join(root, "data", "setup-token")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		logf("no admin configured; one-time setup token: %s", token)
-		return nil
-	}
-	logf("no admin configured; one-time setup token written to %s (mode 0600)", path)
 	return nil
 }
 

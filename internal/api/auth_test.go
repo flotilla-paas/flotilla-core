@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -108,6 +109,35 @@ func loginCookie(t *testing.T, h http.Handler) (*http.Cookie, string) {
 		t.Fatalf("login response = %v", body)
 	}
 	return cookie, csrf
+}
+
+func TestSetupRemovesSetupTokenFileAfterSuccess(t *testing.T) {
+	cfg := authTestConfig()
+	fileDir := t.TempDir()
+	cfg.SetupTokenPath = filepath.Join(fileDir, "setup-token")
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	token, err := srv.auth.EnsureSetupToken(context.Background())
+	if err != nil {
+		t.Fatalf("ensure setup token: %v", err)
+	}
+	if err := os.WriteFile(cfg.SetupTokenPath, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("write setup token file: %v", err)
+	}
+	rr := requestJSON(t, h, http.MethodPost, "/api/v1/setup", `{"token":"wrong","password":"password123"}`, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token setup status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if _, err := os.Stat(cfg.SetupTokenPath); err != nil {
+		t.Fatalf("setup token file removed by failed setup: %v", err)
+	}
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/setup", `{"token":"`+token+`","password":"password123"}`, nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if _, err := os.Stat(cfg.SetupTokenPath); !os.IsNotExist(err) {
+		t.Fatalf("setup token file remains after setup: %v", err)
+	}
 }
 
 func TestSetupLoginSessionCookieAndCSRF(t *testing.T) {
