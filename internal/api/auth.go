@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -348,6 +349,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auth.ResetAttempts(key)
+	if path := s.auth.Config().SetupTokenPath; path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.ctrl.Logf("remove setup token file: %v", err)
+		}
+	}
 	writeJSON(w, http.StatusCreated, admin)
 }
 
@@ -455,6 +461,10 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
+		return
+	}
+	if body.ExpiresAt != nil && body.ExpiresIn != nil {
+		writeErr(w, r, http.StatusBadRequest, codeValidation, "specify expires_at or expires_in, not both", nil)
 		return
 	}
 	expiresAt := body.ExpiresAt

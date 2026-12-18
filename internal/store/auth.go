@@ -75,10 +75,10 @@ func (s *SQLiteStore) CreateAdminWithOneTimeToken(ctx context.Context, a *Admin,
 	})
 }
 
-func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) error {
+func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, oldHash, newHash string, now time.Time) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE admins SET password_hash=?,updated_at=? WHERE id=?`, passwordHash, now, adminID)
+			`UPDATE admins SET password_hash=?,updated_at=? WHERE id=? AND password_hash=?`, newHash, now, adminID, oldHash)
 		if err != nil {
 			return err
 		}
@@ -87,7 +87,7 @@ func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID 
 			return err
 		}
 		if n == 0 {
-			return ErrNotFound
+			return ErrConflict
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE sessions SET revoked_at=? WHERE admin_id=? AND revoked_at IS NULL`, now, adminID); err != nil {
@@ -137,6 +137,31 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, sess *Session) error {
 		sess.ID, sess.AdminID, sess.TokenHash, sess.CSRFToken, sess.CreatedAt, sess.LastSeenAt,
 		sess.IdleExpiresAt, sess.AbsoluteExpiresAt, revoked)
 	return err
+}
+
+func (s *SQLiteStore) CreateSessionIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, sess *Session) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var current string
+		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id=?`, adminID).Scan(&current); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if current != passwordHash {
+			return ErrConflict
+		}
+		var revoked any
+		if sess.RevokedAt != nil {
+			revoked = *sess.RevokedAt
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO sessions (id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at)
+			 VALUES (?,?,?,?,?,?,?,?,?)`,
+			sess.ID, sess.AdminID, sess.TokenHash, sess.CSRFToken, sess.CreatedAt, sess.LastSeenAt,
+			sess.IdleExpiresAt, sess.AbsoluteExpiresAt, revoked)
+		return err
+	})
 }
 
 func (s *SQLiteStore) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error) {

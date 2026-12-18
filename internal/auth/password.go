@@ -24,14 +24,14 @@ const (
 var ErrInvalidHash = errors.New("invalid password hash")
 
 var argonSlots = make(chan struct{}, 2)
-var argonWaiters = make(chan struct{}, 8)
+var argonAdmission = make(chan struct{}, 8)
 
 var ErrPasswordBusy = errors.New("password hashing busy")
 
 func deriveKey(ctx context.Context, password string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
 	select {
-	case argonWaiters <- struct{}{}:
-		defer func() { <-argonWaiters }()
+	case argonAdmission <- struct{}{}:
+		defer func() { <-argonAdmission }()
 	default:
 		return nil, ErrPasswordBusy
 	}
@@ -92,7 +92,7 @@ func VerifyPasswordContext(ctx context.Context, encoded, password string) (bool,
 	if err != nil {
 		return false, ErrInvalidHash
 	}
-	if memory == 0 || iterations == 0 || threads == 0 {
+	if memory == 0 || memory > 1<<20 || iterations == 0 || iterations > 20 || threads == 0 || threads > 255 {
 		return false, ErrInvalidHash
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])

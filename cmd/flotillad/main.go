@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -58,7 +59,9 @@ func main() {
 		if err != nil {
 			logger.Fatalf("create setup token: %v", err)
 		}
-		writeSetupToken(cfg.Root, token, logf)
+		if err := writeSetupToken(cfg.Root, token, logf); err != nil {
+			logger.Fatalf("write setup token: %v", err)
+		}
 		logf("complete first-run setup with POST /api/v1/setup")
 	} else if err := os.Remove(filepath.Join(cfg.Root, "data", "setup-token")); err != nil && !os.IsNotExist(err) {
 		logf("remove stale setup token: %v", err)
@@ -137,29 +140,28 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
 	ac.TrustedProxies = cfg.TrustedProxies
+	ac.SetupTokenPath = filepath.Join(cfg.Root, "data", "setup-token")
 	return ac
 }
 
-func writeSetupToken(root, token string, logf func(string, ...any)) {
+func writeSetupToken(root, token string, logf func(string, ...any)) error {
 	dir := filepath.Join(root, "data")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		logf("create state directory for setup token: %v", err)
-		return
+		return fmt.Errorf("create state directory: %w", err)
 	}
 	path := filepath.Join(dir, "setup-token")
 	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
-		logf("write setup token: %v", err)
-		return
+		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		logf("chmod setup token: %v", err)
-		return
+		return err
 	}
 	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		logf("no admin configured; one-time setup token: %s", token)
-		return
+		return nil
 	}
 	logf("no admin configured; one-time setup token written to %s (mode 0600)", path)
+	return nil
 }
 
 func runResetPassword(args []string) {

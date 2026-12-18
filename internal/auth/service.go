@@ -28,6 +28,7 @@ type Config struct {
 	ConsoleOrigin      string
 	AllowedOrigins     []string
 	TrustedProxies     []string
+	SetupTokenPath     string
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
 	SetupTokenTTL      time.Duration
@@ -276,7 +277,10 @@ func (s *Service) startSession(ctx context.Context, admin *store.Admin) (*LoginR
 		IdleExpiresAt:     now.Add(s.cfg.SessionIdleTTL),
 		AbsoluteExpiresAt: now.Add(s.cfg.SessionAbsoluteTTL),
 	}
-	if err := s.st.CreateSession(ctx, session); err != nil {
+	if err := s.st.CreateSessionIfPasswordUnchanged(ctx, admin.ID, admin.PasswordHash, session); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return nil, ErrInvalidCredentials
+		}
 		return nil, err
 	}
 	return &LoginResult{Admin: admin, Session: session, Token: raw, CSRFToken: csrf}, nil
@@ -374,14 +378,23 @@ func (s *Service) ChangePassword(ctx context.Context, principal *Principal, curr
 		return ErrValidation
 	}
 	ok, err := VerifyPasswordContext(ctx, principal.Admin.PasswordHash, currentPassword)
+	if errors.Is(err, ErrPasswordBusy) {
+		return ErrRateLimited
+	}
 	if err != nil || !ok {
 		return ErrInvalidCredentials
 	}
 	hash, err := HashPasswordContext(ctx, newPassword)
+	if errors.Is(err, ErrPasswordBusy) {
+		return ErrRateLimited
+	}
 	if err != nil {
 		return err
 	}
-	return s.st.SetAdminPasswordAndRevokeAll(ctx, principal.Admin.ID, hash, s.Now())
+	if err := s.st.SetAdminPasswordAndRevokeAll(ctx, principal.Admin.ID, principal.Admin.PasswordHash, hash, s.Now()); errors.Is(err, store.ErrConflict) {
+		return ErrInvalidCredentials
+	}
+	return nil
 }
 
 func (s *Service) ResetPassword(ctx context.Context, newPassword string) error {
@@ -396,7 +409,7 @@ func (s *Service) ResetPassword(ctx context.Context, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	return s.st.SetAdminPasswordAndRevokeAll(ctx, admin.ID, hash, s.Now())
+	return s.st.SetAdminPasswordAndRevokeAll(ctx, admin.ID, admin.PasswordHash, hash, s.Now())
 }
 
 func (s *Service) CreateAPIToken(ctx context.Context, name string, expiresAt *time.Time) (*store.APIToken, string, error) {

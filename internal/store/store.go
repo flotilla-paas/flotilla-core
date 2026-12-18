@@ -64,12 +64,13 @@ type Store interface {
 	GetAdmin(ctx context.Context) (*Admin, error)
 	CreateAdmin(ctx context.Context, a *Admin) error
 	CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) error
-	SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) error
+	SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, oldHash, newHash string, now time.Time) error
 
 	ReplaceOneTimeToken(ctx context.Context, t *OneTimeToken) error
 	ValidOneTimeToken(ctx context.Context, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) (bool, error)
 
 	CreateSession(ctx context.Context, s *Session) error
+	CreateSessionIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, s *Session) error
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error)
 	TouchSession(ctx context.Context, s SessionID, lastSeen, idleExpires time.Time) error
 	RevokeSession(ctx context.Context, s SessionID, now time.Time) error
