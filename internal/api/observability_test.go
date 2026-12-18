@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,13 +214,18 @@ func TestMetricsAPIRangesDownsamplingAndErrors(t *testing.T) {
 
 type logOptionsTestBackend struct {
 	stubBackend
-	lines []string
-	opts  backend.LogOptions
+	lines    []string
+	opts     backend.LogOptions
+	truncate bool
 }
 
 func (b *logOptionsTestBackend) LogsOptions(_ context.Context, _ store.ServiceID, opts backend.LogOptions) (io.ReadCloser, error) {
 	b.opts = opts
-	return io.NopCloser(strings.NewReader(strings.Join(b.lines, "\n") + "\n")), nil
+	lines := b.lines
+	if b.truncate && opts.Tail > 0 && len(lines) > opts.Tail {
+		lines = lines[len(lines)-opts.Tail:]
+	}
+	return io.NopCloser(strings.NewReader(strings.Join(lines, "\n") + "\n")), nil
 }
 
 func TestLogsRedactsOverlappingAndMultilineSecrets(t *testing.T) {
@@ -361,5 +367,57 @@ func TestDownsampleMetricSamplesBoundsPoints(t *testing.T) {
 	}
 	if out[0].SampledAt.Before(base) || out[len(out)-1].SampledAt.After(base.Add(time.Minute)) {
 		t.Fatalf("bucket timestamps = %v .. %v", out[0].SampledAt, out[len(out)-1].SampledAt)
+	}
+}
+
+func TestLogsFilterMatchesBeforeBackendTailTruncation(t *testing.T) {
+	lines := make([]string, 0, 1200)
+	lines = append(lines, "needle first line")
+	for i := 1; i < 1200; i++ {
+		lines = append(lines, "other line "+strconv.Itoa(i))
+	}
+	be := &logOptionsTestBackend{lines: lines, truncate: true}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=false&tail=1&filter=needle", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if be.opts.Tail != 0 {
+		t.Fatalf("filtered query backend tail = %d, want all", be.opts.Tail)
+	}
+	got := sseLogLines(rr.Body.String())
+	if len(got) != 1 || got[0] != "needle first line" {
+		t.Fatalf("filtered logs = %v", got)
+	}
+}
+
+func TestLogsFallbackFollowHonorsTailAndSince(t *testing.T) {
+	now := time.Now().UTC()
+	be := &logTestBackend{lines: []string{
+		now.Add(-2*time.Hour).Format(time.RFC3339Nano) + " old line",
+		now.Add(-time.Minute).Format(time.RFC3339Nano) + " recent line",
+	}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=true&tail=1&since=5m", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	got := sseLogLines(rr.Body.String())
+	if len(got) != 1 || !strings.HasSuffix(got[0], "recent line") {
+		t.Fatalf("fallback follow logs = %v", got)
+	}
+}
+
+func TestLogRedactorIgnoresShortMultilineFragmentsInUnrelatedLines(t *testing.T) {
+	r := newLogRedactor([]string{"first\nx\nlast"})
+	if got := r.redact("example"); got != "example" {
+		t.Fatalf("unrelated line = %q", got)
+	}
+	if got := r.redact("x"); got != "[redacted]" {
+		t.Fatalf("exact short fragment = %q", got)
 	}
 }

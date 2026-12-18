@@ -515,12 +515,16 @@ func (d *DockerBackend) LogsOptions(ctx context.Context, sid store.ServiceID, op
 	if len(cs) == 0 {
 		return nil, fmt.Errorf("no containers for service %s", sid)
 	}
-	tail := opts.Tail
-	if tail <= 0 || tail > 1000 {
-		tail = 1000
+	tail := "all"
+	if opts.Tail > 0 {
+		n := opts.Tail
+		if n > 1000 {
+			n = 1000
+		}
+		tail = strconv.Itoa(n)
 	}
 	logOpts := container.LogsOptions{
-		ShowStdout: true, ShowStderr: true, Follow: opts.Follow, Tail: strconv.Itoa(tail), Timestamps: false,
+		ShowStdout: true, ShowStderr: true, Follow: opts.Follow, Tail: tail, Timestamps: false,
 	}
 	if !opts.Since.IsZero() {
 		logOpts.Since = opts.Since.UTC().Format(time.RFC3339Nano)

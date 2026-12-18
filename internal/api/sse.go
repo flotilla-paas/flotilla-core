@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
@@ -146,8 +147,11 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const minLogRedactionFragment = 4
+
 type logRedactor struct {
 	patterns []string
+	short    map[string]struct{}
 }
 
 func (s *Server) logRedactor(ctx context.Context, sid store.ServiceID) (*logRedactor, error) {
@@ -160,8 +164,9 @@ func (s *Server) logRedactor(ctx context.Context, sid store.ServiceID) (*logReda
 
 func newLogRedactor(secrets []string) *logRedactor {
 	seen := map[string]struct{}{}
+	short := map[string]struct{}{}
 	patterns := make([]string, 0, len(secrets))
-	add := func(value string) {
+	addPattern := func(value string) {
 		if value == "" {
 			return
 		}
@@ -171,13 +176,23 @@ func newLogRedactor(secrets []string) *logRedactor {
 		seen[value] = struct{}{}
 		patterns = append(patterns, value)
 	}
+	addFragment := func(value string) {
+		if value == "" {
+			return
+		}
+		if len(value) < minLogRedactionFragment {
+			short[value] = struct{}{}
+			return
+		}
+		addPattern(value)
+	}
 	for _, secret := range secrets {
-		add(secret)
+		addPattern(secret)
 		if !strings.ContainsAny(secret, "\r\n") {
 			continue
 		}
 		for _, fragment := range strings.Split(secret, "\n") {
-			add(strings.TrimSuffix(fragment, "\r"))
+			addFragment(strings.TrimSuffix(fragment, "\r"))
 		}
 	}
 	sort.Slice(patterns, func(i, j int) bool {
@@ -186,11 +201,17 @@ func newLogRedactor(secrets []string) *logRedactor {
 		}
 		return patterns[i] < patterns[j]
 	})
-	return &logRedactor{patterns: patterns}
+	return &logRedactor{patterns: patterns, short: short}
 }
 
 func (r *logRedactor) redact(line string) string {
-	if len(r.patterns) == 0 || line == "" {
+	if line == "" {
+		return line
+	}
+	if _, ok := r.short[line]; ok {
+		return "[redacted]"
+	}
+	if len(r.patterns) == 0 {
 		return line
 	}
 	var b strings.Builder
@@ -218,10 +239,181 @@ func (s *Server) openLogStream(r *http.Request, sid store.ServiceID, q logQuery)
 		tail := maxLogLines
 		if q.follow {
 			tail = q.tail
+		} else if q.filter != "" {
+			tail = 0
 		}
 		return lb.LogsOptions(r.Context(), sid, backend.LogOptions{Follow: q.follow, Tail: tail, Since: q.since})
 	}
-	return s.ctrl.Backend().Logs(r.Context(), sid, q.follow)
+	rc, err := s.ctrl.Backend().Logs(r.Context(), sid, q.follow)
+	if err != nil || rc == nil {
+		return rc, err
+	}
+	return wrapFallbackLogStream(rc, q), nil
+}
+
+const fallbackHistoryIdle = 100 * time.Millisecond
+
+type fallbackLogReader struct {
+	r         io.ReadCloser
+	src       io.ReadCloser
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (r *fallbackLogReader) Read(p []byte) (int, error) {
+	return r.r.Read(p)
+}
+
+func (r *fallbackLogReader) Close() error {
+	var err error
+	r.closeOnce.Do(func() {
+		close(r.done)
+		if e := r.r.Close(); e != nil {
+			err = e
+		}
+		if e := r.src.Close(); e != nil && err == nil {
+			err = e
+		}
+	})
+	return err
+}
+
+func wrapFallbackLogStream(rc io.ReadCloser, q logQuery) io.ReadCloser {
+	if q.since.IsZero() && (!q.follow || q.tail <= 0) {
+		return rc
+	}
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	reader := &fallbackLogReader{r: pr, src: rc, done: done}
+	go func() {
+		err := pumpFallbackLogStream(rc, pw, q, done)
+		if err != nil {
+			if closeErr := pw.CloseWithError(err); closeErr != nil {
+				return
+			}
+			return
+		}
+		if err := pw.Close(); err != nil {
+			return
+		}
+	}()
+	return reader
+}
+
+func pumpFallbackLogStream(src io.Reader, w io.Writer, q logQuery, done <-chan struct{}) error {
+	sc := bufio.NewScanner(src)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	if !q.follow {
+		for sc.Scan() {
+			select {
+			case <-done:
+				return nil
+			default:
+			}
+			line := sc.Text()
+			if !fallbackLineSince(line, q.since) {
+				continue
+			}
+			if _, err := io.WriteString(w, line+"\n"); err != nil {
+				return err
+			}
+		}
+		return sc.Err()
+	}
+	return pumpFallbackFollow(sc, w, q, done)
+}
+
+func pumpFallbackFollow(sc *bufio.Scanner, w io.Writer, q logQuery, done <-chan struct{}) error {
+	lines := make(chan string)
+	scanErr := make(chan error, 1)
+	go func() {
+		defer close(lines)
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			case <-done:
+				return
+			}
+		}
+		scanErr <- sc.Err()
+	}()
+	idle := time.NewTimer(fallbackHistoryIdle)
+	defer idle.Stop()
+	ring := make([]string, 0, q.tail)
+	flushed := false
+	flush := func() error {
+		for _, line := range ring {
+			if _, err := io.WriteString(w, line+"\n"); err != nil {
+				return err
+			}
+		}
+		ring = ring[:0]
+		flushed = true
+		return nil
+	}
+	for {
+		select {
+		case <-done:
+			return nil
+		case line, ok := <-lines:
+			if !ok {
+				select {
+				case err := <-scanErr:
+					if err != nil {
+						return err
+					}
+				default:
+				}
+				if !flushed {
+					return flush()
+				}
+				return nil
+			}
+			if !fallbackLineSince(line, q.since) {
+				continue
+			}
+			if flushed {
+				if _, err := io.WriteString(w, line+"\n"); err != nil {
+					return err
+				}
+				continue
+			}
+			if len(ring) == q.tail {
+				copy(ring, ring[1:])
+				ring[len(ring)-1] = line
+			} else {
+				ring = append(ring, line)
+			}
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			idle.Reset(fallbackHistoryIdle)
+		case <-idle.C:
+			if !flushed {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}
+
+func fallbackLineSince(line string, since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	token := line
+	if i := strings.IndexAny(line, " \t"); i >= 0 {
+		token = line[:i]
+	}
+	t, err := time.Parse(time.RFC3339Nano, token)
+	if err != nil {
+		return true
+	}
+	return !t.Before(since)
 }
 
 func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
