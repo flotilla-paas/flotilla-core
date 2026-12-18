@@ -647,12 +647,15 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		Replicas:      body.Replicas,
 		Engine:        body.Engine,
 	}
-	sv, err := s.ctrl.CreateService(r.Context(), in)
+	sv, secret, err := s.ctrl.CreateServiceWithSecret(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, sv)
+	writeJSON(w, http.StatusCreated, struct {
+		*store.Service
+		WebhookSecret string `json:"webhook_secret,omitempty"`
+	}{Service: sv, WebhookSecret: secret})
 }
 
 func (s *Server) getService(w http.ResponseWriter, r *http.Request) {

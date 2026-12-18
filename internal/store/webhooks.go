@@ -52,7 +52,7 @@ func (s *SQLiteStore) UpdateWebhookConfig(ctx context.Context, cfg *WebhookConfi
 	return nil
 }
 
-func (s *SQLiteStore) GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key string) (*WebhookDelivery, error) {
+func (s *SQLiteStore) GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key WebhookDedupeKey) (*WebhookDelivery, error) {
 	var d WebhookDelivery
 	err := s.db.QueryRowContext(ctx,
 		`SELECT service_id,dedupe_key,operation_id,created_at FROM webhook_deliveries WHERE service_id=? AND dedupe_key=?`, serviceID, key).
@@ -76,7 +76,7 @@ func (s *SQLiteStore) CreateWebhookDelivery(ctx context.Context, d *WebhookDeliv
 	return wrapConflict(err, "webhook delivery already exists")
 }
 
-func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
+func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operation, ev *OperationEvent, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -86,6 +86,31 @@ func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, p *Pending
 			return
 		}
 	}()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
+		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
+		op.TargetReplicas, boolToInt(op.PurgeData), op.RollbackOf, op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
+		op.CreatedAt, op.UpdatedAt, op.StartedAt, op.FinishedAt); err != nil {
+		return wrapConflict(err, "operation already exists")
+	}
+	if ev != nil {
+		if ev.CreatedAt.IsZero() {
+			ev.CreatedAt = time.Now().UTC()
+		}
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO operation_events (operation_id,kind,stage,status,progress_stage,progress_current,progress_total,release_id,replicas,purge_data,failure_reason,message,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.OperationID, ev.Kind, ev.Stage, ev.Status, ev.Progress.Stage, ev.Progress.Current, ev.Progress.Total,
+			ev.ReleaseID, ev.Replicas, boolToInt(ev.PurgeData), ev.Failure, ev.Message, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		ev.ID = OperationEventID(id)
+	}
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now().UTC()
 	}

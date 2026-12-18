@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -61,19 +62,12 @@ func createWebhookService(t *testing.T, h http.Handler, gitRef string) (string, 
 	if sid == "" {
 		t.Fatalf("service response missing id: %v", svc)
 	}
-	if _, ok := svc["webhook_secret"]; ok {
-		t.Fatalf("service response exposed webhook secret: %v", svc)
+	secret, _ := svc["webhook_secret"].(string)
+	if secret == "" {
+		t.Fatalf("service response missing webhook secret: %v", svc)
 	}
 	if _, ok := svc["webhook"]; ok {
 		t.Fatalf("service response exposed webhook config: %v", svc)
-	}
-	code, rotated := doJSON(t, h, http.MethodPost, "/api/v1/services/"+sid+"/webhook/rotate", `{}`)
-	if code != http.StatusOK {
-		t.Fatalf("rotate webhook status = %d body = %v", code, rotated)
-	}
-	secret, _ := rotated["secret"].(string)
-	if secret == "" {
-		t.Fatalf("rotated webhook missing secret: %v", rotated)
 	}
 	return sid, secret
 }
@@ -538,5 +532,57 @@ func TestGitWebhookRejectsMixedValidAndInvalidSignatures(t *testing.T) {
 	})
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("mixed signature status = %d body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestGitWebhookRefOnlyDoesNotDedupeIndefinitely(t *testing.T) {
+	_, h := newWebhookTestServer(t, auth.DefaultConfig())
+	sid, secret := createWebhookService(t, h, "main")
+	body := `{"ref":"refs/heads/main"}`
+	headers := map[string]string{
+		"X-Flotilla-Signature": signSHA256(secret, body),
+	}
+	first := decodeRecorder(t, sendWebhook(t, h, sid, body, headers))
+	second := decodeRecorder(t, sendWebhook(t, h, sid, body, headers))
+	if first["operation_id"] == "" || second["operation_id"] == "" {
+		t.Fatalf("missing operation ids: %v / %v", first, second)
+	}
+	if first["operation_id"] == second["operation_id"] {
+		t.Fatalf("ref-only deliveries deduped: %v", first["operation_id"])
+	}
+	if count := operationCount(t, h, sid); count != 2 {
+		t.Fatalf("operations after ref-only pushes = %d, want 2", count)
+	}
+}
+
+func TestGitWebhookDoesNotCreateConfigPreAuth(t *testing.T) {
+	srv, h := newWebhookTestServer(t, auth.DefaultConfig())
+	pid, env := createProject(t, h, "Legacy")
+	now := time.Now().UTC()
+	sv := &store.Service{
+		ID:            store.ServiceID(reconciler.NewID("svc")),
+		ProjectID:     store.ProjectID(pid),
+		EnvironmentID: store.EnvironmentID(env),
+		Name:          "legacy",
+		Slug:          "legacy",
+		Type:          store.TypeWeb,
+		Source:        store.SourceGit,
+		RepoURL:       "https://github.com/acme/legacy",
+		GitRef:        "refs/heads/main",
+		ContainerPort: 80,
+		HealthPath:    "/",
+		Replicas:      1,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := srv.ctrl.Store().CreateService(context.Background(), sv); err != nil {
+		t.Fatalf("create legacy service: %v", err)
+	}
+	rr := sendWebhook(t, h, string(sv.ID), `{"ref":"refs/heads/main"}`, nil)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured webhook status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if _, err := srv.ctrl.Store().GetWebhookConfig(context.Background(), sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unauthenticated webhook created config: %v", err)
 	}
 }

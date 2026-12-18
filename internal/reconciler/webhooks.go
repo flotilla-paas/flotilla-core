@@ -41,15 +41,23 @@ func (c *Controller) newWebhookSecret() (string, error) {
 	return "whsec_" + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func (c *Controller) createWebhookConfigLocked(ctx context.Context, sv *store.Service, ref string) (*store.WebhookConfig, string, error) {
+func (c *Controller) newSealedWebhookSecret() (string, string, error) {
 	if c.sealer == nil {
-		return nil, "", errors.New("webhook sealer unavailable")
+		return "", "", errors.New("webhook sealer unavailable")
 	}
 	raw, err := c.newWebhookSecret()
 	if err != nil {
-		return nil, "", err
+		return "", "", err
 	}
 	sealed, err := c.sealer.Seal(raw)
+	if err != nil {
+		return "", "", err
+	}
+	return raw, sealed, nil
+}
+
+func (c *Controller) createWebhookConfigLocked(ctx context.Context, sv *store.Service, ref string) (*store.WebhookConfig, string, error) {
+	raw, sealed, err := c.newSealedWebhookSecret()
 	if err != nil {
 		return nil, "", err
 	}
@@ -106,16 +114,12 @@ func (c *Controller) GetWebhookConfig(ctx context.Context, serviceID store.Servi
 func (c *Controller) OpenWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, string, error) {
 	unlock := c.lockService(serviceID)
 	defer unlock()
-	sv, err := c.st.GetService(ctx, serviceID)
-	if err != nil {
+	if _, err := c.st.GetService(ctx, serviceID); err != nil {
 		return nil, "", err
 	}
-	cfg, raw, err := c.ensureWebhookConfigLocked(ctx, sv, nil)
+	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
 	if err != nil {
 		return nil, "", err
-	}
-	if raw != "" {
-		return cfg, raw, nil
 	}
 	if c.sealer == nil {
 		return nil, "", errors.New("webhook sealer unavailable")
@@ -141,14 +145,7 @@ func (c *Controller) RotateWebhookSecret(ctx context.Context, serviceID store.Se
 	if err != nil {
 		return nil, "", err
 	}
-	if c.sealer == nil {
-		return nil, "", errors.New("webhook sealer unavailable")
-	}
-	raw, err := c.newWebhookSecret()
-	if err != nil {
-		return nil, "", err
-	}
-	sealed, err := c.sealer.Seal(raw)
+	raw, sealed, err := c.newSealedWebhookSecret()
 	if err != nil {
 		return nil, "", err
 	}

@@ -21,7 +21,7 @@ type OperationOptions struct {
 	IdempotencyKey         store.IdempotencyKey
 	IdempotencyFingerprint string
 	RollbackOf             store.ReleaseID
-	WebhookDedupeKeys      []string
+	WebhookDedupeKeys      []store.WebhookDedupeKey
 }
 
 func firstOperationOptions(opts []OperationOptions) OperationOptions {
@@ -83,6 +83,20 @@ func toLifecycleOperation(op *store.Operation) *lifecycle.Operation {
 	}
 }
 
+func (c *Controller) deferredWebhookOperation(ctx context.Context, op *store.Operation) (bool, error) {
+	if op.Status != lifecycle.OperationPending || op.TargetReleaseID != "" {
+		return false, nil
+	}
+	_, err := c.st.GetPendingWebhookDeployByOperation(ctx, op.ID)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return false, err
+}
+
 func (c *Controller) lifecycleState(ctx context.Context, sv *store.Service, current *store.Operation) (lifecycle.State, error) {
 	ops, err := c.st.ListOperations(ctx, store.OperationFilter{ServiceID: sv.ID})
 	if err != nil {
@@ -97,13 +111,24 @@ func (c *Controller) lifecycleState(ctx context.Context, sv *store.Service, curr
 	if sv.DesiredReleaseID != "" && sv.DesiredReleaseID != sv.ActiveReleaseID {
 		state.CandidateRelease = lifecycle.ReleaseID(sv.DesiredReleaseID)
 	}
+	var latest *store.Operation
 	for _, op := range ops {
+		deferred, derr := c.deferredWebhookOperation(ctx, op)
+		if derr != nil {
+			return lifecycle.State{}, derr
+		}
+		if deferred {
+			continue
+		}
 		state.UsedOperationIDs = append(state.UsedOperationIDs, op.ID)
+		if latest == nil {
+			latest = op
+		}
 	}
 	if current != nil {
 		state.Operation = toLifecycleOperation(current)
-	} else if len(ops) > 0 {
-		state.Operation = toLifecycleOperation(ops[0])
+	} else if latest != nil {
+		state.Operation = toLifecycleOperation(latest)
 	}
 	return state, nil
 }
@@ -163,6 +188,19 @@ func (c *Controller) appendOperationEvent(ctx context.Context, op *store.Operati
 	return c.st.AppendOperationEvent(ctx, operationEventFor(op, kind, message))
 }
 
+func webhookDeliveries(serviceID store.ServiceID, opID lifecycle.OperationID, keys []store.WebhookDedupeKey, now time.Time) []*store.WebhookDelivery {
+	deliveries := make([]*store.WebhookDelivery, 0, len(keys))
+	for _, key := range keys {
+		deliveries = append(deliveries, &store.WebhookDelivery{
+			ServiceID:   serviceID,
+			DedupeKey:   key,
+			OperationID: opID,
+			CreatedAt:   now,
+		})
+	}
+	return deliveries
+}
+
 func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Service, lc *lifecycle.Operation, opts OperationOptions, eventKind lifecycle.EventKind, message string) (*store.Operation, error) {
 	now := time.Now().UTC()
 	op := &store.Operation{
@@ -187,15 +225,7 @@ func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Ser
 			ExpiresAt:   now.Add(24 * time.Hour),
 		}
 	}
-	var deliveries []*store.WebhookDelivery
-	for _, key := range opts.WebhookDedupeKeys {
-		deliveries = append(deliveries, &store.WebhookDelivery{
-			ServiceID:   sv.ID,
-			DedupeKey:   key,
-			OperationID: op.ID,
-			CreatedAt:   now,
-		})
-	}
+	deliveries := webhookDeliveries(sv.ID, op.ID, opts.WebhookDedupeKeys, now)
 	type atomicOperationStore interface {
 		CreateOperationWithEvent(context.Context, *store.Operation, *store.OperationEvent, *store.IdempotencyRecord) error
 	}
@@ -261,6 +291,10 @@ func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID,
 }
 
 func (c *Controller) startDeployLocked(ctx context.Context, sv *store.Service, options OperationOptions, opID lifecycle.OperationID) (*store.Operation, *store.Release, error) {
+	return c.startDeployWithOperationLocked(ctx, sv, options, opID, nil)
+}
+
+func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *store.Service, options OperationOptions, opID lifecycle.OperationID, queued *store.Operation) (*store.Operation, *store.Release, error) {
 	relID := store.ReleaseID(NewID("rel"))
 	rel := &store.Release{
 		ID:        relID,
@@ -300,9 +334,18 @@ func (c *Controller) startDeployLocked(ctx context.Context, sv *store.Service, o
 	if err := c.st.CreateRelease(ctx, rel); err != nil {
 		return nil, rel, err
 	}
-	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventDeploy, "deploy queued")
-	if err != nil {
-		return nil, rel, err
+	var op *store.Operation
+	if queued != nil {
+		base := *queued
+		op = c.persistOperation(&base, next.Operation, time.Now().UTC())
+		if err := c.st.UpdateOperation(ctx, op); err != nil {
+			return nil, rel, err
+		}
+	} else {
+		op, err = c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventDeploy, "deploy queued")
+		if err != nil {
+			return nil, rel, err
+		}
 	}
 	if err := c.st.SetDesiredRelease(ctx, sv, rel); err != nil {
 		c.Logf("set desired release %s failed: %v", rel.ID, err)
@@ -342,7 +385,7 @@ func (c *Controller) operationForDelivery(ctx context.Context, sv *store.Service
 	}
 	pending, perr := c.st.GetPendingWebhookDeployByOperation(ctx, record.OperationID)
 	if perr != nil {
-		return nil, err
+		return nil, perr
 	}
 	if pending.ServiceID != sv.ID {
 		return nil, store.ErrNotFound
@@ -381,11 +424,29 @@ func (c *Controller) StartWebhookDeploy(ctx context.Context, serviceID store.Ser
 				if derr == nil {
 					return c.operationForDelivery(ctx, sv, record)
 				}
+				if !errors.Is(derr, store.ErrNotFound) {
+					return nil, derr
+				}
 			}
 		}
 		return nil, err
 	}
 	now := time.Now().UTC()
+	queued := &store.Operation{
+		ID:              opID,
+		ServiceID:       sv.ID,
+		ProjectID:       sv.ProjectID,
+		EnvironmentID:   sv.EnvironmentID,
+		Kind:            lifecycle.OperationDeploy,
+		Status:          lifecycle.OperationPending,
+		Stage:           lifecycle.StageQueued,
+		Progress:        lifecycle.Progress{Stage: lifecycle.StageQueued},
+		TargetReplicas:  sv.Replicas,
+		RequestMetadata: options.RequestMetadata,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	ev := operationEventFor(queued, lifecycle.EventDeploy, "deploy queued")
 	pending := &store.PendingWebhookDeploy{
 		ServiceID:       sv.ID,
 		OperationID:     opID,
@@ -393,41 +454,49 @@ func (c *Controller) StartWebhookDeploy(ctx context.Context, serviceID store.Ser
 		RequestMetadata: options.RequestMetadata,
 		CreatedAt:       now,
 	}
-	deliveries := make([]*store.WebhookDelivery, 0, len(options.WebhookDedupeKeys))
-	for _, key := range options.WebhookDedupeKeys {
-		deliveries = append(deliveries, &store.WebhookDelivery{
-			ServiceID:   sv.ID,
-			DedupeKey:   key,
-			OperationID: opID,
-			CreatedAt:   now,
-		})
-	}
-	if err := c.st.CreatePendingWebhookDeploy(ctx, pending, deliveries); err != nil {
+	deliveries := webhookDeliveries(sv.ID, opID, options.WebhookDedupeKeys, now)
+	if err := c.st.CreatePendingWebhookDeploy(ctx, queued, ev, pending, deliveries); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			for _, key := range options.WebhookDedupeKeys {
 				record, derr := c.st.GetWebhookDelivery(ctx, serviceID, key)
 				if derr == nil {
 					return c.operationForDelivery(ctx, sv, record)
 				}
+				if !errors.Is(derr, store.ErrNotFound) {
+					return nil, derr
+				}
 			}
 		}
 		return nil, err
 	}
-	return pendingWebhookOperation(sv, pending), nil
+	c.recordOperationLifecycle(ctx, queued, store.EventStarted, "deploy queued")
+	return queued, nil
 }
 
 func (c *Controller) promotePendingWebhook(ctx context.Context, serviceID store.ServiceID) {
 	for {
 		if _, err := c.st.GetPendingWebhookDeploy(ctx, serviceID); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				c.logf("get pending webhook %s: %v", serviceID, err)
+			}
 			return
 		}
 		unlock := c.lockService(serviceID)
 		pending, err := c.st.GetPendingWebhookDeploy(ctx, serviceID)
 		if err != nil {
 			unlock()
+			if !errors.Is(err, store.ErrNotFound) {
+				c.logf("get pending webhook %s: %v", serviceID, err)
+			}
 			return
 		}
-		if _, oerr := c.st.GetOperation(ctx, pending.OperationID); oerr == nil {
+		queued, oerr := c.st.GetOperation(ctx, pending.OperationID)
+		if oerr != nil && !errors.Is(oerr, store.ErrNotFound) {
+			unlock()
+			c.logf("get pending webhook operation %s: %v", pending.OperationID, oerr)
+			return
+		}
+		if oerr == nil && (queued.Status != lifecycle.OperationPending || queued.TargetReleaseID != "") {
 			if derr := c.st.DeletePendingWebhookDeploy(ctx, serviceID, pending.OperationID); derr != nil {
 				unlock()
 				c.logf("delete promoted pending webhook %s: %v", pending.OperationID, derr)
@@ -435,10 +504,6 @@ func (c *Controller) promotePendingWebhook(ctx context.Context, serviceID store.
 			}
 			unlock()
 			continue
-		} else if !errors.Is(oerr, store.ErrNotFound) {
-			unlock()
-			c.logf("get pending webhook operation %s: %v", pending.OperationID, oerr)
-			return
 		}
 		sv, err := c.st.GetService(ctx, serviceID)
 		if err != nil {
@@ -452,7 +517,11 @@ func (c *Controller) promotePendingWebhook(ctx context.Context, serviceID store.
 		if pending.Metadata != "" {
 			options.RequestMetadata = pending.Metadata
 		}
-		_, _, err = c.startDeployLocked(ctx, sv, options, pending.OperationID)
+		if queued != nil {
+			_, _, err = c.startDeployWithOperationLocked(ctx, sv, options, pending.OperationID, queued)
+		} else {
+			_, _, err = c.startDeployLocked(ctx, sv, options, pending.OperationID)
+		}
 		if err != nil {
 			unlock()
 			if !errors.Is(err, lifecycle.ErrOperationInProgress) {
@@ -768,6 +837,9 @@ func (c *Controller) CancelOperation(ctx context.Context, opID lifecycle.Operati
 	}
 	if err := c.st.UpdateOperation(ctx, updated); err != nil {
 		return nil, err
+	}
+	if derr := c.st.DeletePendingWebhookDeploy(ctx, updated.ServiceID, updated.ID); derr != nil {
+		c.logf("delete cancelled pending webhook %s: %v", updated.ID, derr)
 	}
 	c.recordOperationLifecycle(ctx, updated, store.EventAborted, "cancelled by user")
 	return updated, nil

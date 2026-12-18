@@ -267,15 +267,12 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		commit = strings.TrimSpace(string(payload.Commits[len(payload.Commits)-1].ID))
 	}
 	delivery := webhookDeliveryKey(r)
-	keys := make([]string, 0, 2)
+	keys := make([]store.WebhookDedupeKey, 0, 2)
 	if delivery != "" {
-		keys = append(keys, "delivery:"+delivery)
+		keys = append(keys, store.WebhookDedupeKey("delivery:"+delivery))
 	}
 	if commit != "" {
-		keys = append(keys, "commit:"+payloadRef+":"+commit)
-	}
-	if len(keys) == 0 {
-		keys = append(keys, "ref:"+payloadRef)
+		keys = append(keys, store.WebhookDedupeKey("commit:"+payloadRef+":"+commit))
 	}
 	s.webhookMu.Lock()
 	defer s.webhookMu.Unlock()

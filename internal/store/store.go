@@ -77,9 +77,9 @@ type Store interface {
 	CreateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error
 	GetWebhookConfig(ctx context.Context, serviceID ServiceID) (*WebhookConfig, error)
 	UpdateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error
-	GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key string) (*WebhookDelivery, error)
+	GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key WebhookDedupeKey) (*WebhookDelivery, error)
 	CreateWebhookDelivery(ctx context.Context, d *WebhookDelivery) error
-	CreatePendingWebhookDeploy(ctx context.Context, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error
+	CreatePendingWebhookDeploy(ctx context.Context, op *Operation, ev *OperationEvent, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error
 	GetPendingWebhookDeploy(ctx context.Context, serviceID ServiceID) (*PendingWebhookDeploy, error)
 	GetPendingWebhookDeployByOperation(ctx context.Context, opID lifecycle.OperationID) (*PendingWebhookDeploy, error)
 	DeletePendingWebhookDeploy(ctx context.Context, serviceID ServiceID, opID lifecycle.OperationID) error

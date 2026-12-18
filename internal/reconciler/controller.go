@@ -347,22 +347,27 @@ type CreateServiceInput struct {
 }
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
+	sv, _, err := c.CreateServiceWithSecret(ctx, in)
+	return sv, err
+}
+
+func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServiceInput) (*store.Service, string, error) {
 	var env *store.Environment
 	var err error
 	if in.EnvironmentID == "" {
 		if in.ProjectID == "" {
-			return nil, fmt.Errorf("%w: environment is required", ErrValidation)
+			return nil, "", fmt.Errorf("%w: environment is required", ErrValidation)
 		}
 		found, err := c.st.GetEnvironmentBySlug(ctx, in.ProjectID, "production")
 		if err != nil {
-			return nil, fmt.Errorf("environment: %w", err)
+			return nil, "", fmt.Errorf("environment: %w", err)
 		}
 		env = found
 		in.EnvironmentID = env.ID
 	} else {
 		found, err := c.st.GetEnvironment(ctx, in.EnvironmentID)
 		if err != nil {
-			return nil, fmt.Errorf("environment: %w", err)
+			return nil, "", fmt.Errorf("environment: %w", err)
 		}
 		env = found
 	}
@@ -372,20 +377,20 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 	defer unlock()
 	env, err = c.st.GetEnvironment(ctx, env.ID)
 	if err != nil {
-		return nil, fmt.Errorf("environment: %w", err)
+		return nil, "", fmt.Errorf("environment: %w", err)
 	}
 	if in.ProjectID == "" {
 		in.ProjectID = env.ProjectID
 	}
 	if env.ProjectID != in.ProjectID {
-		return nil, fmt.Errorf("%w: environment does not belong to project", ErrValidation)
+		return nil, "", fmt.Errorf("%w: environment does not belong to project", ErrValidation)
 	}
 	if _, err := c.st.GetProject(ctx, in.ProjectID); err != nil {
-		return nil, fmt.Errorf("project: %w", err)
+		return nil, "", fmt.Errorf("project: %w", err)
 	}
 	slug := Slugify(in.Name)
 	if err := validateSlug(slug); err != nil {
-		return nil, fmt.Errorf("%w: invalid service name", ErrValidation)
+		return nil, "", fmt.Errorf("%w: invalid service name", ErrValidation)
 	}
 	if in.Type == "" {
 		in.Type = store.TypeWeb
@@ -400,13 +405,13 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 		in.HealthPath = "/"
 	}
 	if in.Replicas < 0 {
-		return nil, fmt.Errorf("%w: replicas must be >= 1", ErrValidation)
+		return nil, "", fmt.Errorf("%w: replicas must be >= 1", ErrValidation)
 	}
 	if in.Replicas == 0 {
 		in.Replicas = 1
 	}
 	if err := validateServiceFields(in.Type, in.Source, in.Image, in.RepoURL, in.ContainerPort, in.HealthPath, in.Replicas); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	now := time.Now().UTC()
 	sv := &store.Service{
@@ -430,17 +435,20 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 		UpdatedAt:     now,
 	}
 	if err := c.st.CreateService(ctx, sv); err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	secret := ""
 	if c.sealer != nil {
-		if _, _, err := c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, nil)); err != nil {
+		var err error
+		_, secret, err = c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, nil))
+		if err != nil {
 			if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
 				c.logf("rollback service %s: %v", sv.ID, derr)
 			}
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return sv, nil
+	return sv, secret, nil
 }
 
 func validateServiceFields(kind store.ServiceType, src store.SourceType, image, repoURL string, port int, healthPath string, replicas int) error {
@@ -1539,6 +1547,17 @@ func (c *Controller) recoverOperations(ctx context.Context) error {
 		if !operationStatusActive(op.Status) {
 			unlock()
 			continue
+		}
+		if op.Status == lifecycle.OperationPending {
+			_, perr := c.st.GetPendingWebhookDeployByOperation(ctx, op.ID)
+			if perr == nil {
+				unlock()
+				continue
+			}
+			if !errors.Is(perr, store.ErrNotFound) {
+				unlock()
+				return perr
+			}
 		}
 		sv, serr := c.st.GetService(ctx, op.ServiceID)
 		var state lifecycle.State

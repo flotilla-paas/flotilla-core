@@ -514,13 +514,24 @@ func TestWebhookDeployQueuesBehindActiveOperation(t *testing.T) {
 		t.Fatalf("start first deploy: %v", err)
 	}
 	waitChannel(t, started, "first deploy start")
-	options := OperationOptions{WebhookDedupeKeys: []string{"commit:main:abc"}}
+	options := OperationOptions{WebhookDedupeKeys: []store.WebhookDedupeKey{"commit:main:abc"}}
 	second, err := ctrl.StartWebhookDeploy(ctx, sv.ID, "git-webhook:abc", options)
 	if err != nil {
 		t.Fatalf("queue webhook deploy: %v", err)
 	}
 	if second.ID == first.ID || second.Status != lifecycle.OperationPending || second.Kind != lifecycle.OperationDeploy {
 		t.Fatalf("pending webhook operation = %+v", second)
+	}
+	stored, err := ctrl.Store().GetOperation(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("get queued webhook operation: %v", err)
+	}
+	if stored.Status != lifecycle.OperationPending || stored.TargetReleaseID != "" {
+		t.Fatalf("stored queued webhook operation = %+v", stored)
+	}
+	events, err := ctrl.Store().ListOperationEvents(ctx, second.ID, 0)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("queued webhook operation events = %d err = %v", len(events), err)
 	}
 	replay, err := ctrl.StartWebhookDeploy(ctx, sv.ID, "git-webhook:abc", options)
 	if err != nil {
