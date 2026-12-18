@@ -19,6 +19,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/build"
+	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/config"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
@@ -77,6 +78,20 @@ func main() {
 	if err != nil {
 		logger.Fatalf("nginx manager: %v", err)
 	}
+	challengeDir := filepath.Join(cfg.DeployDir, "acme-challenges")
+	ng.SetChallengeDir(challengeDir)
+	if cfg.LocalTLSCert != "" && cfg.LocalTLSKey != "" {
+		ng.SetLocalTLS(cfg.LocalTLSCert, cfg.LocalTLSKey)
+	}
+	certMgr, err := certmanager.New(certmanager.Config{
+		Dir:          cfg.CertsDir,
+		ChallengeDir: challengeDir,
+		Email:        cfg.ACMEEmail,
+		DirectoryURL: cfg.ACMEDirectory,
+	})
+	if err != nil {
+		logger.Fatalf("certificate manager: %v", err)
+	}
 	var ingress *router.Ingress
 	if platformIngress {
 		ingress, err = router.NewIngress(cfg.PublicSuffix)
@@ -99,7 +114,21 @@ func main() {
 	bld := build.New()
 	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
 	ctrl.SetPublicSuffix(cfg.PublicSuffix)
+	ctrl.SetCertManager(certMgr)
+	ctrl.SetPublicAddress(cfg.PublicAddress)
+	ctrl.SetPublicDomain(cfg.PublicDomain)
+	ctrl.SetLocalTest(cfg.LocalTest)
 	db.SetIntentResolver(ctrl.ResolveIntent)
+	apiUpstream := systemAPIUpstream(cfg)
+	consoleUpstream := cfg.ConsoleUpstream
+	if consoleUpstream == "" {
+		consoleUpstream = "127.0.0.1:8098"
+	}
+	if cfg.PublicDomain != "" {
+		if err := ng.UpdateSystemRoutes(cfg.PublicDomain, apiUpstream, consoleUpstream); err != nil {
+			logf("system routes: %v", err)
+		}
+	}
 	if err := ctrl.RecoverInterrupted(context.Background()); err != nil {
 		logf("recover interrupted releases: %v", err)
 	}
@@ -145,6 +174,20 @@ func isLoopbackListen(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func systemAPIUpstream(cfg config.Config) string {
+	if cfg.APIUpstream != "" {
+		return cfg.APIUpstream
+	}
+	host, port, err := net.SplitHostPort(cfg.ListenAddr)
+	if err != nil {
+		return cfg.ListenAddr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func makeAuthConfig(cfg config.Config) auth.Config {

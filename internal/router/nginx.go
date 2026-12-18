@@ -12,13 +12,25 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
+type tlsFiles struct {
+	certFile string
+	keyFile  string
+}
+
 type NginxManager struct {
-	deployDir   string
-	confDir     string
-	publicSfx   string
-	internalSfx string
-	platform    bool
-	mu          sync.Mutex
+	deployDir     string
+	confDir       string
+	publicSfx     string
+	internalSfx   string
+	platform      bool
+	mu            sync.Mutex
+	challengeDir  string
+	certs         map[string]tlsFiles
+	localTLSCert  string
+	localTLSKey   string
+	systemDomain  string
+	systemAPI     string
+	systemConsole string
 }
 
 func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string, platform bool) (*NginxManager, error) {
@@ -36,6 +48,7 @@ func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string, pl
 		publicSfx:   publicSuffix,
 		internalSfx: internalSuffix,
 		platform:    platform,
+		certs:       map[string]tlsFiles{},
 	}
 	if err := os.MkdirAll(deployDir, 0o755); err != nil {
 		return nil, err
@@ -92,6 +105,82 @@ func vhostFileName(sid store.ServiceID) string {
 	return "flotilla-svc-" + string(sid) + ".conf"
 }
 
+func (n *NginxManager) SetChallengeDir(dir string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.challengeDir = dir
+}
+
+func (n *NginxManager) SetCertificate(hostname, certFile, keyFile string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.certs == nil {
+		n.certs = map[string]tlsFiles{}
+	}
+	if certFile == "" || keyFile == "" {
+		delete(n.certs, strings.ToLower(hostname))
+		return
+	}
+	n.certs[strings.ToLower(hostname)] = tlsFiles{certFile: certFile, keyFile: keyFile}
+}
+
+func (n *NginxManager) SetLocalTLS(certFile, keyFile string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.localTLSCert = certFile
+	n.localTLSKey = keyFile
+}
+
+func (n *NginxManager) CertificateConfigured(hostname string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, ok := n.tlsFor(hostname)
+	return ok
+}
+
+func (n *NginxManager) tlsFor(hostname string) (tlsFiles, bool) {
+	h := strings.ToLower(hostname)
+	if t, ok := n.certs[h]; ok {
+		return t, true
+	}
+	if n.localTLSCert != "" && n.localTLSKey != "" && (strings.HasSuffix(h, ".test") || h == "test") {
+		return tlsFiles{certFile: n.localTLSCert, keyFile: n.localTLSKey}, true
+	}
+	return tlsFiles{}, false
+}
+
+func (n *NginxManager) writeChallengeLocation(b *strings.Builder) {
+	if n.challengeDir == "" {
+		return
+	}
+	b.WriteString("    location ^~ /.well-known/acme-challenge/ {\n")
+	fmt.Fprintf(b, "        root %s;\n", n.challengeDir)
+	b.WriteString("        default_type text/plain;\n")
+	b.WriteString("    }\n")
+}
+
+func (n *NginxManager) writeProxyLocation(b *strings.Builder, up, hostname string) {
+	b.WriteString("    location / {\n")
+	fmt.Fprintf(b, "        proxy_pass http://%s;\n", up)
+	if n.platform && strings.HasSuffix(hostname, "."+n.publicSfx) {
+		b.WriteString("        proxy_set_header Host $http_x_original_host;\n")
+	} else {
+		b.WriteString("        proxy_set_header Host $host;\n")
+	}
+	b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+	b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+	if n.platform {
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n")
+	} else {
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+	}
+	b.WriteString("        proxy_http_version 1.1;\n")
+	b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
+	b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+	b.WriteString("        proxy_read_timeout 300s;\n")
+	b.WriteString("    }\n")
+}
+
 func (n *NginxManager) renderVhost(sid store.ServiceID, hostnames, upstreams []string) string {
 	var b strings.Builder
 	up := "flotilla_" + sanitize(string(sid))
@@ -103,31 +192,166 @@ func (n *NginxManager) renderVhost(sid store.ServiceID, hostnames, upstreams []s
 	b.WriteString("}\n\n")
 	for _, h := range hostnames {
 		sn := n.serverName(h)
+		tlsCfg, hasTLS := n.tlsFor(h)
+		if hasTLS {
+			b.WriteString("server {\n")
+			b.WriteString("    listen 80;\n")
+			fmt.Fprintf(&b, "    server_name %s;\n", sn)
+			n.writeChallengeLocation(&b)
+			b.WriteString("    location / {\n")
+			b.WriteString("        return 301 https://$host$request_uri;\n")
+			b.WriteString("    }\n")
+			b.WriteString("}\n\n")
+			b.WriteString("server {\n")
+			b.WriteString("    listen 443 ssl;\n")
+			fmt.Fprintf(&b, "    server_name %s;\n", sn)
+			fmt.Fprintf(&b, "    ssl_certificate %s;\n", tlsCfg.certFile)
+			fmt.Fprintf(&b, "    ssl_certificate_key %s;\n", tlsCfg.keyFile)
+			n.writeProxyLocation(&b, up, h)
+			b.WriteString("}\n\n")
+			continue
+		}
 		b.WriteString("server {\n")
 		b.WriteString("    listen 80;\n")
 		fmt.Fprintf(&b, "    server_name %s;\n", sn)
-		b.WriteString("    location / {\n")
-		fmt.Fprintf(&b, "        proxy_pass http://%s;\n", up)
-		if n.platform && strings.HasSuffix(h, "."+n.publicSfx) {
-			b.WriteString("        proxy_set_header Host $http_x_original_host;\n")
-		} else {
-			b.WriteString("        proxy_set_header Host $host;\n")
-		}
-		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
-		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
-		if n.platform {
-			b.WriteString("        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n")
-		} else {
-			b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
-		}
-		b.WriteString("        proxy_http_version 1.1;\n")
-		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
-		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
-		b.WriteString("        proxy_read_timeout 300s;\n")
-		b.WriteString("    }\n")
+		n.writeChallengeLocation(&b)
+		n.writeProxyLocation(&b, up, h)
 		b.WriteString("}\n\n")
 	}
 	return b.String()
+}
+
+func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream string) string {
+	domain = strings.TrimSpace(strings.ToLower(domain))
+	apiHost := "api." + domain
+	consoleHost := "console." + domain
+	apiSN := n.serverName(apiHost)
+	consoleSN := n.serverName(consoleHost)
+	var b strings.Builder
+	b.WriteString("# Managed by Flotilla. System routes. DO NOT EDIT.\n")
+	b.WriteString("upstream flotilla_system_api {\n")
+	fmt.Fprintf(&b, "    server %s max_fails=2 fail_timeout=5s;\n", apiUpstream)
+	b.WriteString("}\n\n")
+	b.WriteString("upstream flotilla_system_console {\n")
+	fmt.Fprintf(&b, "    server %s max_fails=2 fail_timeout=5s;\n", consoleUpstream)
+	b.WriteString("}\n\n")
+
+	writeAPIServer := func(port string, tlsCfg *tlsFiles) {
+		b.WriteString("server {\n")
+		if port == "443" {
+			b.WriteString("    listen 443 ssl;\n")
+			fmt.Fprintf(&b, "    ssl_certificate %s;\n", tlsCfg.certFile)
+			fmt.Fprintf(&b, "    ssl_certificate_key %s;\n", tlsCfg.keyFile)
+		} else {
+			b.WriteString("    listen 80;\n")
+		}
+		fmt.Fprintf(&b, "    server_name %s;\n", apiSN)
+		if port == "80" {
+			n.writeChallengeLocation(&b)
+		}
+		b.WriteString("    location = /login {\n")
+		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
+		b.WriteString("        proxy_set_header Host $host;\n")
+		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location / {\n")
+		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
+		b.WriteString("        proxy_set_header Host $host;\n")
+		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		b.WriteString("        proxy_http_version 1.1;\n")
+		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
+		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+		b.WriteString("    }\n")
+		b.WriteString("}\n\n")
+	}
+	writeConsoleServer := func(port string, tlsCfg *tlsFiles) {
+		b.WriteString("server {\n")
+		if port == "443" {
+			b.WriteString("    listen 443 ssl;\n")
+			fmt.Fprintf(&b, "    ssl_certificate %s;\n", tlsCfg.certFile)
+			fmt.Fprintf(&b, "    ssl_certificate_key %s;\n", tlsCfg.keyFile)
+		} else {
+			b.WriteString("    listen 80;\n")
+		}
+		fmt.Fprintf(&b, "    server_name %s;\n", consoleSN)
+		if port == "80" {
+			n.writeChallengeLocation(&b)
+		}
+		b.WriteString("    location = /_flotilla_console_auth {\n")
+		b.WriteString("        internal;\n")
+		b.WriteString("        proxy_pass http://flotilla_system_api/auth/console/verify;\n")
+		b.WriteString("        proxy_pass_request_body off;\n")
+		b.WriteString("        proxy_set_header Content-Length \"\";\n")
+		b.WriteString("        proxy_set_header X-Original-URI $request_uri;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location = /auth/console/complete {\n")
+		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
+		b.WriteString("        proxy_set_header Host $host;\n")
+		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location = /auth/console/verify {\n")
+		b.WriteString("        proxy_pass http://flotilla_system_api;\n")
+		b.WriteString("        proxy_set_header Host $host;\n")
+		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location / {\n")
+		b.WriteString("        auth_request /_flotilla_console_auth;\n")
+		b.WriteString("        error_page 401 403 = @console_unauthorized;\n")
+		b.WriteString("        proxy_pass http://flotilla_system_console;\n")
+		b.WriteString("        proxy_set_header Host $host;\n")
+		b.WriteString("        proxy_set_header X-Real-IP $remote_addr;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n")
+		b.WriteString("        proxy_set_header X-Forwarded-Proto $scheme;\n")
+		b.WriteString("        proxy_http_version 1.1;\n")
+		b.WriteString("        proxy_set_header Upgrade $http_upgrade;\n")
+		b.WriteString("        proxy_set_header Connection $connection_upgrade;\n")
+		b.WriteString("    }\n")
+		b.WriteString("    location @console_unauthorized {\n")
+		b.WriteString("        return 444;\n")
+		b.WriteString("    }\n")
+		b.WriteString("}\n\n")
+	}
+
+	for _, pair := range []struct {
+		host  string
+		write func(string, *tlsFiles)
+	}{
+		{apiHost, writeAPIServer},
+		{consoleHost, writeConsoleServer},
+	} {
+		if tlsCfg, ok := n.tlsFor(pair.host); ok {
+			b.WriteString("server {\n")
+			b.WriteString("    listen 80;\n")
+			if pair.host == apiHost {
+				fmt.Fprintf(&b, "    server_name %s;\n", apiSN)
+			} else {
+				fmt.Fprintf(&b, "    server_name %s;\n", consoleSN)
+			}
+			n.writeChallengeLocation(&b)
+			b.WriteString("    location / {\n")
+			b.WriteString("        return 301 https://$host$request_uri;\n")
+			b.WriteString("    }\n")
+			b.WriteString("}\n\n")
+			pair.write("443", &tlsCfg)
+		} else {
+			pair.write("80", nil)
+		}
+	}
+	return b.String()
+}
+
+func (n *NginxManager) RenderSystemVhosts(domain, apiUpstream, consoleUpstream string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.renderSystemVhosts(domain, apiUpstream, consoleUpstream)
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -177,15 +401,8 @@ func (n *NginxManager) restoreFile(path string, old []byte, hadOld bool, name st
 	return removeIfExists(path)
 }
 
-func (n *NginxManager) UpdateService(sid store.ServiceID, hostnames []string, upstreams []string) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if len(upstreams) == 0 || len(hostnames) == 0 {
-		return n.removeLocked(sid)
-	}
-	name := vhostFileName(sid)
+func (n *NginxManager) updateManagedLocked(name string, content []byte) error {
 	file := filepath.Join(n.deployDir, name)
-	content := []byte(n.renderVhost(sid, hostnames, upstreams))
 	candidate := file + ".candidate"
 	if err := os.WriteFile(candidate, content, 0o644); err != nil {
 		return err
@@ -225,6 +442,36 @@ func (n *NginxManager) UpdateService(sid store.ServiceID, hostnames []string, up
 		return err
 	}
 	return nil
+}
+
+func (n *NginxManager) UpdateService(sid store.ServiceID, hostnames []string, upstreams []string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(upstreams) == 0 || len(hostnames) == 0 {
+		return n.removeLocked(sid)
+	}
+	return n.updateManagedLocked(vhostFileName(sid), []byte(n.renderVhost(sid, hostnames, upstreams)))
+}
+
+func (n *NginxManager) UpdateSystemRoutes(domain, apiUpstream, consoleUpstream string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if strings.TrimSpace(domain) == "" || strings.TrimSpace(apiUpstream) == "" || strings.TrimSpace(consoleUpstream) == "" {
+		return errors.New("system route configuration is incomplete")
+	}
+	n.systemDomain = strings.TrimSpace(strings.ToLower(domain))
+	n.systemAPI = strings.TrimSpace(apiUpstream)
+	n.systemConsole = strings.TrimSpace(consoleUpstream)
+	return n.updateManagedLocked("flotilla-system.conf", []byte(n.renderSystemVhosts(n.systemDomain, n.systemAPI, n.systemConsole)))
+}
+
+func (n *NginxManager) RefreshSystemRoutes() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.systemDomain == "" || n.systemAPI == "" || n.systemConsole == "" {
+		return nil
+	}
+	return n.updateManagedLocked("flotilla-system.conf", []byte(n.renderSystemVhosts(n.systemDomain, n.systemAPI, n.systemConsole)))
 }
 
 func (n *NginxManager) RemoveService(sid store.ServiceID) error {
