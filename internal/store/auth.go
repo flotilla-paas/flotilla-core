@@ -216,7 +216,7 @@ func (s *SQLiteStore) CreateAPIToken(ctx context.Context, t *APIToken) error {
 	return err
 }
 
-func (s *SQLiteStore) CreateAPITokenIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, t *APIToken) error {
+func (s *SQLiteStore) CreateAPITokenIfCredentialValid(ctx context.Context, adminID AdminID, passwordHash string, sessionID SessionID, tokenID APITokenID, now time.Time, t *APIToken) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		var current string
 		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id=?`, adminID).Scan(&current); err != nil {
@@ -226,6 +226,26 @@ func (s *SQLiteStore) CreateAPITokenIfPasswordUnchanged(ctx context.Context, adm
 			return err
 		}
 		if current != passwordHash {
+			return ErrConflict
+		}
+		switch {
+		case sessionID != "":
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE id=? AND admin_id=? AND revoked_at IS NULL AND idle_expires_at>? AND absolute_expires_at>?`, sessionID, adminID, now, now).Scan(&count); err != nil {
+				return err
+			}
+			if count == 0 {
+				return ErrConflict
+			}
+		case tokenID != "":
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`, tokenID, now).Scan(&count); err != nil {
+				return err
+			}
+			if count == 0 {
+				return ErrConflict
+			}
+		default:
 			return ErrConflict
 		}
 		var expires, revoked any

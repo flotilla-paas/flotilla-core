@@ -77,7 +77,7 @@ type Store interface {
 	RevokeAllSessions(ctx context.Context, adminID AdminID, now time.Time) error
 
 	CreateAPIToken(ctx context.Context, t *APIToken) error
-	CreateAPITokenIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, t *APIToken) error
+	CreateAPITokenIfCredentialValid(ctx context.Context, adminID AdminID, passwordHash string, sessionID SessionID, tokenID APITokenID, now time.Time, t *APIToken) error
 	ListAPITokens(ctx context.Context) ([]*APIToken, error)
 	GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (*APIToken, error)
 	TouchAPIToken(ctx context.Context, t APITokenID, now time.Time) error

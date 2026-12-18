@@ -179,9 +179,12 @@ func runResetPassword(args []string) {
 	password := os.Getenv("FLOTILLA_RESET_PASSWORD")
 	if password == "" {
 		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
-			data, rerr := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+			data, rerr := io.ReadAll(io.LimitReader(os.Stdin, 4097))
 			if rerr != nil {
 				logger.Fatalf("read password: %v", rerr)
+			}
+			if len(data) > 4096 {
+				logger.Fatal("password too long (max 1024 bytes)")
 			}
 			password = strings.TrimSpace(string(data))
 		}

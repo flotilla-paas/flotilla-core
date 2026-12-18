@@ -103,10 +103,13 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
-const minPasswordLen = 8
+const (
+	minPasswordLen = 8
+	maxPasswordLen = 1024
+)
 
 func validatePassword(password string) error {
-	if len(password) < minPasswordLen {
+	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
 		return ErrValidation
 	}
 	return nil
@@ -470,7 +473,14 @@ func (s *Service) CreateAPITokenForPrincipal(ctx context.Context, p *Principal, 
 	if err != nil {
 		return nil, "", err
 	}
-	if err := s.st.CreateAPITokenIfPasswordUnchanged(ctx, p.Admin.ID, p.Admin.PasswordHash, token); err != nil {
+	var sessionID store.SessionID
+	var tokenID store.APITokenID
+	if p.Session != nil {
+		sessionID = p.Session.ID
+	} else if p.APIToken != nil {
+		tokenID = p.APIToken.ID
+	}
+	if err := s.st.CreateAPITokenIfCredentialValid(ctx, p.Admin.ID, p.Admin.PasswordHash, sessionID, tokenID, s.Now(), token); err != nil {
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
 			return nil, "", ErrUnauthenticated
 		}

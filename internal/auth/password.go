@@ -92,7 +92,7 @@ func VerifyPasswordContext(ctx context.Context, encoded, password string) (bool,
 	if err != nil {
 		return false, ErrInvalidHash
 	}
-	if memory == 0 || memory > 1<<20 || iterations == 0 || iterations > 20 || threads == 0 || threads > 255 {
+	if memory <= 0 || memory > 1<<20 || iterations <= 0 || iterations > 20 || threads <= 0 || threads > 255 {
 		return false, ErrInvalidHash
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
