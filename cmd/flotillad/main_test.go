@@ -308,9 +308,15 @@ func TestPrepareSetupTokenRemovesFilesWhenAdminExists(t *testing.T) {
 	if err := os.WriteFile(tmpPath, []byte("stp_stale\n"), 0o600); err != nil {
 		t.Fatalf("write stale temp: %v", err)
 	}
-	if err := prepareSetupToken(context.Background(), root, authSvc, func(string, ...any) {}); err != nil {
+	release, err := prepareSetupToken(context.Background(), root, authSvc, func(string, ...any) {})
+	if err != nil {
 		t.Fatalf("prepare setup token: %v", err)
 	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Fatalf("release setup token lock: %v", err)
+		}
+	}()
 	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
 		t.Fatalf("stale setup token remains: %v", err)
 	}
@@ -323,6 +329,57 @@ func TestPrepareSetupTokenRemovesFilesWhenAdminExists(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o700 {
 		t.Fatalf("data dir mode = %o, want 700", fi.Mode().Perm())
+	}
+}
+
+func TestPrepareSetupTokenRejectsConcurrentStartupAndPreservesDeliveredToken(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "flotilla.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			t.Fatalf("close store: %v", err)
+		}
+	}()
+	authSvc := auth.New(st, auth.DefaultConfig())
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("open pipe: %v", err)
+	}
+	os.Stdout = w
+	release, err := prepareSetupToken(context.Background(), root, authSvc, func(string, ...any) {})
+	os.Stdout = oldStdout
+	if closeErr := w.Close(); closeErr != nil {
+		t.Fatalf("close pipe writer: %v", closeErr)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("close pipe reader: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("prepare setup token: %v", err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Fatalf("release setup token lock: %v", err)
+		}
+	}()
+	path := filepath.Join(root, "data", "setup-token")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read delivered setup token: %v", err)
+	}
+	if _, err := prepareSetupToken(context.Background(), root, authSvc, func(string, ...any) {}); err == nil {
+		t.Fatal("concurrent prepare setup token succeeded while lock held")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read setup token after concurrent startup: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("setup token file changed: before=%q after=%q", before, after)
 	}
 }
 

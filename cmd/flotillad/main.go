@@ -55,9 +55,15 @@ func main() {
 	}()
 
 	authSvc := auth.New(st, makeAuthConfig(cfg))
-	if err := prepareSetupToken(context.Background(), cfg.Root, authSvc, logf); err != nil {
+	releaseSetupToken, err := prepareSetupToken(context.Background(), cfg.Root, authSvc, logf)
+	if err != nil {
 		logger.Fatalf("%v", err)
 	}
+	defer func() {
+		if err := releaseSetupToken(); err != nil {
+			logf("release setup token lock: %v", err)
+		}
+	}()
 
 	sealer, err := crypto.LoadOrCreateSealer(cfg.KeyPath)
 	if err != nil {
@@ -136,39 +142,41 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	return ac
 }
 
-func prepareSetupToken(ctx context.Context, root string, authSvc *auth.Service, logf func(string, ...any)) error {
+func prepareSetupToken(ctx context.Context, root string, authSvc *auth.Service, logf func(string, ...any)) (release func() error, retErr error) {
 	dir := filepath.Join(root, "data")
 	if err := ensureSetupTokenDir(dir); err != nil {
-		return err
+		return nil, err
 	}
 	lock, err := lockSetupTokenDir(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
-		if err := unlockSetupTokenFile(lock); err != nil {
-			logf("release setup token lock: %v", err)
+		if retErr != nil {
+			if err := unlockSetupTokenLock(lock); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
 		}
 	}()
 	hasAdmin, err := authSvc.HasAdmin(ctx)
 	if err != nil {
-		return fmt.Errorf("check admin: %w", err)
+		return nil, fmt.Errorf("check admin: %w", err)
 	}
 	if !hasAdmin {
 		token, err := authSvc.EnsureSetupToken(ctx)
 		if err != nil {
-			return fmt.Errorf("create setup token: %w", err)
+			return nil, fmt.Errorf("create setup token: %w", err)
 		}
 		if err := writeSetupToken(root, token, logf); err != nil {
-			return fmt.Errorf("deliver setup token: %w", err)
+			return nil, fmt.Errorf("deliver setup token: %w", err)
 		}
 		logf("complete first-run setup with POST /api/v1/setup")
-		return nil
+		return func() error { return unlockSetupTokenLock(lock) }, nil
 	}
 	if err := removeSetupToken(root); err != nil {
 		logf("remove stale setup token: %v", err)
 	}
-	return nil
+	return func() error { return unlockSetupTokenLock(lock) }, nil
 }
 
 func ensureSetupTokenDir(dir string) error {
@@ -186,7 +194,10 @@ func lockSetupTokenDir(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open setup token lock: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			err = fmt.Errorf("another flotillad instance is already running: %w", err)
+		}
 		if closeErr := f.Close(); closeErr != nil {
 			return nil, errors.Join(fmt.Errorf("lock setup token: %w", err), closeErr)
 		}
@@ -195,7 +206,7 @@ func lockSetupTokenDir(dir string) (*os.File, error) {
 	return f, nil
 }
 
-func unlockSetupTokenFile(f *os.File) error {
+func unlockSetupTokenLock(f *os.File) error {
 	unlockErr := unix.Flock(int(f.Fd()), unix.LOCK_UN)
 	closeErr := f.Close()
 	if unlockErr != nil {
@@ -222,14 +233,11 @@ func stdoutIsTerminal(stdout *os.File) (bool, error) {
 	if _, err := stdout.Stat(); err != nil {
 		return false, fmt.Errorf("stat stdout: %w", err)
 	}
-	_, err := unix.IoctlGetTermios(int(stdout.Fd()), unix.TCGETS)
-	if err == nil {
-		return true, nil
+	terminal, err := isTerminalFd(stdout.Fd())
+	if err != nil {
+		return false, fmt.Errorf("check stdout terminal: %w", err)
 	}
-	if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EINVAL) {
-		return false, nil
-	}
-	return false, fmt.Errorf("check stdout terminal: %w", err)
+	return terminal, nil
 }
 
 func printSetupToken(token string) error {
@@ -292,7 +300,10 @@ func cleanupSetupTokenTemp(tmp *os.File, name string, cause error) error {
 }
 
 func removeSetupTokenTemp(name string) error {
-	return removeSetupTokenFile(name, "setup token temp")
+	if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove setup token temp: %w", err)
+	}
+	return nil
 }
 
 func removeSetupTokenTemps(dir string) error {
