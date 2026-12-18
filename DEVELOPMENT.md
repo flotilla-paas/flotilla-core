@@ -88,6 +88,11 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_PUBLIC_SUFFIX` | `flotilla.local` | public subdomain suffix (configure for your domain) |
 | `FLOTILLA_INTERNAL_SUFFIX` | `vm.internal` | platform-mode nginx `server_name` suffix |
 | `FLOTILLA_INGRESS_MODE` | `generic` | `generic` (self-managed DNS) or `platform` (explicit Abacus IMDS/hostname adapter) |
+| `FLOTILLA_PUBLIC_DOMAIN` | `FLOTILLA_PUBLIC_SUFFIX` or `flotilla.local` | public apex domain used for auth/CORS defaults |
+| `FLOTILLA_COOKIE_DOMAIN` | `.<public-domain>` | session cookie scope |
+| `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login redirect and CORS origin |
+| `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
+| `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`) |
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
 key — **back this up; losing it makes sealed secrets unrecoverable**), `flotillad.log`.
@@ -101,12 +106,13 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
-| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent), `store.go` (`Store` repository interface), `sqlite.go` (`SQLiteStore`) |
+| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Admin/Session/APIToken), `store.go` (`Store` repository interface), `sqlite.go`/`auth.go` (`SQLiteStore`) |
 | `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
-| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `sse.go` (log/metric/build-log SSE), `json.go` |
+| `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
+| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `auth.go` (auth/CSRF/CORS middleware and login), `sse.go` (log/metric/build-log SSE), `json.go` |
 
 ---
 
@@ -277,8 +283,10 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
   images with an ENTRYPOINT ignore it (documented; `traefik/whoami` did).
 - **Env list masks ALL values** (secret and non-secret) with `••••••` — deliberate, to avoid
   any plaintext leak. A detail/reveal endpoint could be added behind auth if needed.
-- **API has no authentication** — it binds to localhost only. Before exposing it (or putting
-  the Console in front over the network), add auth (token/session) and do not bind publicly.
+- **Single-admin auth is required** for every `/api/v1` route except health, version, setup,
+  and login. Use the one-time setup token printed on first start, then a session cookie or
+  Bearer API token. The default listener still binds to localhost; put TLS in front before
+  exposing it publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.
 - `nginx` reload is global; concurrent deploys to many services serialize on the reload.
 - **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if

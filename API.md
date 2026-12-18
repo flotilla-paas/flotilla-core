@@ -1,15 +1,17 @@
 # Flotilla v1 — REST + SSE API Reference (`/api/v1`)
 
 Base URL on the control plane: **`http://127.0.0.1:8099/api/v1`**. This document covers the
-v1 foundation (projects, environments, services, and the existing runtime actions). Auth,
-operations, webhooks, domains, volumes, and observability follow in later tickets.
+v1 foundation (projects, environments, services, and the existing runtime actions), plus
+single-admin auth, sessions, and API tokens. Operations, webhooks, domains, volumes, and
+observability follow in later tickets.
 
 All request/response bodies are JSON unless noted; SSE endpoints stream
 `text/event-stream` with `data: ` lines.
 
 Conventions:
 
-- IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `dom_`, `att_`, `evt_`.
+- IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `dom_`, `att_`, `evt_`,
+  `adm_`, `ses_`, `tok_`.
 - Timestamps are UTC RFC3339.
 - Lists use cursor pagination: `?limit=N&cursor=...`. Default limit is 50, maximum 200.
   Responses include `limit` and, when more items exist, `next_cursor`.
@@ -27,6 +29,48 @@ Conventions:
 |---|---|---|
 | GET | `/health` | `{"status":"ok","time":...}` |
 | GET | `/version` | `{"name":"flotilla","api":"v1"}` |
+
+## Auth
+
+All `/api/v1` routes require authentication except `/health`, `/version`, `/setup`,
+`/auth/login`, and future public `/webhooks/git/{service}` routes. Send either the
+`flotilla_session` cookie from login or `Authorization: Bearer <token>`. Cookie-authenticated
+mutations also require an allowlisted `Origin` plus `X-CSRF-Token` from the session endpoint;
+Bearer requests are exempt from CSRF.
+
+On first start, when no admin exists, `flotillad` prints a one-time setup token. It is stored
+hashed with an expiry and can be consumed once. From loopback, setup without the token is
+also accepted until an admin exists. After an admin exists, setup always returns `409`.
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once. → `201` Admin |
+| POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the session cookie. → `200` `{admin,session,csrf_token}` |
+| POST | `/auth/logout` | — | Revoke the current session and clear the cookie |
+| POST | `/auth/logout-all` | — | Revoke all sessions for the admin |
+| GET | `/auth/session` | — | Current admin plus `csrf_token` for cookie mutations |
+| POST | `/auth/password` | `{"current_password":"…","new_password":"…"}` | Session-scoped password change; revokes every session and API token |
+| POST | `/auth/tokens` | `{"name":"cli","expires_at":"2026-01-01T00:00:00Z"}` | Create a named full-admin token; `expires_at` optional (or `expires_in` seconds). Raw token is returned once. → `201` |
+| GET | `/auth/tokens` | — | `{"tokens":[...]}` without token hashes or raw values |
+| DELETE | `/auth/tokens/{id}` | — | Revoke a token |
+| POST | `/auth/tokens/{id}/revoke` | — | Revoke a token |
+
+`/tokens` aliases the token collection. API token responses expose metadata (`id`, `name`,
+`scope`, `prefix`, `created_at`, optional `expires_at`, `last_used_at`) and the raw secret
+only in the create response. Tokens are stored hashed, revocable, optionally expiring, and
+track last use.
+
+Sessions expire after 7 days idle and 30 days absolute. The cookie is
+`HttpOnly; Secure; SameSite=Lax`, scoped to the configured cookie domain. Local password
+reset is `flotillad reset-password <new-password>` (or `FLOTILLA_RESET_PASSWORD`) and revokes
+all sessions and tokens. Login, setup, and failed Bearer-token attempts are rate-limited; the
+limit returns `429` with the standard error envelope.
+
+The API listener also serves a minimal public `GET /login` page. It posts to `POST /login`,
+sets the session cookie, and redirects to the configured Console origin. CORS uses the exact
+origin allowlist from config with credentials enabled.
+
+---
 
 ## Projects
 
@@ -133,6 +177,9 @@ curl -s -N http://127.0.0.1:8099/api/v1/services/$SID/logs
 ---
 
 ## End-to-end walkthrough (copy-paste)
+
+Set `TOKEN` from `POST /auth/tokens` (or the setup/login flow) and add
+`-H "Authorization: Bearer $TOKEN"` to each request below.
 
 ```bash
 API=http://127.0.0.1:8099/api/v1
