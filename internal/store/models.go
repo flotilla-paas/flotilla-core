@@ -14,6 +14,7 @@ type EnvVarID string
 type DomainID string
 type AttachmentID string
 type EventID string
+type BackupID string
 type EngineType string
 
 const (
@@ -21,6 +22,7 @@ const (
 	EnginePostgresql EngineType = "postgresql"
 	EngineRedis      EngineType = "redis"
 	EngineMySQL      EngineType = "mysql"
+	EngineMariaDB    EngineType = "mariadb"
 )
 
 type EventKind string
@@ -106,7 +108,8 @@ type Service struct {
 	DesiredReleaseID ReleaseID `json:"desired_release_id,omitempty"`
 	ActiveReleaseID  ReleaseID `json:"active_release_id,omitempty"`
 
-	Engine EngineType `json:"engine,omitempty"`
+	Engine   EngineType `json:"engine,omitempty"`
+	DataPath string     `json:"data_path,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -133,6 +136,7 @@ type Release struct {
 	HealthPath          string              `json:"health_path"`
 	Replicas            int                 `json:"replicas"`
 	Engine              EngineType          `json:"engine,omitempty"`
+	DataPath            string              `json:"data_path,omitempty"`
 	Status              ReleaseStatus       `json:"status"`
 	Message             string              `json:"message,omitempty"`
 	EnvSnapshot         string              `json:"-"`
@@ -260,6 +264,7 @@ type IdempotencyKey string
 
 type Operation struct {
 	ID                lifecycle.OperationID     `json:"id"`
+	BackupID          BackupID                  `json:"backup_id,omitempty"`
 	ServiceID         ServiceID                 `json:"service_id"`
 	ProjectID         ProjectID                 `json:"project_id"`
 	EnvironmentID     EnvironmentID             `json:"environment_id"`
@@ -329,6 +334,14 @@ type WebhookDelivery struct {
 	DedupeKey   WebhookDedupeKey      `json:"dedupe_key"`
 	OperationID lifecycle.OperationID `json:"operation_id"`
 	CreatedAt   time.Time             `json:"created_at"`
+}
+
+type Backup struct {
+	ID        BackupID  `json:"id"`
+	ServiceID ServiceID `json:"service_id"`
+	Filename  string    `json:"filename"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type PendingWebhookDeploy struct {

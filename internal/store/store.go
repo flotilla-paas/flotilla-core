@@ -62,6 +62,11 @@ type Store interface {
 	ListAttachments(ctx context.Context, serviceID ServiceID) ([]*Attachment, error)
 	DeleteAttachment(ctx context.Context, id AttachmentID) error
 
+	CreateBackup(ctx context.Context, b *Backup) error
+	GetBackup(ctx context.Context, id BackupID) (*Backup, error)
+	ListBackups(ctx context.Context, serviceID ServiceID) ([]*Backup, error)
+	DeleteBackup(ctx context.Context, id BackupID) error
+
 	CreateEvent(ctx context.Context, e *DeployEvent) error
 	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
 

@@ -125,6 +125,7 @@ var migrations = []migration{
 	{version: 7, up: migrateWebhooks},
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
+	{version: 10, up: migratePersistenceBackups},
 }
 
 func migrate(db *sql.DB) error {
@@ -504,6 +505,29 @@ CREATE TABLE IF NOT EXISTS console_sessions (
   revoked_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_console_sessions_session ON console_sessions(session_id);
+`)
+	return err
+}
+
+func migratePersistenceBackups(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE services ADD COLUMN data_path TEXT`,
+		`ALTER TABLE releases ADD COLUMN data_path TEXT`,
+		`ALTER TABLE operations ADD COLUMN backup_id TEXT`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS backups (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC);
 `)
 	return err
 }

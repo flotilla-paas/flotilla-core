@@ -153,6 +153,15 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/services/{id}/logs", s.logs)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics/stream", s.metricsStream)
 
+	m.HandleFunc("POST /api/v1/services/{id}/backups", s.createServiceBackup)
+	m.HandleFunc("GET /api/v1/services/{id}/backups", s.listServiceBackups)
+	m.HandleFunc("POST /api/v1/backups", s.createBackup)
+	m.HandleFunc("GET /api/v1/backups", s.listBackups)
+	m.HandleFunc("GET /api/v1/backups/{id}", s.getBackup)
+	m.HandleFunc("GET /api/v1/backups/{id}/download", s.downloadBackup)
+	m.HandleFunc("DELETE /api/v1/backups/{id}", s.deleteBackup)
+	m.HandleFunc("POST /api/v1/backups/{id}/restore", s.restoreBackup)
+
 	m.HandleFunc("GET /api/v1/services/{id}/webhook", s.getWebhook)
 	m.HandleFunc("POST /api/v1/services/{id}/webhook/rotate", s.rotateWebhook)
 	m.HandleFunc("POST /api/v1/webhooks/git/{service}", s.gitWebhook)
@@ -667,6 +676,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		HealthPath    string            `json:"health_path"`
 		Replicas      int               `json:"replicas"`
 		Engine        store.EngineType  `json:"engine"`
+		DataPath      string            `json:"data_path"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
@@ -687,6 +697,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		HealthPath:    body.HealthPath,
 		Replicas:      body.Replicas,
 		Engine:        body.Engine,
+		DataPath:      body.DataPath,
 	}
 	sv, secret, err := s.ctrl.CreateServiceWithSecret(r.Context(), in)
 	if err != nil {
@@ -710,13 +721,15 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Image         *string `json:"image"`
-		RepoURL       *string `json:"repo_url"`
-		GitRef        *string `json:"git_ref"`
-		BuildPath     *string `json:"build_path"`
-		StartCmd      *string `json:"start_cmd"`
-		ContainerPort *int    `json:"container_port"`
-		HealthPath    *string `json:"health_path"`
+		Image         *string           `json:"image"`
+		RepoURL       *string           `json:"repo_url"`
+		GitRef        *string           `json:"git_ref"`
+		BuildPath     *string           `json:"build_path"`
+		StartCmd      *string           `json:"start_cmd"`
+		ContainerPort *int              `json:"container_port"`
+		HealthPath    *string           `json:"health_path"`
+		Engine        *store.EngineType `json:"engine"`
+		DataPath      *string           `json:"data_path"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
@@ -730,6 +743,8 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 		StartCmd:      body.StartCmd,
 		ContainerPort: body.ContainerPort,
 		HealthPath:    body.HealthPath,
+		Engine:        body.Engine,
+		DataPath:      body.DataPath,
 	})
 	if err != nil {
 		s.fail(w, r, err)

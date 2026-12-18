@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/build"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
+	"github.com/flotilla-paas/flotilla-core/internal/persistence"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -39,6 +41,7 @@ var operationSpecs = map[lifecycle.OperationKind]operationSpec{
 	lifecycle.OperationRestart:      {eventKind: lifecycle.EventRestart, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageStartup, lifecycle.StageHealthGate, lifecycle.StageBackendCommit, lifecycle.StageDrain, lifecycle.StageCleanup}},
 	lifecycle.OperationScale:        {eventKind: lifecycle.EventScale, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageBackendCommit, lifecycle.StageCleanup}},
 	lifecycle.OperationDestroy:      {eventKind: lifecycle.EventDestroy, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageDestroy, lifecycle.StageCleanup}},
+	lifecycle.OperationRestore:      {eventKind: lifecycle.EventRestore, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageStartup, lifecycle.StageCleanup}},
 }
 
 func eventKindForAction(action lifecycle.OperationKind) lifecycle.EventKind {
@@ -70,6 +73,7 @@ func toLifecycleOperation(op *store.Operation) *lifecycle.Operation {
 	}
 	return &lifecycle.Operation{
 		ID:              op.ID,
+		BackupID:        lifecycle.BackupID(op.BackupID),
 		Action:          op.Kind,
 		Status:          op.Status,
 		Progress:        progress,
@@ -135,6 +139,7 @@ func (c *Controller) lifecycleState(ctx context.Context, sv *store.Service, curr
 
 func (c *Controller) persistOperation(base *store.Operation, op *lifecycle.Operation, now time.Time) *store.Operation {
 	next := *base
+	next.BackupID = store.BackupID(op.BackupID)
 	next.Kind = op.Action
 	next.Status = op.Status
 	next.Stage = op.Progress.Stage
@@ -688,6 +693,9 @@ func (c *Controller) StartDestroy(ctx context.Context, serviceID store.ServiceID
 	if err != nil {
 		return nil, err
 	}
+	if sv.Type == store.TypeDatabase && !purgeData {
+		return nil, fmt.Errorf("%w: database destroy requires purge_data=true", ErrValidation)
+	}
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, err
@@ -979,6 +987,8 @@ func deployEventKindForOperation(kind lifecycle.OperationKind) (store.EventKind,
 		return store.EventRollback, true
 	case lifecycle.OperationDestroy:
 		return store.EventDestroy, true
+	case lifecycle.OperationRestore:
+		return store.EventRestart, true
 	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
 		return store.EventRestart, true
 	default:
@@ -996,6 +1006,8 @@ func operationSuccessMessage(op *store.Operation) string {
 		return "rolled back"
 	case lifecycle.OperationDestroy:
 		return "destroyed"
+	case lifecycle.OperationRestore:
+		return "restored"
 	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
 		return "config applied"
 	default:
@@ -1046,6 +1058,9 @@ func (c *Controller) runStageEffect(ctx context.Context, op *store.Operation, st
 	case lifecycle.StageBuild:
 		return c.performBuild(ctx, op)
 	case lifecycle.StageStartup:
+		if op.Kind == lifecycle.OperationRestore {
+			return c.performRestore(ctx, op)
+		}
 		return nil
 	case lifecycle.StageHealthGate:
 		return c.performConverge(ctx, op)
@@ -1260,7 +1275,24 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !operationStatusActive(current.Status) {
 		return errOperationStopped
 	}
-	return c.be.Destroy(ctx, op.ServiceID)
+	if err := c.be.Destroy(ctx, op.ServiceID); err != nil {
+		return err
+	}
+	if !op.PurgeData {
+		return nil
+	}
+	sv, err := c.st.GetService(ctx, op.ServiceID)
+	if err == nil && sv.Type != store.TypeDatabase {
+		return nil
+	}
+	volumes, ok := c.be.(backend.VolumeBackend)
+	if !ok {
+		return nil
+	}
+	return volumes.DeleteVolume(ctx, backend.VolumeSpec{
+		ServiceID: op.ServiceID,
+		Name:      persistence.VolumeName(op.ServiceID),
+	})
 }
 
 func (c *Controller) failOperation(ctx context.Context, opID lifecycle.OperationID, reason lifecycle.FailureReason, message string) {
@@ -1378,6 +1410,7 @@ func (c *Controller) compensateFailedLocked(ctx context.Context, sv *store.Servi
 		if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
 			c.clearFailedRelease(ctx, sv, rel)
 		}
+	case lifecycle.OperationRestore:
 	case lifecycle.OperationDestroy, lifecycle.OperationCancel, lifecycle.OperationRetry:
 	}
 }
@@ -1483,6 +1516,7 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
 			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
 		}
+	case lifecycle.OperationRestore:
 	case lifecycle.OperationRollback, lifecycle.OperationConfigChange, lifecycle.OperationRestart:
 		if updated.TargetReleaseID != "" {
 			rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID)

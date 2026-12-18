@@ -25,6 +25,7 @@ type Intent struct {
 	Network         string
 	ContainerPort   int
 	HealthPath      string
+	DataPath        string
 	Command         []string
 	Hostnames       []string
 }
@@ -62,6 +63,19 @@ type ReplicaStats struct {
 	CPUPercent    float64     `json:"cpu_percent"`
 	MemUsedBytes  uint64      `json:"mem_used_bytes"`
 	MemLimitBytes uint64      `json:"mem_limit_bytes"`
+}
+
+type VolumeSpec struct {
+	ServiceID store.ServiceID
+	Name      string
+	DataPath  string
+	Image     string
+}
+
+type VolumeBackend interface {
+	ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
+	RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
+	DeleteVolume(ctx context.Context, spec VolumeSpec) error
 }
 
 type Backend interface {

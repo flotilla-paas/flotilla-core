@@ -99,6 +99,7 @@ func main() {
 	bld := build.New()
 	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
 	ctrl.SetPublicSuffix(cfg.PublicSuffix)
+	ctrl.SetBackupsDir(cfg.BackupsDir)
 	db.SetIntentResolver(ctrl.ResolveIntent)
 	if err := ctrl.RecoverInterrupted(context.Background()); err != nil {
 		logf("recover interrupted releases: %v", err)

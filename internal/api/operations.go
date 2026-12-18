@@ -147,7 +147,19 @@ func (s *Server) destroyService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Query().Get("purge_data") == "true" {
+		body.PurgeData = true
+	}
 	sid := store.ServiceID(r.PathValue("id"))
+	sv, err := s.ctrl.Store().GetService(r.Context(), sid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if sv.Type == store.TypeDatabase && !body.PurgeData {
+		writeErr(w, r, http.StatusBadRequest, codeValidation, "database destroy requires purge_data=true", nil)
+		return
+	}
 	fp := requestFingerprint("destroy", string(sid), strconv.FormatBool(body.PurgeData))
 	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
 		return s.ctrl.StartDestroy(ctx, sid, body.PurgeData, opts)
