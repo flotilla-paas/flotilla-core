@@ -30,6 +30,7 @@ const (
 	labelSlug     = "flotilla.slug"
 	labelRelease  = "flotilla.release"
 	labelProject  = "flotilla.project"
+	labelEnv      = "flotilla.environment"
 	labelPort     = "flotilla.port"
 	labelHealth   = "flotilla.health"
 	labelHosts    = "flotilla.hostnames"
@@ -138,6 +139,7 @@ func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, 
 		labelSlug:    in.ServiceSlug,
 		labelRelease: string(in.ReleaseID),
 		labelProject: string(in.ProjectID),
+		labelEnv:     string(in.EnvironmentID),
 		labelPort:    strconv.Itoa(in.ContainerPort),
 		labelHealth:  in.HealthPath,
 		labelHosts:   strings.Join(in.Hostnames, ","),

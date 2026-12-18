@@ -3,6 +3,7 @@ package store
 import "time"
 
 type ProjectID string
+type EnvironmentID string
 type ServiceID string
 type ReleaseID string
 type EnvVarID string
@@ -70,12 +71,22 @@ type Project struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type Environment struct {
+	ID        EnvironmentID `json:"id"`
+	ProjectID ProjectID     `json:"project_id"`
+	Name      string        `json:"name"`
+	Slug      string        `json:"slug"`
+	Network   string        `json:"network"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
 type Service struct {
-	ID        ServiceID   `json:"id"`
-	ProjectID ProjectID   `json:"project_id"`
-	Name      string      `json:"name"`
-	Slug      string      `json:"slug"`
-	Type      ServiceType `json:"type"`
+	ID            ServiceID     `json:"id"`
+	ProjectID     ProjectID     `json:"project_id"`
+	EnvironmentID EnvironmentID `json:"environment_id"`
+	Name          string        `json:"name"`
+	Slug          string        `json:"slug"`
+	Type          ServiceType   `json:"type"`
 
 	Source    SourceType `json:"source"`
 	Image     string     `json:"image,omitempty"`

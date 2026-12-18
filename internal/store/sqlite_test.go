@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -30,8 +31,12 @@ func seedService(t *testing.T, st *SQLiteStore) (*Project, *Service) {
 	if err := st.CreateProject(ctx, p); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
+	env := &Environment{ID: "env_1", ProjectID: p.ID, Name: "Production", Slug: "production", Network: p.Network, CreatedAt: now}
+	if err := st.CreateEnvironment(ctx, env); err != nil {
+		t.Fatalf("create environment: %v", err)
+	}
 	sv := &Service{
-		ID: "svc_1", ProjectID: p.ID, Name: "Web", Slug: "web", Type: TypeWeb, Source: SourceImage,
+		ID: "svc_1", ProjectID: p.ID, EnvironmentID: env.ID, Name: "Web", Slug: "web", Type: TypeWeb, Source: SourceImage,
 		Image: "busybox:latest", ContainerPort: 80, HealthPath: "/", Replicas: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := st.CreateService(ctx, sv); err != nil {
@@ -146,5 +151,171 @@ func TestCommitRollbackReplacesEnvAndStatuses(t *testing.T) {
 	}
 	if len(envs) != 1 || envs[0].Key != "NEW" {
 		t.Fatalf("env changed after failed rollback: %+v", envs)
+	}
+}
+
+func TestLegacyV0MigrationCreatesProductionEnvironment(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy: %v", err)
+	}
+	if _, err := db.Exec(v0Schema); err != nil {
+		t.Fatalf("legacy schema: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	stmts := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO projects (id,name,slug,network,created_at) VALUES (?,?,?,?,?)`, []any{"prj_old", "Old", "old", "flotilla-old", now}},
+		{`INSERT INTO services (id,project_id,name,slug,type,source,image,container_port,health_path,replicas,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, []any{"svc_old", "prj_old", "Web", "web", "web", "image", "busybox:latest", 80, "/", 1, now, now}},
+		{`INSERT INTO releases (id,service_id,image,source,status,created_at) VALUES (?,?,?,?,?,?)`, []any{"rel_old", "svc_old", "busybox:latest", "image", "active", now}},
+		{`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)`, []any{"env_old", "svc_old", "KEY", "sealed", 1, now}},
+		{`INSERT INTO domains (id,service_id,hostname,managed,created_at) VALUES (?,?,?,?,?)`, []any{"dom_old", "svc_old", "web.example.com", 1, now}},
+		{`INSERT INTO deploy_events (id,service_id,release_id,kind,status,created_at) VALUES (?,?,?,?,?,?)`, []any{"evt_old", "svc_old", "rel_old", "deploy", "succeeded", now}},
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt.query, stmt.args...); err != nil {
+			t.Fatalf("seed legacy %q: %v", stmt.query, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close legacy: %v", err)
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open migrated: %v", err)
+	}
+	envs, err := st.ListEnvironments(ctx, "prj_old")
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	if len(envs) != 1 || envs[0].Slug != "production" || envs[0].Network != "flotilla-old" {
+		t.Fatalf("migrated environments = %+v", envs)
+	}
+	sv, err := st.GetService(ctx, "svc_old")
+	if err != nil {
+		t.Fatalf("get migrated service: %v", err)
+	}
+	if sv.EnvironmentID != envs[0].ID || sv.ProjectID != "prj_old" {
+		t.Fatalf("migrated service = %+v", sv)
+	}
+	if rel, err := st.GetRelease(ctx, "rel_old"); err != nil || rel.ServiceID != "svc_old" {
+		t.Fatalf("migrated release = %+v err=%v", rel, err)
+	}
+	if vars, err := st.ListEnvVars(ctx, "svc_old"); err != nil || len(vars) != 1 || vars[0].Key != "KEY" {
+		t.Fatalf("migrated env vars = %+v err=%v", vars, err)
+	}
+	if domains, err := st.ListDomains(ctx, "svc_old"); err != nil || len(domains) != 1 || domains[0].Hostname != "web.example.com" {
+		t.Fatalf("migrated domains = %+v err=%v", domains, err)
+	}
+	if events, err := st.ListEvents(ctx, "svc_old", 10); err != nil || len(events) != 1 || events[0].ID != "evt_old" {
+		t.Fatalf("migrated events = %+v err=%v", events, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close migrated: %v", err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen migrated: %v", err)
+	}
+	defer func() {
+		if err := again.Close(); err != nil {
+			t.Errorf("close reopened: %v", err)
+		}
+	}()
+	if got, err := again.GetService(ctx, "svc_old"); err != nil || got.EnvironmentID != envs[0].ID {
+		t.Fatalf("reopened service = %+v err=%v", got, err)
+	}
+	if got, err := again.ListEnvironments(ctx, "prj_old"); err != nil || len(got) != 1 {
+		t.Fatalf("reopened environments = %+v err=%v", got, err)
+	}
+}
+
+func TestEnvironmentScopedUniqueness(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	p := &Project{ID: "prj_a", Name: "A", Slug: "a", Network: "flotilla-a", CreatedAt: now}
+	if err := st.CreateProject(ctx, p); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if err := st.CreateProject(ctx, &Project{ID: "prj_dup", Name: "A2", Slug: "a", Network: "flotilla-a2", CreatedAt: now}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate project slug error = %v", err)
+	}
+	prod := &Environment{ID: "env_prod", ProjectID: p.ID, Name: "Production", Slug: "production", Network: "flotilla-a-prod", CreatedAt: now}
+	stage := &Environment{ID: "env_stage", ProjectID: p.ID, Name: "Staging", Slug: "staging", Network: "flotilla-a-stage", CreatedAt: now}
+	for _, env := range []*Environment{prod, stage} {
+		if err := st.CreateEnvironment(ctx, env); err != nil {
+			t.Fatalf("create environment %s: %v", env.Slug, err)
+		}
+	}
+	if err := st.CreateEnvironment(ctx, &Environment{ID: "env_dup", ProjectID: p.ID, Name: "Staging", Slug: "staging", Network: "flotilla-a-dup", CreatedAt: now}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate environment slug error = %v", err)
+	}
+	p2 := &Project{ID: "prj_b", Name: "B", Slug: "b", Network: "flotilla-b", CreatedAt: now}
+	if err := st.CreateProject(ctx, p2); err != nil {
+		t.Fatalf("create second project: %v", err)
+	}
+	if err := st.CreateEnvironment(ctx, &Environment{ID: "env_b", ProjectID: p2.ID, Name: "Staging", Slug: "staging", Network: "flotilla-b-stage", CreatedAt: now}); err != nil {
+		t.Fatalf("same environment slug in another project: %v", err)
+	}
+	svc := func(ref string, env *Environment) *Service {
+		return &Service{ID: ServiceID(ref), ProjectID: p.ID, EnvironmentID: env.ID, Name: "Web", Slug: "web", Type: TypeWeb, Source: SourceImage, Image: "busybox", ContainerPort: 80, HealthPath: "/", Replicas: 1, CreatedAt: now, UpdatedAt: now}
+	}
+	if err := st.CreateService(ctx, svc("svc_prod", prod)); err != nil {
+		t.Fatalf("create production service: %v", err)
+	}
+	if err := st.CreateService(ctx, svc("svc_stage", stage)); err != nil {
+		t.Fatalf("same service slug in another environment: %v", err)
+	}
+	if err := st.CreateService(ctx, svc("svc_dup", stage)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate service slug error = %v", err)
+	}
+	prodSvcs, err := st.ListServicesByEnvironment(ctx, prod.ID)
+	if err != nil || len(prodSvcs) != 1 || prodSvcs[0].ID != "svc_prod" {
+		t.Fatalf("production services = %+v err=%v", prodSvcs, err)
+	}
+	stageSvcs, err := st.ListServicesByEnvironment(ctx, stage.ID)
+	if err != nil || len(stageSvcs) != 1 || stageSvcs[0].ID != "svc_stage" {
+		t.Fatalf("staging services = %+v err=%v", stageSvcs, err)
+	}
+}
+
+func TestAttachmentEnvironmentIsolation(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	p := &Project{ID: "prj_iso", Name: "Iso", Slug: "iso", Network: "flotilla-iso", CreatedAt: now}
+	if err := st.CreateProject(ctx, p); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	prod := &Environment{ID: "env_iso_prod", ProjectID: p.ID, Name: "Production", Slug: "production", Network: "flotilla-iso-prod", CreatedAt: now}
+	stage := &Environment{ID: "env_iso_stage", ProjectID: p.ID, Name: "Staging", Slug: "staging", Network: "flotilla-iso-stage", CreatedAt: now}
+	for _, env := range []*Environment{prod, stage} {
+		if err := st.CreateEnvironment(ctx, env); err != nil {
+			t.Fatalf("create environment: %v", err)
+		}
+	}
+	web := &Service{ID: "svc_iso_web", ProjectID: p.ID, EnvironmentID: prod.ID, Name: "Web", Slug: "web", Type: TypeWeb, Source: SourceImage, Image: "busybox", ContainerPort: 80, HealthPath: "/", Replicas: 1, CreatedAt: now, UpdatedAt: now}
+	db := &Service{ID: "svc_iso_db", ProjectID: p.ID, EnvironmentID: stage.ID, Name: "DB", Slug: "db", Type: TypeDatabase, Engine: EngineRedis, Source: SourceImage, Image: "redis", ContainerPort: 6379, HealthPath: "/", Replicas: 1, CreatedAt: now, UpdatedAt: now}
+	for _, svc := range []*Service{web, db} {
+		if err := st.CreateService(ctx, svc); err != nil {
+			t.Fatalf("create service: %v", err)
+		}
+	}
+	if err := st.CreateAttachment(ctx, &Attachment{ID: "att_cross", ServiceID: web.ID, ProviderID: db.ID, EnvKey: "REDIS_URL", CreatedAt: now}); !errors.Is(err, ErrEnvironmentMismatch) {
+		t.Fatalf("cross environment attachment error = %v", err)
+	}
+	peer := &Service{ID: "svc_iso_peer", ProjectID: p.ID, EnvironmentID: prod.ID, Name: "Cache", Slug: "cache", Type: TypeDatabase, Engine: EngineRedis, Source: SourceImage, Image: "redis", ContainerPort: 6379, HealthPath: "/", Replicas: 1, CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateService(ctx, peer); err != nil {
+		t.Fatalf("create peer service: %v", err)
+	}
+	if err := st.CreateAttachment(ctx, &Attachment{ID: "att_same", ServiceID: web.ID, ProviderID: peer.ID, EnvKey: "REDIS_URL", CreatedAt: now}); err != nil {
+		t.Fatalf("same environment attachment: %v", err)
 	}
 }

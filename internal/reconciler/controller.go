@@ -37,6 +37,8 @@ type Controller struct {
 
 var ErrValidation = errors.New("validation")
 
+var ErrConflict = store.ErrConflict
+
 func NewController(st store.Store, be backend.Backend, bld *build.Builder, sealer *crypto.Sealer, ng *router.NginxManager, ingress *router.Ingress, logf func(string, ...any)) *Controller {
 	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, publicSuffix: "flotilla.local"}
 	return c
@@ -94,10 +96,38 @@ func Slugify(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+func validateSlug(slug string) error {
+	if slug == "" || len(slug) > 63 {
+		return fmt.Errorf("%w: slug must be between 1 and 63 characters", ErrValidation)
+	}
+	if slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return fmt.Errorf("%w: slug must not start or end with a hyphen", ErrValidation)
+	}
+	for _, r := range slug {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			continue
+		}
+		return fmt.Errorf("%w: slug must be lowercase DNS-safe", ErrValidation)
+	}
+	return nil
+}
+
+func environmentNetwork(projectSlug, envSlug string, id store.EnvironmentID) string {
+	suffix := strings.TrimPrefix(string(id), "env_")
+	if len(suffix) > 8 {
+		suffix = suffix[:8]
+	}
+	base := "flotilla-" + projectSlug + "-" + envSlug
+	if len(base) > 54 {
+		base = base[:54]
+	}
+	return strings.Trim(base, "-") + "-" + suffix
+}
+
 func (c *Controller) CreateProject(ctx context.Context, name string) (*store.Project, error) {
 	slug := Slugify(name)
-	if slug == "" {
-		return nil, fmt.Errorf("invalid project name")
+	if err := validateSlug(slug); err != nil {
+		return nil, fmt.Errorf("%w: invalid project name", ErrValidation)
 	}
 	p := &store.Project{
 		ID:        store.ProjectID(NewID("prj")),
@@ -109,11 +139,88 @@ func (c *Controller) CreateProject(ctx context.Context, name string) (*store.Pro
 	if err := c.st.CreateProject(ctx, p); err != nil {
 		return nil, err
 	}
+	if _, err := c.createEnvironment(ctx, p, "Production", "production"); err != nil {
+		if derr := c.st.DeleteProject(ctx, p.ID); derr != nil {
+			c.logf("rollback project %s: %v", p.ID, derr)
+		}
+		return nil, err
+	}
 	return p, nil
+}
+
+func (c *Controller) UpdateProject(ctx context.Context, id store.ProjectID, name string) (*store.Project, error) {
+	p, err := c.st.GetProject(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(name) != "" {
+		p.Name = name
+	}
+	if err := c.st.UpdateProject(ctx, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (c *Controller) createEnvironment(ctx context.Context, p *store.Project, name, slug string) (*store.Environment, error) {
+	if err := validateSlug(slug); err != nil {
+		return nil, fmt.Errorf("%w: invalid environment name", ErrValidation)
+	}
+	id := store.EnvironmentID(NewID("env"))
+	e := &store.Environment{
+		ID:        id,
+		ProjectID: p.ID,
+		Name:      name,
+		Slug:      slug,
+		Network:   environmentNetwork(p.Slug, slug, id),
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := c.st.CreateEnvironment(ctx, e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (c *Controller) CreateEnvironment(ctx context.Context, projectID store.ProjectID, name string) (*store.Environment, error) {
+	p, err := c.st.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	slug := Slugify(name)
+	if slug == "production" {
+		return nil, fmt.Errorf("%w: production environment already exists", ErrConflict)
+	}
+	return c.createEnvironment(ctx, p, name, slug)
+}
+
+func (c *Controller) UpdateEnvironment(ctx context.Context, id store.EnvironmentID, name string) (*store.Environment, error) {
+	e, err := c.st.GetEnvironment(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(name) != "" {
+		e.Name = name
+	}
+	if err := c.st.UpdateEnvironment(ctx, e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (c *Controller) DeleteEnvironment(ctx context.Context, id store.EnvironmentID) error {
+	e, err := c.st.GetEnvironment(ctx, id)
+	if err != nil {
+		return err
+	}
+	if e.Slug == "production" {
+		return fmt.Errorf("%w: production environment cannot be deleted", ErrValidation)
+	}
+	return c.st.DeleteEnvironment(ctx, id)
 }
 
 type CreateServiceInput struct {
 	ProjectID     store.ProjectID
+	EnvironmentID store.EnvironmentID
 	Name          string
 	Type          store.ServiceType
 	Source        store.SourceType
@@ -129,11 +236,35 @@ type CreateServiceInput struct {
 }
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
+	var env *store.Environment
+	if in.EnvironmentID == "" {
+		if in.ProjectID == "" {
+			return nil, fmt.Errorf("%w: environment is required", ErrValidation)
+		}
+		found, err := c.st.GetEnvironmentBySlug(ctx, in.ProjectID, "production")
+		if err != nil {
+			return nil, fmt.Errorf("environment: %w", err)
+		}
+		env = found
+		in.EnvironmentID = env.ID
+	} else {
+		found, err := c.st.GetEnvironment(ctx, in.EnvironmentID)
+		if err != nil {
+			return nil, fmt.Errorf("environment: %w", err)
+		}
+		env = found
+	}
+	if in.ProjectID == "" {
+		in.ProjectID = env.ProjectID
+	}
+	if env.ProjectID != in.ProjectID {
+		return nil, fmt.Errorf("%w: environment does not belong to project", ErrValidation)
+	}
 	if _, err := c.st.GetProject(ctx, in.ProjectID); err != nil {
 		return nil, fmt.Errorf("project: %w", err)
 	}
 	slug := Slugify(in.Name)
-	if slug == "" || len(slug) > 63 {
+	if err := validateSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: invalid service name", ErrValidation)
 	}
 	if in.Type == "" {
@@ -161,6 +292,7 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 	sv := &store.Service{
 		ID:            store.ServiceID(NewID("svc")),
 		ProjectID:     in.ProjectID,
+		EnvironmentID: in.EnvironmentID,
 		Name:          in.Name,
 		Slug:          slug,
 		Type:          in.Type,
@@ -528,6 +660,13 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 	if err != nil {
 		return backend.Intent{}, err
 	}
+	environment, err := c.st.GetEnvironment(ctx, sv.EnvironmentID)
+	if err != nil {
+		return backend.Intent{}, err
+	}
+	if environment.ProjectID != sv.ProjectID {
+		return backend.Intent{}, fmt.Errorf("%w: environment does not belong to project", ErrValidation)
+	}
 	hosts, err := c.hostnames(ctx, sv.ID)
 	if err != nil {
 		return backend.Intent{}, err
@@ -537,19 +676,21 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 		cmd = []string{"sh", "-c", sv.StartCmd}
 	}
 	return backend.Intent{
-		ServiceID:     sv.ID,
-		ProjectID:     sv.ProjectID,
-		ServiceSlug:   sv.Slug,
-		ProjectSlug:   p.Slug,
-		ReleaseID:     rel.ID,
-		Image:         rel.Image,
-		Replicas:      sv.Replicas,
-		Env:           env,
-		Network:       p.Network,
-		ContainerPort: sv.ContainerPort,
-		HealthPath:    sv.HealthPath,
-		Command:       cmd,
-		Hostnames:     hosts,
+		ServiceID:       sv.ID,
+		ProjectID:       sv.ProjectID,
+		EnvironmentID:   sv.EnvironmentID,
+		ServiceSlug:     sv.Slug,
+		ProjectSlug:     p.Slug,
+		EnvironmentSlug: environment.Slug,
+		ReleaseID:       rel.ID,
+		Image:           rel.Image,
+		Replicas:        sv.Replicas,
+		Env:             env,
+		Network:         environment.Network,
+		ContainerPort:   sv.ContainerPort,
+		HealthPath:      sv.HealthPath,
+		Command:         cmd,
+		Hostnames:       hosts,
 	}, nil
 }
 
@@ -634,6 +775,9 @@ func (c *Controller) applyAttachments(ctx context.Context, sv *store.Service, en
 		if err != nil {
 			return fmt.Errorf("attachment %s provider: %w", a.ID, err)
 		}
+		if provider.EnvironmentID != sv.EnvironmentID {
+			return fmt.Errorf("%w: attachment %s crosses environments", ErrValidation, a.ID)
+		}
 		conn, err := c.connectionString(ctx, provider)
 		if err != nil {
 			return fmt.Errorf("attachment %s connection string: %w", a.ID, err)
@@ -680,11 +824,16 @@ func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, prov
 	if serviceID == providerID {
 		return fmt.Errorf("%w: service cannot attach to itself", ErrValidation)
 	}
-	if _, err := c.st.GetService(ctx, serviceID); err != nil {
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
 		return fmt.Errorf("service: %w", err)
 	}
-	if _, err := c.st.GetService(ctx, providerID); err != nil {
+	provider, err := c.st.GetService(ctx, providerID)
+	if err != nil {
 		return fmt.Errorf("provider: %w", err)
+	}
+	if sv.EnvironmentID != provider.EnvironmentID {
+		return fmt.Errorf("%w: attachment must stay within an environment", ErrValidation)
 	}
 	if strings.TrimSpace(envKey) == "" || strings.ContainsAny(envKey, "= \t\r\n") {
 		return fmt.Errorf("%w: invalid env_key", ErrValidation)

@@ -11,19 +11,21 @@ type ContainerID string
 type ReplicaStatus string
 
 type Intent struct {
-	ServiceID     store.ServiceID
-	ProjectID     store.ProjectID
-	ServiceSlug   string
-	ProjectSlug   string
-	ReleaseID     store.ReleaseID
-	Image         string
-	Replicas      int
-	Env           map[string]string
-	Network       string
-	ContainerPort int
-	HealthPath    string
-	Command       []string
-	Hostnames     []string
+	ServiceID       store.ServiceID
+	ProjectID       store.ProjectID
+	EnvironmentID   store.EnvironmentID
+	ServiceSlug     string
+	ProjectSlug     string
+	EnvironmentSlug string
+	ReleaseID       store.ReleaseID
+	Image           string
+	Replicas        int
+	Env             map[string]string
+	Network         string
+	ContainerPort   int
+	HealthPath      string
+	Command         []string
+	Hostnames       []string
 }
 
 type ReplicaState struct {

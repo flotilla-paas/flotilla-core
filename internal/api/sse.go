@@ -57,7 +57,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") != "false"
 	f, ok := sseHeaders(w)
 	if !ok {
-		writeErr(w, 500, "streaming unsupported")
+		writeErr(w, r, http.StatusInternalServerError, codeInternal, "streaming unsupported", nil)
 		return
 	}
 	rc, err := s.ctrl.Backend().Logs(r.Context(), store.ServiceID(r.PathValue("id")), follow)
@@ -86,7 +86,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
 	f, ok := sseHeaders(w)
 	if !ok {
-		writeErr(w, 500, "streaming unsupported")
+		writeErr(w, r, http.StatusInternalServerError, codeInternal, "streaming unsupported", nil)
 		return
 	}
 	id := store.ServiceID(r.PathValue("id"))
@@ -126,7 +126,7 @@ func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildLog(w http.ResponseWriter, r *http.Request) {
 	f, ok := sseHeaders(w)
 	if !ok {
-		writeErr(w, 500, "streaming unsupported")
+		writeErr(w, r, http.StatusInternalServerError, codeInternal, "streaming unsupported", nil)
 		return
 	}
 	id := r.PathValue("id")

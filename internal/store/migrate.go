@@ -1,0 +1,288 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"time"
+)
+
+const v0Schema = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  network TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  type TEXT NOT NULL,
+  source TEXT NOT NULL,
+  image TEXT,
+  repo_url TEXT,
+  git_ref TEXT,
+  build_path TEXT,
+  start_cmd TEXT,
+  container_port INTEGER NOT NULL DEFAULT 80,
+  health_path TEXT NOT NULL DEFAULT '/',
+  replicas INTEGER NOT NULL DEFAULT 1,
+  desired_release_id TEXT,
+  active_release_id TEXT,
+  engine TEXT,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL,
+  UNIQUE(project_id, slug)
+);
+CREATE TABLE IF NOT EXISTS releases (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  image TEXT NOT NULL,
+  source TEXT NOT NULL,
+  git_commit TEXT,
+  status TEXT NOT NULL,
+  message TEXT,
+  env_snapshot TEXT,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS env_vars (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  secret INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL,
+  UNIQUE(service_id, key)
+);
+CREATE TABLE IF NOT EXISTS domains (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  hostname TEXT NOT NULL UNIQUE,
+  managed INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  provider_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  env_key TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deploy_events (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  release_id TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  message TEXT,
+  created_at TIMESTAMP NOT NULL
+);
+`
+
+const v1ServicesSchema = `
+CREATE TABLE services_v1 (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  environment_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  type TEXT NOT NULL,
+  source TEXT NOT NULL,
+  image TEXT,
+  repo_url TEXT,
+  git_ref TEXT,
+  build_path TEXT,
+  start_cmd TEXT,
+  container_port INTEGER NOT NULL DEFAULT 80,
+  health_path TEXT NOT NULL DEFAULT '/',
+  replicas INTEGER NOT NULL DEFAULT 1,
+  desired_release_id TEXT,
+  active_release_id TEXT,
+  engine TEXT,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL,
+  UNIQUE(environment_id, slug)
+);
+`
+
+type migration struct {
+	version int
+	up      func(context.Context, *sql.Tx) error
+}
+
+var migrations = []migration{
+	{version: 1, up: migrateInitial},
+	{version: 2, up: migrateEnvironments},
+}
+
+func migrate(db *sql.DB) error {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at TIMESTAMP NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("migration table: %w", err)
+	}
+	var applied int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
+		return fmt.Errorf("migration count: %w", err)
+	}
+	if applied == 0 {
+		legacy, err := tableExists(db, "projects")
+		if err != nil {
+			return err
+		}
+		if legacy {
+			if _, err := db.Exec(`INSERT INTO schema_migrations (version,applied_at) VALUES (?,?)`, 1, time.Now().UTC()); err != nil {
+				return fmt.Errorf("mark legacy migration: %w", err)
+			}
+		}
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		return fmt.Errorf("disable foreign keys: %w", err)
+	}
+	for _, m := range migrations {
+		var exists int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&exists); err != nil {
+			return fmt.Errorf("migration %d state: %w", m.version, err)
+		}
+		if exists > 0 {
+			continue
+		}
+		if err := applyMigration(db, m); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		return fmt.Errorf("enable foreign keys: %w", err)
+	}
+	if err := foreignKeyCheck(db); err != nil {
+		return err
+	}
+	return nil
+}
+
+func applyMigration(db *sql.DB, m migration) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migration %d begin: %w", m.version, err)
+	}
+	ctx := context.Background()
+	if err := m.up(ctx, tx); err != nil {
+		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
+			return fmt.Errorf("migration %d: %w (rollback: %v)", m.version, err, rbErr)
+		}
+		return fmt.Errorf("migration %d: %w", m.version, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version,applied_at) VALUES (?,?)`, m.version, time.Now().UTC()); err != nil {
+		if rbErr := tx.Rollback(); rbErr != nil && rbErr != sql.ErrTxDone {
+			return fmt.Errorf("migration %d record: %w (rollback: %v)", m.version, err, rbErr)
+		}
+		return fmt.Errorf("migration %d record: %w", m.version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("migration %d commit: %w", m.version, err)
+	}
+	return nil
+}
+
+func migrateInitial(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, v0Schema)
+	return err
+}
+
+func migrateEnvironments(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS environments (
+		id TEXT PRIMARY KEY,
+		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		name TEXT NOT NULL,
+		slug TEXT NOT NULL,
+		network TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		UNIQUE(project_id, slug)
+	)`); err != nil {
+		return err
+	}
+	type projectRow struct {
+		ID        ProjectID
+		Network   string
+		CreatedAt time.Time
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,network,created_at FROM projects ORDER BY created_at`)
+	if err != nil {
+		return err
+	}
+	var projects []projectRow
+	for rows.Next() {
+		var p projectRow
+		if err := rows.Scan(&p.ID, &p.Network, &p.CreatedAt); err != nil {
+			if closeErr := rows.Close(); closeErr != nil {
+				return fmt.Errorf("%w (close: %v)", err, closeErr)
+			}
+			return err
+		}
+		projects = append(projects, p)
+	}
+	if err := rows.Err(); err != nil {
+		if closeErr := rows.Close(); closeErr != nil {
+			return fmt.Errorf("%w (close: %v)", err, closeErr)
+		}
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO environments (id,project_id,name,slug,network,created_at) VALUES (?,?,?,?,?,?)`,
+			migrationEnvironmentID(p.ID), p.ID, "Production", "production", p.Network, p.CreatedAt); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, v1ServicesSchema); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO services_v1
+		(id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at)
+		SELECT s.id,s.project_id,e.id,s.name,s.slug,s.type,s.source,s.image,s.repo_url,s.git_ref,s.build_path,s.start_cmd,s.container_port,s.health_path,s.replicas,s.desired_release_id,s.active_release_id,s.engine,s.created_at,s.updated_at
+		FROM services s JOIN environments e ON e.project_id=s.project_id AND e.slug='production'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE services`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE services_v1 RENAME TO services`); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_services_environment ON services(environment_id)`)
+	return err
+}
+
+func migrationEnvironmentID(pid ProjectID) EnvironmentID {
+	sum := sha256.Sum256([]byte(pid))
+	return EnvironmentID("env_" + hex.EncodeToString(sum[:8]))
+}
+
+func tableExists(db *sql.DB, name string) (bool, error) {
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&count); err != nil {
+		return false, fmt.Errorf("table check %s: %w", name, err)
+	}
+	return count > 0, nil
+}
+
+func foreignKeyCheck(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign key check: %w", err)
+	}
+	defer closeRows(rows)
+	if rows.Next() {
+		return fmt.Errorf("foreign key check failed")
+	}
+	return rows.Err()
+}

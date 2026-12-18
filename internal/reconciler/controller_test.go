@@ -14,18 +14,20 @@ import (
 )
 
 type fakeBackend struct {
-	reconcileCalls int
-	scaleCalls     int
-	destroyCalls   int
-	scaleIntent    backend.Intent
-	failReconcile  bool
-	failScale      bool
-	destroyErr     error
-	onReconcile    func()
+	reconcileCalls  int
+	scaleCalls      int
+	destroyCalls    int
+	scaleIntent     backend.Intent
+	reconcileIntent backend.Intent
+	failReconcile   bool
+	failScale       bool
+	destroyErr      error
+	onReconcile     func()
 }
 
 func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
 	f.reconcileCalls++
+	f.reconcileIntent = intent
 	if f.onReconcile != nil {
 		f.onReconcile()
 	}
@@ -91,12 +93,17 @@ func newTestService(t *testing.T, ctrl *Controller) *store.Service {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
 	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
-		ProjectID: p.ID,
-		Name:      "Web",
-		Type:      store.TypeWeb,
-		Source:    store.SourceImage,
-		Image:     "busybox:latest",
+		ProjectID:     p.ID,
+		EnvironmentID: envs[0].ID,
+		Name:          "Web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox:latest",
 	})
 	if err != nil {
 		t.Fatalf("create service: %v", err)
@@ -697,13 +704,18 @@ func TestLoopProcessesDatabaseServices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
 	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
-		ProjectID: p.ID,
-		Name:      "Cache",
-		Type:      store.TypeDatabase,
-		Source:    store.SourceImage,
-		Image:     "redis:7-alpine",
-		Engine:    "redis",
+		ProjectID:     p.ID,
+		EnvironmentID: envs[0].ID,
+		Name:          "Cache",
+		Type:          store.TypeDatabase,
+		Source:        store.SourceImage,
+		Image:         "redis:7-alpine",
+		Engine:        "redis",
 	})
 	if err != nil {
 		t.Fatalf("create service: %v", err)
@@ -725,12 +737,111 @@ func TestLoopProcessesDatabaseServices(t *testing.T) {
 	}
 }
 
+func TestEnvironmentScopedDeployUsesIsolatedNetwork(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Env Demo")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	prod := envs[0]
+	staging, err := ctrl.CreateEnvironment(ctx, p.ID, "Staging")
+	if err != nil {
+		t.Fatalf("create staging: %v", err)
+	}
+	if prod.Network == staging.Network {
+		t.Fatalf("environments share network %q", prod.Network)
+	}
+	prodSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: prod.ID,
+		Name:          "Web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox:latest",
+	})
+	if err != nil {
+		t.Fatalf("create production service: %v", err)
+	}
+	stagingSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: staging.ID,
+		Name:          "Web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox:latest",
+	})
+	if err != nil {
+		t.Fatalf("create staging service: %v", err)
+	}
+	if prodSvc.Slug != stagingSvc.Slug {
+		t.Fatalf("service slugs = %q/%q, want same slug in different environments", prodSvc.Slug, stagingSvc.Slug)
+	}
+	if _, err := ctrl.Deploy(ctx, prodSvc.ID); err != nil {
+		t.Fatalf("deploy production: %v", err)
+	}
+	prodIntent := be.reconcileIntent
+	if prodIntent.EnvironmentID != prod.ID || prodIntent.Network != prod.Network {
+		t.Fatalf("production intent = %+v", prodIntent)
+	}
+	if _, err := ctrl.Deploy(ctx, stagingSvc.ID); err != nil {
+		t.Fatalf("deploy staging: %v", err)
+	}
+	stagingIntent := be.reconcileIntent
+	if stagingIntent.EnvironmentID != staging.ID || stagingIntent.Network != staging.Network {
+		t.Fatalf("staging intent = %+v", stagingIntent)
+	}
+	if stagingIntent.Network == prodIntent.Network {
+		t.Fatalf("deploys share network %q", stagingIntent.Network)
+	}
+}
+
+func TestAttachRejectsCrossEnvironmentProvider(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Attach Demo")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	staging, err := ctrl.CreateEnvironment(ctx, p.ID, "Staging")
+	if err != nil {
+		t.Fatalf("create staging: %v", err)
+	}
+	web, err := ctrl.CreateService(ctx, CreateServiceInput{ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "Web", Type: store.TypeWeb, Source: store.SourceImage, Image: "busybox"})
+	if err != nil {
+		t.Fatalf("create web: %v", err)
+	}
+	db, err := ctrl.CreateService(ctx, CreateServiceInput{ProjectID: p.ID, EnvironmentID: staging.ID, Name: "DB", Type: store.TypeDatabase, Engine: store.EngineRedis, Source: store.SourceImage, Image: "redis"})
+	if err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	if err := ctrl.Attach(ctx, web.ID, db.ID, "REDIS_URL"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("cross environment attach error = %v, want validation", err)
+	}
+	atts, err := ctrl.ListAttachments(ctx, web.ID)
+	if err != nil || len(atts) != 0 {
+		t.Fatalf("attachments = %+v err=%v", atts, err)
+	}
+}
+
 func TestValidationRejectsBadServiceInput(t *testing.T) {
 	ctx := context.Background()
 	ctrl, _ := newTestController(t)
 	p, err := ctrl.CreateProject(ctx, "Validate")
 	if err != nil {
 		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
 	}
 	cases := []CreateServiceInput{
 		{ProjectID: p.ID, Name: "", Source: store.SourceImage, Image: "x"},
@@ -741,6 +852,9 @@ func TestValidationRejectsBadServiceInput(t *testing.T) {
 		{ProjectID: p.ID, Name: "bad port", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", ContainerPort: 70000},
 		{ProjectID: p.ID, Name: "bad health", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", HealthPath: "health"},
 		{ProjectID: p.ID, Name: "bad replicas", Type: store.TypeWeb, Source: store.SourceImage, Image: "x", Replicas: -1},
+	}
+	for i := range cases {
+		cases[i].EnvironmentID = envs[0].ID
 	}
 	for _, in := range cases {
 		if _, err := ctrl.CreateService(ctx, in); !errors.Is(err, ErrValidation) {

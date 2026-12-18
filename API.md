@@ -1,14 +1,23 @@
-# Flotilla v0 — REST + SSE API Reference (`/api/v0`)
+# Flotilla v1 — REST + SSE API Reference (`/api/v1`)
 
-Base URL on the control plane: **`http://127.0.0.1:8099/api/v0`** (localhost only; no auth
-in v0 — see [`DEVELOPMENT.md` §10](./DEVELOPMENT.md)). All request/response bodies are JSON
-unless noted; SSE endpoints stream `text/event-stream` with `data: ` lines.
+Base URL on the control plane: **`http://127.0.0.1:8099/api/v1`**. This document covers the
+v1 foundation (projects, environments, services, and the existing runtime actions). Auth,
+operations, webhooks, domains, volumes, and observability follow in later tickets.
 
-Conventions: `{id}` path params are the resource ids returned on create
-(`prj_…`, `svc_…`, `rel_…`). Errors return `{"error":"message"}` with a 4xx/5xx status:
-validation errors are `400`, missing resources `404`, and deploy reconcile failures `502`
-with the failed release in the body. v0 nginx vhosts listen on HTTP behind an external TLS
-terminator; no certificate handling is built in.
+All request/response bodies are JSON unless noted; SSE endpoints stream
+`text/event-stream` with `data: ` lines.
+
+Conventions:
+
+- IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `dom_`, `att_`, `evt_`.
+- Timestamps are UTC RFC3339.
+- Lists use cursor pagination: `?limit=N&cursor=...`. Default limit is 50, maximum 200.
+  Responses include `limit` and, when more items exist, `next_cursor`.
+- Errors use `{"error":{"code","message","details"},"request_id":"req_…"}`. Every response
+  carries an `X-Request-Id` header. Validation errors are `400`, conflicts `409`, missing
+  resources `404`, and deploy reconcile failures `502` with the failed release in
+  `details.release`.
+- Production environments cannot be deleted.
 
 ---
 
@@ -17,17 +26,24 @@ terminator; no certificate handling is built in.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/health` | `{"status":"ok","time":...}` |
-| GET | `/version` | `{"name":"flotilla","api":"v0"}` |
+| GET | `/version` | `{"name":"flotilla","api":"v1"}` |
 
 ## Projects
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/projects` | `{"name":"demo"}` | Create project (+ dedicated docker network). → `201` Project |
-| GET | `/projects` | — | `{"projects":[...]}` |
-| GET | `/projects/{id}` | — | Project |
-| GET | `/projects/{id}/services` | — | `{"services":[...]}` |
-| POST | `/projects/{id}/services` | see below | Create a service. → `201` Service |
+| POST | `/projects` | `{"name":"demo"}` | Create project plus its `production` environment. → `201` Project |
+| GET | `/projects` | — | `{"projects":[...], "limit":50}` |
+| GET | `/projects/{project}` | — | Project (ID or slug) |
+| PATCH | `/projects/{project}` | `{"name":"new name"}` | Update project name |
+| DELETE | `/projects/{project}` | — | Delete project and all of its environments/services |
+| GET | `/projects/{project}/environments` | — | `{"environments":[...]}` |
+| POST | `/projects/{project}/environments` | `{"name":"staging"}` | Create environment. → `201` Environment |
+| GET | `/environments/{env}` | — | Environment |
+| PATCH | `/environments/{env}` | `{"name":"new name"}` | Update environment name |
+| DELETE | `/environments/{env}` | — | Delete environment; rejected for `production` |
+| GET | `/environments/{env}/services` | — | `{"services":[...]}` |
+| POST | `/environments/{env}/services` | see below | Create a service. → `201` Service |
 
 **Create service body** (fields optional unless noted):
 
@@ -47,6 +63,12 @@ terminator; no certificate handling is built in.
   "engine": "redis"              // for type=database: postgres|mysql|redis
 }
 ```
+
+Service responses include `id`, `project_id`, `environment_id`, `slug`, `name`, `type`,
+`source`, `image`, `repo_url`, `git_ref`, `build_path`, `start_cmd`, `container_port`,
+`health_path`, `replicas`, and `engine`. Project slugs are globally unique; environment
+slugs are unique within a project; service slugs are unique within an environment. All
+slugs are lowercase, DNS-safe, and at most 63 characters.
 
 Validation (`400`): service `name` must slugify to a non-empty value (max 63 chars); `type`
 must be `web` or `database`; `source` must be `image` (requires `image`) or `git` (requires
@@ -86,7 +108,7 @@ release's snapshot only after the backend converges, then atomically commits env
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; auto-injects a connection string on reconcile (dynamic, not release-snapshotted). `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the project network |
+| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; both services must be in the same environment. Auto-injects a connection string on reconcile (dynamic, not release-snapshotted). `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the environment network |
 | GET | `/services/{id}/attachments` | — | `{"attachments":[...]}` |
 | DELETE | `/services/{id}/attach/{attachment_id}` | — | Remove attachment; restarts the consumer if deployed |
 
@@ -105,7 +127,7 @@ Connection-string formats by provider `engine`:
 Consume with `curl -N`:
 
 ```bash
-curl -s -N http://127.0.0.1:8099/api/v0/services/$SID/logs
+curl -s -N http://127.0.0.1:8099/api/v1/services/$SID/logs
 ```
 
 ---
@@ -113,11 +135,12 @@ curl -s -N http://127.0.0.1:8099/api/v0/services/$SID/logs
 ## End-to-end walkthrough (copy-paste)
 
 ```bash
-API=http://127.0.0.1:8099/api/v0
+API=http://127.0.0.1:8099/api/v1
 
-# 1. Project + image service, deploy, route hostname
+# 1. Project + environment + image service, deploy, route hostname
 PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
-SID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
+EID=$(curl -s $API/projects/$PID/environments | jq -r '.environments[0].id')
+SID=$(curl -s -XPOST $API/environments/$EID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$SID/deploy
 H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
 curl -sI http://$H/                  # route $H to nginx; terminate TLS at your edge for HTTPS
@@ -135,13 +158,13 @@ PREV=$(curl -s $API/services/$SID/releases | jq -r '.releases[1].id')
 curl -s -XPOST $API/services/$SID/rollback -d "{\"release_id\":\"$PREV\"}"
 
 # 5. Git (Nixpacks, no Dockerfile) service
-GSID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"web","type":"web","source":"git","repo_url":"https://github.com/you/node-app","container_port":3000,"health_path":"/","replicas":1}' | jq -r .id)
+GSID=$(curl -s -XPOST $API/environments/$EID/services -d '{"name":"web","type":"web","source":"git","repo_url":"https://github.com/you/node-app","container_port":3000,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$GSID/deploy      # blocks during build; watch buildlog:
 # curl -s -N $API/releases/<rel_id>/buildlog
 
 # 6. Attach a database
-RSID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7-alpine","container_port":6379,"replicas":1}' | jq -r .id)
+RSID=$(curl -s -XPOST $API/environments/$EID/services -d '{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7-alpine","container_port":6379,"replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$RSID/deploy
 curl -s -XPOST $API/services/$GSID/attach -d "{\"provider_id\":\"$RSID\",\"env_key\":\"REDIS_URL\"}"
-# -> REDIS_URL=redis://cache:6379 injected; reachable by slug over the project network
+# -> REDIS_URL=redis://cache:6379 injected; reachable by slug over the environment network
 ```

@@ -86,7 +86,7 @@ func main() {
 	}
 
 	go func() {
-		logf("API listening on http://%s/api/v0", cfg.ListenAddr)
+		logf("API listening on http://%s/api/v1", cfg.ListenAddr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Fatalf("http: %v", err)
 		}

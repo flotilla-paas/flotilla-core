@@ -62,7 +62,7 @@ renders it with the checkout path and configured state/listen values into
 ```bash
 sudo ./deploy/install.sh
 systemctl status flotillad
-curl -s http://127.0.0.1:8099/api/v0/health
+curl -s http://127.0.0.1:8099/api/v1/health
 ```
 
 - Runs as **root** — legitimately required: it manages Docker, writes nginx vhosts into
@@ -243,7 +243,7 @@ All callers use the interface, so no reconciler/api changes are needed.
 See [`API.md` §"End-to-end walkthrough"](./API.md) for the full scripted test. Minimum:
 
 ```bash
-API=http://127.0.0.1:8099/api/v0
+API=http://127.0.0.1:8099/api/v1
 PID=$(curl -s -XPOST $API/projects -d '{"name":"smoke"}' | jq -r .id)
 SID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s -XPOST $API/services/$SID/deploy

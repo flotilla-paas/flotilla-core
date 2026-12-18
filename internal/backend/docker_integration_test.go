@@ -88,18 +88,20 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 		}
 	})
 	base := Intent{
-		ServiceID:     sid,
-		ProjectID:     "prj_int",
-		ServiceSlug:   "intweb",
-		ProjectSlug:   "intdemo",
-		ReleaseID:     store.ReleaseID("rel_one_" + suffix),
-		Image:         "httpd:2.4-alpine",
-		Replicas:      1,
-		Env:           map[string]string{"VERSION": "1"},
-		Network:       netName,
-		ContainerPort: 80,
-		HealthPath:    "/",
-		Hostnames:     []string{"int.example.com"},
+		ServiceID:       sid,
+		ProjectID:       "prj_int",
+		EnvironmentID:   "env_int",
+		ServiceSlug:     "intweb",
+		ProjectSlug:     "intdemo",
+		EnvironmentSlug: "production",
+		ReleaseID:       store.ReleaseID("rel_one_" + suffix),
+		Image:           "httpd:2.4-alpine",
+		Replicas:        1,
+		Env:             map[string]string{"VERSION": "1"},
+		Network:         netName,
+		ContainerPort:   80,
+		HealthPath:      "/",
+		Hostnames:       []string{"int.example.com"},
 	}
 	st, err := d.Reconcile(ctx, base)
 	if err != nil {

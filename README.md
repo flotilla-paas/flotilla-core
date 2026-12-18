@@ -72,7 +72,7 @@ SQLite intent store and encryption key kept under `$FLOTILLA_ROOT/data`
 ## Architecture at a glance
 
 ```
-          REST + SSE  (/api/v0, 127.0.0.1:8099)
+          REST + SSE  (/api/v1, 127.0.0.1:8099)
                     │
           ┌─────────▼───────────────────────────────────┐
           │  Control plane (single Go binary, systemd)   │
@@ -119,13 +119,13 @@ go build -o bin/flotillad ./cmd/flotillad
 sudo ./deploy/install.sh                  # builds, installs systemd unit + nginx map
 # or, if already installed:
 sudo systemctl restart flotillad
-curl -s http://127.0.0.1:8099/api/v0/health
+curl -s http://127.0.0.1:8099/api/v1/health
 ```
 
 Deploy a public image and get a routable hostname:
 
 ```bash
-API=http://127.0.0.1:8099/api/v0
+API=http://127.0.0.1:8099/api/v1
 PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
 SID=$(curl -s -XPOST $API/projects/$PID/services \
   -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
@@ -196,7 +196,7 @@ flotilla-core/
 │   ├── build/            # git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image
 │   ├── router/           # ingress (hostname allocation) + nginx vhost manager
 │   ├── reconciler/       # Controller (orchestration) + reconcile Loop + log bus
-│   └── api/              # REST + SSE HTTP surface (/api/v0)
+│   └── api/              # REST + SSE HTTP surface (/api/v1)
 ├── deploy/               # install.sh, flotillad.service, shared nginx map
 │                         # (generated per-service vhosts land under $FLOTILLA_ROOT/deploy)
 ├── data/                 # SQLite DB, secret.key (0600), flotillad.log   (runtime, git-ignored)

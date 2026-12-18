@@ -1,17 +1,35 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrNotFound            = errors.New("not found")
+	ErrConflict            = errors.New("conflict")
+	ErrEnvironmentMismatch = errors.New("environment mismatch")
+)
 
 type Store interface {
 	CreateProject(ctx context.Context, p *Project) error
 	GetProject(ctx context.Context, id ProjectID) (*Project, error)
 	GetProjectBySlug(ctx context.Context, slug string) (*Project, error)
 	ListProjects(ctx context.Context) ([]*Project, error)
+	UpdateProject(ctx context.Context, p *Project) error
 	DeleteProject(ctx context.Context, id ProjectID) error
+
+	CreateEnvironment(ctx context.Context, e *Environment) error
+	GetEnvironment(ctx context.Context, id EnvironmentID) (*Environment, error)
+	GetEnvironmentBySlug(ctx context.Context, projectID ProjectID, slug string) (*Environment, error)
+	ListEnvironments(ctx context.Context, projectID ProjectID) ([]*Environment, error)
+	UpdateEnvironment(ctx context.Context, e *Environment) error
+	DeleteEnvironment(ctx context.Context, id EnvironmentID) error
 
 	CreateService(ctx context.Context, s *Service) error
 	GetService(ctx context.Context, id ServiceID) (*Service, error)
 	ListServices(ctx context.Context, projectID ProjectID) ([]*Service, error)
+	ListServicesByEnvironment(ctx context.Context, environmentID EnvironmentID) ([]*Service, error)
 	ListAllServices(ctx context.Context) ([]*Service, error)
 	UpdateService(ctx context.Context, s *Service) error
 	SetDesiredRelease(ctx context.Context, sv *Service, rel *Release) error

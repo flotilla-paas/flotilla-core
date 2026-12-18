@@ -72,24 +72,177 @@ func doJSON(t *testing.T, h http.Handler, method, path, body string) (int, map[s
 	return rr.Code, out
 }
 
-func setupProjectAndService(t *testing.T, h http.Handler) (string, string) {
+func doRequest(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	code, project := doJSON(t, h, http.MethodPost, "/api/v0/projects", `{"name":"Demo"}`)
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func createProject(t *testing.T, h http.Handler, name string) (string, string) {
+	t.Helper()
+	code, project := doJSON(t, h, http.MethodPost, "/api/v1/projects", `{"name":"`+name+`"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create project status = %d body = %v", code, project)
 	}
 	pid := project["id"].(string)
-	code, svc := doJSON(t, h, http.MethodPost, "/api/v0/projects/"+pid+"/services",
-		`{"name":"web","type":"web","source":"image","image":"busybox:latest","container_port":80}`)
+	code, list := doJSON(t, h, http.MethodGet, "/api/v1/projects/"+pid+"/environments", "")
+	if code != http.StatusOK {
+		t.Fatalf("list environments status = %d body = %v", code, list)
+	}
+	envs := list["environments"].([]any)
+	if len(envs) != 1 {
+		t.Fatalf("environments = %v, want production only", envs)
+	}
+	env := envs[0].(map[string]any)
+	if env["slug"] != "production" {
+		t.Fatalf("environment slug = %v, want production", env["slug"])
+	}
+	return pid, env["id"].(string)
+}
+
+func createService(t *testing.T, h http.Handler, env, body string) string {
+	t.Helper()
+	code, svc := doJSON(t, h, http.MethodPost, "/api/v1/environments/"+env+"/services", body)
 	if code != http.StatusCreated {
 		t.Fatalf("create service status = %d body = %v", code, svc)
 	}
-	return pid, svc["id"].(string)
+	return svc["id"].(string)
+}
+
+func setupProjectAndService(t *testing.T, h http.Handler) (string, string, string) {
+	t.Helper()
+	pid, env := createProject(t, h, "Demo")
+	sid := createService(t, h, env, `{"name":"web","type":"web","source":"image","image":"busybox:latest","container_port":80}`)
+	return pid, env, sid
+}
+
+func TestProductionEnvironmentAutoCreation(t *testing.T) {
+	h := newTestAPI(t)
+	pid, env := createProject(t, h, "Demo")
+	code, out := doJSON(t, h, http.MethodGet, "/api/v1/environments/"+env, "")
+	if code != http.StatusOK {
+		t.Fatalf("get environment status = %d body = %v", code, out)
+	}
+	if out["project_id"] != pid || out["slug"] != "production" {
+		t.Fatalf("environment = %v", out)
+	}
+	code, updated := doJSON(t, h, http.MethodPatch, "/api/v1/environments/"+env, `{"name":"Live"}`)
+	if code != http.StatusOK || updated["name"] != "Live" {
+		t.Fatalf("patch environment status = %d body = %v", code, updated)
+	}
+	code, created := doJSON(t, h, http.MethodPost, "/api/v1/projects/"+pid+"/environments", `{"name":"Staging"}`)
+	if code != http.StatusCreated || created["slug"] != "staging" {
+		t.Fatalf("create staging status = %d body = %v", code, created)
+	}
+	staging := created["id"].(string)
+	code, out = doJSON(t, h, http.MethodDelete, "/api/v1/environments/"+staging, "")
+	if code != http.StatusOK {
+		t.Fatalf("delete staging status = %d body = %v", code, out)
+	}
+	code, out = doJSON(t, h, http.MethodDelete, "/api/v1/environments/"+env, "")
+	if code != http.StatusBadRequest {
+		t.Fatalf("delete production status = %d body = %v", code, out)
+	}
+	code, patched := doJSON(t, h, http.MethodPatch, "/api/v1/projects/"+pid, `{"name":"Demo Two"}`)
+	if code != http.StatusOK || patched["name"] != "Demo Two" {
+		t.Fatalf("patch project status = %d body = %v", code, patched)
+	}
+}
+
+func TestErrorEnvelopeAndRequestID(t *testing.T) {
+	h := newTestAPI(t)
+	rr := doRequest(t, h, http.MethodPost, "/api/v1/projects", `{`)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if rr.Header().Get("X-Request-Id") == "" {
+		t.Fatal("missing X-Request-Id header")
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Request string `json:"request_id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode envelope %q: %v", rr.Body.String(), err)
+	}
+	if envelope.Error.Code != codeInvalid || envelope.Request == "" {
+		t.Fatalf("envelope = %+v", envelope)
+	}
+	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/svc_missing", "")
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("missing service status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode not found envelope: %v", err)
+	}
+	if envelope.Error.Code != codeNotFound {
+		t.Fatalf("not found code = %q", envelope.Error.Code)
+	}
+	_, env, _ := setupProjectAndService(t, h)
+	rr = doRequest(t, h, http.MethodPost, "/api/v1/environments/"+env+"/services", `{"name":"bad","type":"worker","source":"image","image":"x"}`)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("validation status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode validation envelope: %v", err)
+	}
+	if envelope.Error.Code != codeValidation || strings.Contains(envelope.Error.Message, "constraint") {
+		t.Fatalf("validation envelope = %+v", envelope)
+	}
+}
+
+func TestPaginationLimitsAndCursor(t *testing.T) {
+	h := newTestAPI(t)
+	for _, name := range []string{"One", "Two", "Three"} {
+		createProject(t, h, name)
+	}
+	code, out := doJSON(t, h, http.MethodGet, "/api/v1/projects?limit=500", "")
+	if code != http.StatusOK {
+		t.Fatalf("list status = %d body = %v", code, out)
+	}
+	if out["limit"].(float64) != maxPageLimit {
+		t.Fatalf("clamped limit = %v", out["limit"])
+	}
+	if len(out["projects"].([]any)) != 3 {
+		t.Fatalf("projects = %v", out["projects"])
+	}
+	code, first := doJSON(t, h, http.MethodGet, "/api/v1/projects?limit=2", "")
+	if code != http.StatusOK {
+		t.Fatalf("first page status = %d body = %v", code, first)
+	}
+	page := first["projects"].([]any)
+	if len(page) != 2 {
+		t.Fatalf("first page len = %d", len(page))
+	}
+	cursor, ok := first["next_cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatalf("missing next_cursor: %v", first)
+	}
+	code, second := doJSON(t, h, http.MethodGet, "/api/v1/projects?limit=2&cursor="+cursor, "")
+	if code != http.StatusOK {
+		t.Fatalf("second page status = %d body = %v", code, second)
+	}
+	if len(second["projects"].([]any)) != 1 {
+		t.Fatalf("second page = %v", second["projects"])
+	}
+	if _, ok := second["next_cursor"]; ok {
+		t.Fatalf("unexpected next cursor: %v", second)
+	}
+	code, out = doJSON(t, h, http.MethodGet, "/api/v1/projects?cursor=bad!", "")
+	if code != http.StatusBadRequest || out["error"].(map[string]any)["code"] != codeInvalid {
+		t.Fatalf("invalid cursor status = %d body = %v", code, out)
+	}
 }
 
 func TestValidationAndErrorStatuses(t *testing.T) {
 	h := newTestAPI(t)
-	pid, sid := setupProjectAndService(t, h)
+	_, env, sid := setupProjectAndService(t, h)
 	badBodies := []string{
 		`{"name":"x","type":"worker","source":"image","image":"x"}`,
 		`{"name":"x","type":"web","source":"git"}`,
@@ -98,24 +251,24 @@ func TestValidationAndErrorStatuses(t *testing.T) {
 		`{"name":"x","type":"web","source":"image","container_port":80}`,
 	}
 	for _, body := range badBodies {
-		code, out := doJSON(t, h, http.MethodPost, "/api/v0/projects/"+pid+"/services", body)
+		code, out := doJSON(t, h, http.MethodPost, "/api/v1/environments/"+env+"/services", body)
 		if code != http.StatusBadRequest {
 			t.Fatalf("body %s status = %d out = %v", body, code, out)
 		}
 	}
-	code, out := doJSON(t, h, http.MethodPost, "/api/v0/services/"+sid+"/scale", `{"replicas":0}`)
+	code, out := doJSON(t, h, http.MethodPost, "/api/v1/services/"+sid+"/scale", `{"replicas":0}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("scale zero status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodPost, "/api/v0/services/"+sid+"/rollback", `{"release_id":"rel_missing"}`)
+	code, out = doJSON(t, h, http.MethodPost, "/api/v1/services/"+sid+"/rollback", `{"release_id":"rel_missing"}`)
 	if code != http.StatusNotFound {
 		t.Fatalf("rollback missing status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodPost, "/api/v0/services/"+sid+"/attach", `{"provider_id":"`+sid+`"}`)
+	code, out = doJSON(t, h, http.MethodPost, "/api/v1/services/"+sid+"/attach", `{"provider_id":"`+sid+`"}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("self attach status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodPut, "/api/v0/services/"+sid+"/env", `{"key":"BAD KEY","value":"v"}`)
+	code, out = doJSON(t, h, http.MethodPut, "/api/v1/services/"+sid+"/env", `{"key":"BAD KEY","value":"v"}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("bad env key status = %d out = %v", code, out)
 	}
@@ -123,27 +276,22 @@ func TestValidationAndErrorStatuses(t *testing.T) {
 
 func TestAttachmentsAndEnvLifecycle(t *testing.T) {
 	h := newTestAPI(t)
-	pid, consumer := setupProjectAndService(t, h)
-	code, providerBody := doJSON(t, h, http.MethodPost, "/api/v0/projects/"+pid+"/services",
-		`{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7-alpine","container_port":6379}`)
-	if code != http.StatusCreated {
-		t.Fatalf("create provider status = %d body = %v", code, providerBody)
-	}
-	provider := providerBody["id"].(string)
-	code, deployBody := doJSON(t, h, http.MethodPost, "/api/v0/services/"+consumer+"/deploy", `{}`)
+	_, env, consumer := setupProjectAndService(t, h)
+	provider := createService(t, h, env, `{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7-alpine","container_port":6379}`)
+	code, deployBody := doJSON(t, h, http.MethodPost, "/api/v1/services/"+consumer+"/deploy", `{}`)
 	if code != http.StatusCreated {
 		t.Fatalf("deploy status = %d body = %v", code, deployBody)
 	}
-	code, out := doJSON(t, h, http.MethodPut, "/api/v0/services/"+consumer+"/env", `{"key":"A","value":"1","restart":true}`)
+	code, out := doJSON(t, h, http.MethodPut, "/api/v1/services/"+consumer+"/env", `{"key":"A","value":"1","restart":true}`)
 	if code != http.StatusOK || out["restarted"] != true {
 		t.Fatalf("set env status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodPost, "/api/v0/services/"+consumer+"/attach",
+	code, out = doJSON(t, h, http.MethodPost, "/api/v1/services/"+consumer+"/attach",
 		`{"provider_id":"`+provider+`","env_key":"REDIS_URL"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("attach status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodGet, "/api/v0/services/"+consumer+"/attachments", "")
+	code, out = doJSON(t, h, http.MethodGet, "/api/v1/services/"+consumer+"/attachments", "")
 	if code != http.StatusOK {
 		t.Fatalf("list attachments status = %d out = %v", code, out)
 	}
@@ -153,19 +301,68 @@ func TestAttachmentsAndEnvLifecycle(t *testing.T) {
 	}
 	att := atts[0].(map[string]any)
 	aid := att["id"].(string)
-	code, out = doJSON(t, h, http.MethodDelete, "/api/v0/services/"+consumer+"/attach/"+aid, "")
+	code, out = doJSON(t, h, http.MethodDelete, "/api/v1/services/"+consumer+"/attach/"+aid, "")
 	if code != http.StatusOK {
 		t.Fatalf("detach status = %d out = %v", code, out)
 	}
-	code, out = doJSON(t, h, http.MethodGet, "/api/v0/services/"+consumer+"/attachments", "")
+	code, out = doJSON(t, h, http.MethodGet, "/api/v1/services/"+consumer+"/attachments", "")
 	if code != http.StatusOK {
 		t.Fatalf("list attachments after detach status = %d out = %v", code, out)
 	}
 	if len(out["attachments"].([]any)) != 0 {
 		t.Fatalf("attachments not removed: %v", out)
 	}
-	code, out = doJSON(t, h, http.MethodDelete, "/api/v0/services/"+consumer+"/env/A?restart=true", "")
+	code, out = doJSON(t, h, http.MethodDelete, "/api/v1/services/"+consumer+"/env/A?restart=true", "")
 	if code != http.StatusOK || out["restarted"] != true {
 		t.Fatalf("delete env status = %d out = %v", code, out)
+	}
+}
+
+func TestCrossEnvironmentAttachmentRejected(t *testing.T) {
+	h := newTestAPI(t)
+	pid, prod, consumer := setupProjectAndService(t, h)
+	code, stagingBody := doJSON(t, h, http.MethodPost, "/api/v1/projects/"+pid+"/environments", `{"name":"Staging"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create staging status = %d body = %v", code, stagingBody)
+	}
+	staging := stagingBody["id"].(string)
+	provider := createService(t, h, staging, `{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7","container_port":6379}`)
+	code, out := doJSON(t, h, http.MethodPost, "/api/v1/services/"+consumer+"/attach",
+		`{"provider_id":"`+provider+`","env_key":"REDIS_URL"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("cross environment attach status = %d out = %v", code, out)
+	}
+	code, out = doJSON(t, h, http.MethodGet, "/api/v1/services/"+consumer+"/attachments", "")
+	if code != http.StatusOK || len(out["attachments"].([]any)) != 0 {
+		t.Fatalf("cross environment attachment was stored: %d %v", code, out)
+	}
+	same := createService(t, h, prod, `{"name":"cache","type":"database","engine":"redis","source":"image","image":"redis:7","container_port":6379}`)
+	code, out = doJSON(t, h, http.MethodPost, "/api/v1/services/"+consumer+"/attach",
+		`{"provider_id":"`+same+`","env_key":"REDIS_URL"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("same environment attach status = %d out = %v", code, out)
+	}
+}
+
+func TestEnvironmentScopedServiceLists(t *testing.T) {
+	h := newTestAPI(t)
+	pid, prod, _ := setupProjectAndService(t, h)
+	code, stagingBody := doJSON(t, h, http.MethodPost, "/api/v1/projects/"+pid+"/environments", `{"name":"Staging"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create staging status = %d body = %v", code, stagingBody)
+	}
+	staging := stagingBody["id"].(string)
+	createService(t, h, staging, `{"name":"web","type":"web","source":"image","image":"busybox:latest","container_port":80}`)
+	code, out := doJSON(t, h, http.MethodGet, "/api/v1/environments/"+prod+"/services", "")
+	if code != http.StatusOK || len(out["services"].([]any)) != 1 {
+		t.Fatalf("production services status = %d body = %v", code, out)
+	}
+	code, out = doJSON(t, h, http.MethodGet, "/api/v1/environments/"+staging+"/services", "")
+	if code != http.StatusOK || len(out["services"].([]any)) != 1 {
+		t.Fatalf("staging services status = %d body = %v", code, out)
+	}
+	svc := out["services"].([]any)[0].(map[string]any)
+	if svc["environment_id"] != staging || svc["project_id"] != pid {
+		t.Fatalf("service scope = %v", svc)
 	}
 }
