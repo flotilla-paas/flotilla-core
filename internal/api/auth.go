@@ -75,10 +75,6 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		if bearer != "" {
 			key := "token:" + s.clientKey(r)
-			if s.auth.AttemptBlocked(key) {
-				s.writeAuthError(w, r, auth.ErrRateLimited)
-				return
-			}
 			p, err := s.auth.Authenticate(r.Context(), "", bearer, s.auth.Now())
 			if err != nil {
 				if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrInvalidCredentials) {
@@ -372,6 +368,10 @@ func (s *Server) loginAttempt(r *http.Request, username, password string) (*auth
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if origin := normalizeOrigin(r.Header.Get("Origin")); origin != "" && !s.originAllowed(origin) && !sameOriginRequest(r, origin) {
+		writeErr(w, r, http.StatusForbidden, codeForbidden, "origin not allowed", nil)
+		return
+	}
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`

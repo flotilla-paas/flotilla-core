@@ -231,6 +231,25 @@ func TestAPITokenLifecycleAndPasswordChangeRevocation(t *testing.T) {
 	}
 }
 
+func TestCreateAPITokenForPrincipalRejectsStalePassword(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+	if _, err := svc.Bootstrap(ctx, "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	login, err := svc.Login(ctx, "admin", "password123")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	principal := &Principal{Admin: login.Admin, Session: login.Session}
+	if err := svc.ChangePassword(ctx, principal, "password123", "new-password"); err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+	if _, _, err := svc.CreateAPITokenForPrincipal(ctx, principal, "stale", nil); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("stale token creation error = %v, want unauthenticated", err)
+	}
+}
+
 func TestRateLimiterWindow(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	limiter := newRateLimiter(2, time.Minute, func() time.Time { return now })

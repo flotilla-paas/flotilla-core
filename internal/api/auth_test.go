@@ -290,6 +290,26 @@ func TestLoginRateLimitIgnoresForwardedHeaders(t *testing.T) {
 	}
 }
 
+func TestLoginOriginChecks(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	rr := requestJSON(t, h, http.MethodPost, "/api/v1/auth/login", `{"password":"password123"}`, map[string]string{"Origin": "https://evil.example"})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin json login status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=admin&password=password123"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin form login status = %d body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestLoginRateLimitUsesTrustedProxyHeaders(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
