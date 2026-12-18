@@ -264,6 +264,7 @@ func (c *Client) ListAll(ctx context.Context, path string, query url.Values, key
 		query = cloneValues(query)
 	}
 	items := make([]json.RawMessage, 0)
+	seenCursors := map[string]struct{}{}
 	for {
 		data, err := c.DoJSON(ctx, http.MethodGet, path, query, nil, opts)
 		if err != nil {
@@ -294,6 +295,10 @@ func (c *Client) ListAll(ctx context.Context, path string, query url.Values, key
 		if query.Get("cursor") == next {
 			return nil, errors.New("pagination cursor did not advance")
 		}
+		if _, seen := seenCursors[next]; seen {
+			return nil, errors.New("pagination cursor repeated")
+		}
+		seenCursors[next] = struct{}{}
 		query.Set("cursor", next)
 	}
 }

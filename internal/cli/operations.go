@@ -25,8 +25,8 @@ func parseDurationArg(raw, label string) (time.Duration, error) {
 		}
 		return d, nil
 	}
-	seconds, err := strconv.Atoi(raw)
-	if err != nil || seconds < 0 {
+	seconds, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || seconds < 0 || seconds > 9223372036 {
 		return 0, usagef("invalid %s: %q", label, raw)
 	}
 	return time.Duration(seconds) * time.Second, nil

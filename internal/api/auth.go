@@ -588,11 +588,13 @@ func sameOriginRequest(r *http.Request, origin string) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	host := r.Host
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwarded != "" {
-		host = forwarded
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	} else if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
 	}
-	return strings.EqualFold(u.Host, host)
+	return strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(u.Host, r.Host)
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
