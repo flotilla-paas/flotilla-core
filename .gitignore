@@ -31,3 +31,8 @@ npm-debug.log*
 .idea/
 .vscode/
 __pycache__/
+
+# --- Console build/dependencies ---
+/console/node_modules/
+/console/.next/
+/console/out/
