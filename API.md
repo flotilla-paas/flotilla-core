@@ -39,14 +39,21 @@ The session cookie is scoped only to the API host (`Domain` is omitted) and is n
 managed service hosts. Cookie-authenticated mutations also require an allowlisted exact
 `Origin` plus `X-CSRF-Token` from the session endpoint; Bearer requests are exempt from CSRF.
 
-On first start, when no admin exists, `flotillad` prints a one-time setup token when attached
-to a terminal, or writes it to `$FLOTILLA_ROOT/data/setup-token` with mode `0600`. It is
-stored hashed with an expiry and can be consumed once. After an admin exists, `/setup` is no
-longer public: unauthenticated requests return `401`, and authenticated calls return `409`.
+On first start, when no admin exists, `flotillad` delivers the one-time setup token through
+one of two paths. When stdout is an interactive terminal it prints the token once. In
+non-interactive or service mode it writes the token to `$FLOTILLA_ROOT/data/setup-token`
+with mode `0600` (`$FLOTILLA_ROOT/data` mode `0700`) and logs only that path; the raw token
+is never written to stdout or systemd/journal logs in that mode. Operators retrieve it
+locally, for example with `sudo cat $FLOTILLA_ROOT/data/setup-token`. Startup fails loudly if
+the token cannot be printed or written so the setup flow is not left unreachable. The
+token is stored hashed with an expiry and can be consumed once. The plaintext file is
+removed after successful setup and on startup when an admin already exists. After an admin
+exists, `/setup` is no longer public: unauthenticated requests return `401`, and
+authenticated calls return `409`.
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once. → `201` Admin |
+| POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once; removes `$FLOTILLA_ROOT/data/setup-token` after success. → `201` Admin |
 | POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the host-only session cookie and expires any legacy domain-scoped session cookies (prior default domain and any configured `FLOTILLA_COOKIE_DOMAIN`). → `200` `{admin,session,csrf_token,console_handoff}` |
 | POST | `/auth/logout` | — | Revoke the current session (if any) and clear the cookie |
 | POST | `/auth/logout-all` | — | Revoke all sessions for the admin |

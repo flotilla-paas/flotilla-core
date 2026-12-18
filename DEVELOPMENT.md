@@ -72,7 +72,12 @@ curl -s http://127.0.0.1:8099/api/v1/health
 - Logs are appended to `data/flotillad.log` (the shipped unit does this because some
   environments have volatile journald).
 - First-run bootstrap: when no admin exists, `flotillad` prints the one-time setup token
-  on a terminal or writes it to `data/setup-token` (`0600`) when stdout is redirected.
+  once on an interactive terminal, or writes it to `$FLOTILLA_ROOT/data/setup-token`
+  (`0600`, state directory `0700`) when stdout is not a terminal. In service mode only the
+  file path is logged, never the raw token. Retrieve it locally with
+  `sudo cat $FLOTILLA_ROOT/data/setup-token`. Startup fails loudly if the token cannot be
+  printed or written. The plaintext file is removed after successful setup and on startup
+  when an admin already exists.
 - Local maintenance subcommands: `flotillad reset-password` (password from
   `FLOTILLA_RESET_PASSWORD` or stdin) and `flotillad help`.
 
@@ -305,8 +310,11 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
   and first-run setup while no admin exists. Once an admin exists, `/setup` is no longer
   public: unauthenticated calls receive `401` and authenticated calls return `409`. Future
   webhook routes must be added explicitly to the public route list when implemented. Use the
-  one-time setup token printed on a terminal or read from `$FLOTILLA_ROOT/data/setup-token`
-  on first start, then a session cookie or Bearer API token. The default listener still binds
+  one-time setup token printed once on an interactive terminal or read from
+  `$FLOTILLA_ROOT/data/setup-token` (mode `0600`) in non-interactive/service mode on first
+  start, then a session cookie or Bearer API token. The plaintext file is removed after
+  successful setup and on startup when an admin already exists. Startup fails if the token
+  cannot be printed or written. The default listener still binds
   to localhost; put TLS in front before exposing it publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.
 - `nginx` reload is global; concurrent deploys to many services serialize on the reload.

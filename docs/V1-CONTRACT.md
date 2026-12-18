@@ -77,9 +77,15 @@ leak; portable, self-hostable intent.
 ## Authentication, sessions, and Console gate
 
 - There is one admin account. Passwords are hashed with Argon2id.
-- First-run setup uses a one-time setup token printed by `flotillad`, or a
-  loopback-only setup endpoint before an admin exists. Password reset requires
-  local access or a one-time token.
+- First-run setup uses a one-time setup token. When stdout is an interactive
+  terminal, `flotillad` prints the token once. In non-interactive or service
+  mode it writes the token to `$FLOTILLA_ROOT/data/setup-token` (file mode
+  `0600`, state directory mode `0700`) and logs only the path, never the raw
+  token. Startup fails if the token cannot be printed or written. The
+  plaintext file is removed after successful setup and on startup when an
+  admin already exists. Operators retrieve it locally, for example with
+  `sudo cat $FLOTILLA_ROOT/data/setup-token`. Password reset requires local
+  access or a one-time token.
 - API tokens are named, full-admin-scope tokens. They are shown once, stored
   hashed, revocable, optionally expiring, and track last-used time.
 - Login and token endpoints are rate-limited.
