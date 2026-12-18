@@ -495,12 +495,31 @@ type UpdateSpecInput struct {
 	HealthPath    *string
 }
 
+func (c *Controller) ensureNoActiveOperation(ctx context.Context, serviceID store.ServiceID) error {
+	ops, err := c.st.ListOperations(ctx, store.OperationFilter{ServiceID: serviceID})
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if operationStatusActive(op.Status) {
+			return lifecycle.ErrOperationInProgress
+		}
+	}
+	return nil
+}
+
 func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.ServiceID, in UpdateSpecInput) (*store.Service, error) {
 	unlock := c.lockService(serviceID)
 	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
 		unlock()
 		return nil, err
+	}
+	if sv.ActiveReleaseID != "" {
+		if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
+			unlock()
+			return nil, err
+		}
 	}
 	if in.Image != nil {
 		sv.Image = *in.Image
@@ -537,7 +556,7 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 		if oerr != nil {
 			return nil, oerr
 		}
-		if werr := c.waitConfigOperation(op); werr != nil {
+		if werr := c.waitConfigOperation(ctx, op); werr != nil {
 			return nil, werr
 		}
 		return c.st.GetService(ctx, serviceID)
@@ -607,8 +626,36 @@ type EnvValue struct {
 
 func (c *Controller) SetEnvValues(ctx context.Context, serviceID store.ServiceID, entries []EnvValue) error {
 	unlock := c.lockService(serviceID)
+	if _, err := c.st.GetService(ctx, serviceID); err != nil {
+		unlock()
+		return err
+	}
+	prepared := make([]*store.EnvVar, 0, len(entries))
 	for _, entry := range entries {
-		if err := c.setEnvLocked(ctx, serviceID, entry.Key, entry.Value, entry.Secret); err != nil {
+		if strings.TrimSpace(entry.Key) == "" || strings.ContainsAny(entry.Key, "= \t\r\n") {
+			unlock()
+			return fmt.Errorf("%w: invalid env key", ErrValidation)
+		}
+		sealed, err := c.sealer.Seal(entry.Value)
+		if err != nil {
+			unlock()
+			return err
+		}
+		prepared = append(prepared, &store.EnvVar{
+			ID:        store.EnvVarID(NewID("evv")),
+			ServiceID: serviceID,
+			Key:       entry.Key,
+			Sealed:    sealed,
+			Secret:    entry.Secret,
+			UpdatedAt: time.Now().UTC(),
+		})
+	}
+	if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
+		unlock()
+		return err
+	}
+	for _, ev := range prepared {
+		if err := c.st.UpsertEnvVar(ctx, ev); err != nil {
 			unlock()
 			return err
 		}
@@ -623,33 +670,16 @@ func (c *Controller) SetEnvValues(ctx context.Context, serviceID store.ServiceID
 	if err != nil {
 		return err
 	}
-	return c.waitConfigOperation(op)
-}
-
-func (c *Controller) setEnvLocked(ctx context.Context, sid store.ServiceID, key, value string, secret bool) error {
-	if _, err := c.st.GetService(ctx, sid); err != nil {
-		return err
-	}
-	if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "= \t\r\n") {
-		return fmt.Errorf("%w: invalid env key", ErrValidation)
-	}
-	sealed, err := c.sealer.Seal(value)
-	if err != nil {
-		return err
-	}
-	return c.st.UpsertEnvVar(ctx, &store.EnvVar{
-		ID:        store.EnvVarID(NewID("evv")),
-		ServiceID: sid,
-		Key:       key,
-		Sealed:    sealed,
-		Secret:    secret,
-		UpdatedAt: time.Now().UTC(),
-	})
+	return c.waitConfigOperation(ctx, op)
 }
 
 func (c *Controller) DeleteEnv(ctx context.Context, sid store.ServiceID, key string, restart bool) error {
 	unlock := c.lockService(sid)
 	if _, err := c.st.GetService(ctx, sid); err != nil {
+		unlock()
+		return err
+	}
+	if err := c.ensureNoActiveOperation(ctx, sid); err != nil {
 		unlock()
 		return err
 	}
@@ -667,7 +697,7 @@ func (c *Controller) DeleteEnv(ctx context.Context, sid store.ServiceID, key str
 	if err != nil {
 		return err
 	}
-	return c.waitConfigOperation(op)
+	return c.waitConfigOperation(ctx, op)
 }
 
 func (c *Controller) envMap(ctx context.Context, serviceID store.ServiceID) (map[string]string, error) {
@@ -935,11 +965,11 @@ func (c *Controller) startRestartLocked(ctx context.Context, sv *store.Service) 
 	return op, nil
 }
 
-func (c *Controller) waitConfigOperation(op *store.Operation) error {
+func (c *Controller) waitConfigOperation(ctx context.Context, op *store.Operation) error {
 	if op == nil {
 		return nil
 	}
-	_, err := c.WaitOperation(context.Background(), op.ID)
+	_, err := c.WaitOperation(ctx, op.ID)
 	return err
 }
 
@@ -1168,6 +1198,10 @@ func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, prov
 			return fmt.Errorf("%w: attachment already exists", ErrValidation)
 		}
 	}
+	if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
+		unlock()
+		return err
+	}
 	if err := c.st.CreateAttachment(ctx, &store.Attachment{
 		ID:         store.AttachmentID(NewID("att")),
 		ServiceID:  serviceID,
@@ -1183,7 +1217,7 @@ func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, prov
 	if err != nil {
 		return err
 	}
-	return c.waitConfigOperation(op)
+	return c.waitConfigOperation(ctx, op)
 }
 
 func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.AttachmentID) error {
@@ -1209,6 +1243,10 @@ func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.
 		unlock()
 		return store.ErrNotFound
 	}
+	if err := c.ensureNoActiveOperation(ctx, sid); err != nil {
+		unlock()
+		return err
+	}
 	if err := c.st.DeleteAttachment(ctx, aid); err != nil {
 		unlock()
 		return err
@@ -1218,7 +1256,7 @@ func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.
 	if err != nil {
 		return err
 	}
-	return c.waitConfigOperation(op)
+	return c.waitConfigOperation(ctx, op)
 }
 
 func (c *Controller) ListAttachments(ctx context.Context, sid store.ServiceID) ([]*store.Attachment, error) {
@@ -1247,7 +1285,7 @@ func (c *Controller) RestartForConfig(ctx context.Context, serviceID store.Servi
 	if err != nil {
 		return err
 	}
-	return c.waitConfigOperation(op)
+	return c.waitConfigOperation(ctx, op)
 }
 
 func (c *Controller) Scale(ctx context.Context, serviceID store.ServiceID, replicas int) error {

@@ -406,7 +406,19 @@ func migrateReleaseSnapshots(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE operations ADD COLUMN rollback_of TEXT`); err != nil {
 		return err
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `
+UPDATE releases SET
+  repo_url = COALESCE((SELECT repo_url FROM services WHERE services.id = releases.service_id), repo_url),
+  git_ref = COALESCE((SELECT git_ref FROM services WHERE services.id = releases.service_id), git_ref),
+  build_path = COALESCE((SELECT build_path FROM services WHERE services.id = releases.service_id), build_path),
+  start_cmd = COALESCE((SELECT start_cmd FROM services WHERE services.id = releases.service_id), start_cmd),
+  container_port = COALESCE((SELECT CASE WHEN container_port > 0 THEN container_port ELSE 80 END FROM services WHERE services.id = releases.service_id), container_port),
+  health_path = COALESCE(NULLIF((SELECT health_path FROM services WHERE services.id = releases.service_id), ''), health_path),
+  replicas = COALESCE((SELECT CASE WHEN replicas > 0 THEN replicas ELSE 1 END FROM services WHERE services.id = releases.service_id), replicas),
+  engine = COALESCE((SELECT engine FROM services WHERE services.id = releases.service_id), engine)
+WHERE EXISTS (SELECT 1 FROM services WHERE services.id = releases.service_id)
+`)
+	return err
 }
 
 func migrationEnvironmentID(pid ProjectID) EnvironmentID {
