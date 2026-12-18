@@ -177,6 +177,21 @@ func TestCreateOperationWithEventRollsBackOnIdempotencyConflict(t *testing.T) {
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(24 * time.Hour),
 	}
+	existingOp := &Operation{
+		ID:            existing.OperationID,
+		ServiceID:     sv.ID,
+		ProjectID:     sv.ProjectID,
+		EnvironmentID: sv.EnvironmentID,
+		Kind:          lifecycle.OperationDeploy,
+		Status:        lifecycle.OperationPending,
+		Stage:         lifecycle.StageQueued,
+		Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.CreateOperation(ctx, existingOp); err != nil {
+		t.Fatalf("create existing operation: %v", err)
+	}
 	if err := st.CreateIdempotencyRecord(ctx, existing); err != nil {
 		t.Fatalf("create existing idempotency: %v", err)
 	}
@@ -293,7 +308,7 @@ func TestOperationIdentityRejectsMalformedAndMismatchedRecords(t *testing.T) {
 			UpdatedAt:     now,
 		}
 	}
-	for _, opID := range []lifecycle.OperationID{" ", "not-an-op", "op_", "op_bad id"} {
+	for _, opID := range []lifecycle.OperationID{" ", "not-an-op", "op_", "op_bad id", "op_a\v", "op_a\f", "op_a\u00a0"} {
 		if err := st.CreateOperation(ctx, base(opID)); !errors.Is(err, ErrInvalidOperationID) {
 			t.Fatalf("malformed operation id %q error = %v, want invalid operation id", opID, err)
 		}
@@ -339,5 +354,31 @@ func TestOperationIdentityRejectsMalformedAndMismatchedRecords(t *testing.T) {
 	}
 	if err := st.CreatePendingWebhookDeploy(ctx, op, eventFor("op_other"), &PendingWebhookDeploy{ServiceID: sv.ID, OperationID: op.ID, CreatedAt: now}, nil); !errors.Is(err, ErrInvalidOperationID) {
 		t.Fatalf("mismatched pending event error = %v, want invalid operation id", err)
+	}
+	validOp := base("op_record_ref")
+	if err := st.CreateOperation(ctx, validOp); err != nil {
+		t.Fatalf("create referenced operation: %v", err)
+	}
+	for _, badID := range []lifecycle.OperationID{"", "op_", "op_bad id", "op_a\v", "op_missing"} {
+		badRec := &IdempotencyRecord{Key: IdempotencyKey("key_" + string(badID)), Fingerprint: "fp", OperationID: badID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+		if err := st.CreateIdempotencyRecord(ctx, badRec); !errors.Is(err, ErrInvalidOperationID) {
+			t.Fatalf("standalone idempotency id %q error = %v, want invalid operation id", badID, err)
+		}
+		badDelivery := &WebhookDelivery{ServiceID: sv.ID, DedupeKey: WebhookDedupeKey("bad_" + string(badID)), OperationID: badID, CreatedAt: now}
+		if err := st.CreateWebhookDelivery(ctx, badDelivery); !errors.Is(err, ErrInvalidOperationID) {
+			t.Fatalf("standalone delivery id %q error = %v, want invalid operation id", badID, err)
+		}
+	}
+	crossDelivery := &WebhookDelivery{ServiceID: other.ID, DedupeKey: "cross", OperationID: validOp.ID, CreatedAt: now}
+	if err := st.CreateWebhookDelivery(ctx, crossDelivery); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("cross-service delivery error = %v, want invalid operation id", err)
+	}
+	validRec := &IdempotencyRecord{Key: "key_valid_ref", Fingerprint: "fp", OperationID: validOp.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := st.CreateIdempotencyRecord(ctx, validRec); err != nil {
+		t.Fatalf("valid standalone idempotency: %v", err)
+	}
+	validDelivery := &WebhookDelivery{ServiceID: sv.ID, DedupeKey: "valid_ref", OperationID: validOp.ID, CreatedAt: now}
+	if err := st.CreateWebhookDelivery(ctx, validDelivery); err != nil {
+		t.Fatalf("valid standalone delivery: %v", err)
 	}
 }

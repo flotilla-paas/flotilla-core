@@ -394,6 +394,9 @@ func pendingWebhookOperation(sv *store.Service, pending *store.PendingWebhookDep
 func (c *Controller) operationForDelivery(ctx context.Context, sv *store.Service, record *store.WebhookDelivery) (*store.Operation, error) {
 	op, err := c.st.GetOperation(ctx, record.OperationID)
 	if err == nil {
+		if op.ServiceID != sv.ID {
+			return nil, store.ErrNotFound
+		}
 		return op, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

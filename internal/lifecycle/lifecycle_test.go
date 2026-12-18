@@ -803,7 +803,7 @@ func TestMissingOperationIDsRejectedAtCreation(t *testing.T) {
 }
 
 func TestMalformedOperationIDsRejectedAtCreation(t *testing.T) {
-	for _, opID := range []OperationID{" ", "not-an-op", "op_", "op_bad id"} {
+	for _, opID := range []OperationID{" ", "not-an-op", "op_", "op_bad id", "op_a\v", "op_a\f", "op_a\u00a0"} {
 		start := liveState("rel_old")
 		next, effects, err := Transition(start, Event{Kind: EventDeploy, OperationID: opID, Release: "rel_new"})
 		if !errors.Is(err, ErrIllegalTransition) {

@@ -19,9 +19,23 @@ type operationScanner interface {
 
 func validateOperationIdentity(op *Operation) error {
 	if !lifecycle.ValidOperationID(op.ID) {
-		return fmt.Errorf("%w: operation id must be a non-empty op_ value", ErrInvalidOperationID)
+		return fmt.Errorf("%w: operation id must be a non-empty op_ value without whitespace", ErrInvalidOperationID)
 	}
 	return nil
+}
+
+func (s *SQLiteStore) validateOperationReference(ctx context.Context, opID lifecycle.OperationID, label string) (*Operation, error) {
+	if !lifecycle.ValidOperationID(opID) {
+		return nil, fmt.Errorf("%w: %s must be a valid op_ value", ErrInvalidOperationID, label)
+	}
+	op, err := s.GetOperation(ctx, opID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("%w: %s must reference an existing operation", ErrInvalidOperationID, label)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
 }
 
 func validateRelatedOperationID(expected lifecycle.OperationID, actual lifecycle.OperationID, label string) error {
@@ -307,6 +321,9 @@ func (s *SQLiteStore) GetIdempotencyRecord(ctx context.Context, key IdempotencyK
 }
 
 func (s *SQLiteStore) CreateIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error {
+	if _, err := s.validateOperationReference(ctx, rec.OperationID, "idempotency operation id"); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO idempotency_keys (key,fingerprint,operation_id,created_at,expires_at) VALUES (?,?,?,?,?)`,
 		rec.Key, rec.Fingerprint, rec.OperationID, rec.CreatedAt, rec.ExpiresAt)

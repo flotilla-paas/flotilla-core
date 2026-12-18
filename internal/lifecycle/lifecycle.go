@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 type ServiceID string
@@ -12,7 +13,15 @@ type OperationID string
 
 func ValidOperationID(opID OperationID) bool {
 	value := string(opID)
-	return strings.HasPrefix(value, "op_") && len(value) > len("op_") && !strings.ContainsAny(value, " \t\r\n")
+	if !strings.HasPrefix(value, "op_") || len(value) == len("op_") {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }
 
 type OperationStatus string
