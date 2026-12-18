@@ -214,6 +214,32 @@ func TestErrorEnvelopeAndRequestID(t *testing.T) {
 	}
 }
 
+func TestRouterErrorsUseEnvelope(t *testing.T) {
+	h := newTestAPI(t)
+	cases := []struct {
+		method string
+		path   string
+		status int
+		code   string
+	}{
+		{http.MethodGet, "/api/v1/does-not-exist", http.StatusNotFound, codeNotFound},
+		{http.MethodPost, "/api/v1/health", http.StatusMethodNotAllowed, codeMethodNotAllowed},
+	}
+	for _, tc := range cases {
+		rr := doRequest(t, h, tc.method, tc.path, "")
+		if rr.Code != tc.status {
+			t.Fatalf("%s %s status = %d body = %s", tc.method, tc.path, rr.Code, rr.Body.String())
+		}
+		var envelope apiErrorEnvelope
+		if err := json.Unmarshal(rr.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("%s %s decode envelope %q: %v", tc.method, tc.path, rr.Body.String(), err)
+		}
+		if envelope.Error.Code != tc.code || envelope.Request == "" {
+			t.Fatalf("%s %s envelope = %+v", tc.method, tc.path, envelope)
+		}
+	}
+}
+
 func TestPaginationCursorSurvivesDeletion(t *testing.T) {
 	h := newTestAPI(t)
 	for _, name := range []string{"One", "Two", "Three"} {

@@ -582,6 +582,33 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, serviceID ServiceID, limit
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error) {
+	query := `SELECT id,service_id,release_id,kind,status,message,created_at FROM deploy_events WHERE service_id=?`
+	args := []any{serviceID}
+	if beforeID != "" {
+		query += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		args = append(args, before, before, beforeID)
+	}
+	query += ` ORDER BY created_at DESC,id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer closeRows(rows)
+	var out []*DeployEvent
+	for rows.Next() {
+		var e DeployEvent
+		var rel, msg sql.NullString
+		if err := rows.Scan(&e.ID, &e.ServiceID, &rel, &e.Kind, &e.Status, &msg, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.ReleaseID, e.Message = ReleaseID(rel.String), msg.String
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1

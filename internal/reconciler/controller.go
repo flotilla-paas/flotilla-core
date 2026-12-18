@@ -32,8 +32,14 @@ type Controller struct {
 
 	locksMu          sync.Mutex
 	serviceLocks     map[store.ServiceID]*sync.Mutex
-	environmentLocks map[store.EnvironmentID]*sync.Mutex
+	projectLocks     map[store.ProjectID]*sync.Mutex
+	environmentLocks map[store.EnvironmentID]*environmentLock
 	publicSuffix     string
+}
+
+type environmentLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 var ErrValidation = errors.New("validation")
@@ -41,7 +47,7 @@ var ErrValidation = errors.New("validation")
 var ErrConflict = store.ErrConflict
 
 func NewController(st store.Store, be backend.Backend, bld *build.Builder, sealer *crypto.Sealer, ng *router.NginxManager, ingress *router.Ingress, logf func(string, ...any)) *Controller {
-	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, environmentLocks: map[store.EnvironmentID]*sync.Mutex{}, publicSuffix: "flotilla.local"}
+	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, projectLocks: map[store.ProjectID]*sync.Mutex{}, environmentLocks: map[store.EnvironmentID]*environmentLock{}, publicSuffix: "flotilla.local"}
 	return c
 }
 
@@ -59,16 +65,37 @@ func (c *Controller) lockService(sid store.ServiceID) func() {
 	return m.Unlock
 }
 
-func (c *Controller) lockEnvironment(eid store.EnvironmentID) func() {
+func (c *Controller) lockProject(pid store.ProjectID) func() {
 	c.locksMu.Lock()
-	m := c.environmentLocks[eid]
+	m := c.projectLocks[pid]
 	if m == nil {
 		m = &sync.Mutex{}
-		c.environmentLocks[eid] = m
+		c.projectLocks[pid] = m
 	}
 	c.locksMu.Unlock()
 	m.Lock()
 	return m.Unlock
+}
+
+func (c *Controller) lockEnvironment(eid store.EnvironmentID) func() {
+	c.locksMu.Lock()
+	l := c.environmentLocks[eid]
+	if l == nil {
+		l = &environmentLock{}
+		c.environmentLocks[eid] = l
+	}
+	l.refs++
+	c.locksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		c.locksMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(c.environmentLocks, eid)
+		}
+		c.locksMu.Unlock()
+	}
 }
 
 func (c *Controller) Logf(format string, args ...any) {
@@ -204,6 +231,8 @@ func (c *Controller) createEnvironment(ctx context.Context, p *store.Project, na
 }
 
 func (c *Controller) CreateEnvironment(ctx context.Context, projectID store.ProjectID, name string) (*store.Environment, error) {
+	unlock := c.lockProject(projectID)
+	defer unlock()
 	p, err := c.st.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -242,6 +271,8 @@ func (c *Controller) DeleteEnvironment(ctx context.Context, id store.Environment
 }
 
 func (c *Controller) DeleteProject(ctx context.Context, id store.ProjectID) error {
+	unlock := c.lockProject(id)
+	defer unlock()
 	p, err := c.st.GetProject(ctx, id)
 	if err != nil {
 		return err
@@ -315,6 +346,8 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 		}
 		env = found
 	}
+	unlockProject := c.lockProject(env.ProjectID)
+	defer unlockProject()
 	unlock := c.lockEnvironment(env.ID)
 	defer unlock()
 	env, err = c.st.GetEnvironment(ctx, env.ID)

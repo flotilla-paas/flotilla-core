@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,11 +20,12 @@ const (
 	defaultPageLimit = 50
 	maxPageLimit     = 200
 
-	codeInvalid    = "invalid_request"
-	codeValidation = "validation_failed"
-	codeNotFound   = "not_found"
-	codeConflict   = "conflict"
-	codeInternal   = "internal_error"
+	codeInvalid          = "invalid_request"
+	codeValidation       = "validation_failed"
+	codeNotFound         = "not_found"
+	codeMethodNotAllowed = "method_not_allowed"
+	codeConflict         = "conflict"
+	codeInternal         = "internal_error"
 )
 
 type Server struct {
@@ -48,7 +50,9 @@ func New(ctrl *reconciler.Controller) *Server {
 	return s
 }
 
-func (s *Server) Handler() http.Handler { return requestIDMiddleware(logMiddleware(s.mux)) }
+func (s *Server) Handler() http.Handler {
+	return requestIDMiddleware(envelopeMiddleware(logMiddleware(s.mux)))
+}
 
 func (s *Server) routes() {
 	m := s.mux
@@ -159,8 +163,13 @@ func validRequestID(raw string) bool {
 	return true
 }
 
+type requestIDContextKey struct{}
+
 func requestID(r *http.Request) string {
-	if raw := r.Header.Get("X-Request-Id"); raw != "" {
+	if id, ok := r.Context().Value(requestIDContextKey{}).(string); ok && validRequestID(id) {
+		return id
+	}
+	if raw := r.Header.Get("X-Request-Id"); validRequestID(raw) {
 		return raw
 	}
 	return newRequestID()
@@ -174,7 +183,50 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 		}
 		r.Header.Set("X-Request-Id", id)
 		w.Header().Set("X-Request-Id", id)
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDContextKey{}, id)))
+	})
+}
+
+type responseStatusWriter struct {
+	http.ResponseWriter
+	status    int
+	intercept bool
+}
+
+func (w *responseStatusWriter) WriteHeader(code int) {
+	if (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) && !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+		w.status = code
+		w.intercept = true
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *responseStatusWriter) Write(b []byte) (int, error) {
+	if w.intercept {
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *responseStatusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func envelopeMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &responseStatusWriter{ResponseWriter: w}
+		next.ServeHTTP(rw, r)
+		if !rw.intercept {
+			return
+		}
+		if rw.status == http.StatusMethodNotAllowed {
+			writeErr(w, r, rw.status, codeMethodNotAllowed, "method not allowed", nil)
+			return
+		}
+		writeErr(w, r, http.StatusNotFound, codeNotFound, "resource not found", nil)
 	})
 }
 
@@ -634,12 +686,28 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
-	evs, err := s.ctrl.Store().ListEvents(r.Context(), store.ServiceID(r.PathValue("id")), 0)
+	cursor, err := pageCursor(r)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid cursor", nil)
+		return
+	}
+	limit := pageLimit(r)
+	evs, err := s.ctrl.Store().ListEventsPage(r.Context(), store.ServiceID(r.PathValue("id")), cursor.LastCreatedAt, store.EventID(cursor.LastID), limit+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "events", evs, true)
+	next := ""
+	if len(evs) > limit {
+		evs = evs[:limit]
+		last := evs[len(evs)-1]
+		next = encodePageCursor(pageCursorValue{Offset: len(evs), LastID: pageItemID(last.ID), LastCreatedAt: last.CreatedAt})
+	}
+	out := map[string]any{"events": evs, "limit": limit}
+	if next != "" {
+		out["next_cursor"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
@@ -698,7 +766,8 @@ func (s *Server) setEnv(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"status": "set", "key": body.Key}
 	if body.Restart {
 		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
-			resp["restart_error"] = err.Error()
+			s.ctrl.Logf("restart service %s after env set failed: %v", r.PathValue("id"), err)
+			resp["restart_error"] = "restart failed"
 		} else {
 			resp["restarted"] = true
 		}
@@ -742,7 +811,8 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"status": "imported", "count": count}
 	if body.Restart && count > 0 {
 		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
-			resp["restart_error"] = err.Error()
+			s.ctrl.Logf("restart service %s after env import failed: %v", r.PathValue("id"), err)
+			resp["restart_error"] = "restart failed"
 		} else {
 			resp["restarted"] = true
 		}

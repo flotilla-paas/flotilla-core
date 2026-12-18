@@ -62,7 +62,8 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	}
 	rc, err := s.ctrl.Backend().Logs(r.Context(), store.ServiceID(r.PathValue("id")), follow)
 	if err != nil {
-		sseEvent(w, f, "error", err.Error())
+		s.ctrl.Logf("logs stream %s: %v", r.PathValue("id"), err)
+		sseEvent(w, f, "error", "stream unavailable")
 		return
 	}
 	defer func() {
@@ -97,12 +98,14 @@ func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
 	emit := func() bool {
 		st, err := s.ctrl.Backend().Metrics(r.Context(), id)
 		if err != nil {
-			sseEvent(w, f, "error", err.Error())
+			s.ctrl.Logf("metrics stream %s: %v", id, err)
+			sseEvent(w, f, "error", "metrics unavailable")
 			return false
 		}
 		b, err := jsonMarshal(st)
 		if err != nil {
-			sseEvent(w, f, "error", err.Error())
+			s.ctrl.Logf("metrics encode %s: %v", id, err)
+			sseEvent(w, f, "error", "metrics unavailable")
 			return false
 		}
 		sseEvent(w, f, "metrics", string(b))

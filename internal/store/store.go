@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -59,6 +60,7 @@ type Store interface {
 
 	CreateEvent(ctx context.Context, e *DeployEvent) error
 	ListEvents(ctx context.Context, serviceID ServiceID, limit int) ([]*DeployEvent, error)
+	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
 
 	Close() error
 }
