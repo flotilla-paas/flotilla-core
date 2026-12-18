@@ -18,6 +18,9 @@ type operationScanner interface {
 }
 
 func validateOperationIdentity(op *Operation) error {
+	if op == nil {
+		return fmt.Errorf("%w: operation is required", ErrInvalidOperationID)
+	}
 	if !lifecycle.ValidOperationID(op.ID) {
 		return fmt.Errorf("%w: operation id must be a non-empty op_ value without whitespace", ErrInvalidOperationID)
 	}
@@ -54,6 +57,9 @@ func validateOperationEvent(op *Operation, ev *OperationEvent) error {
 
 func validateOperationDeliveries(op *Operation, deliveries []*WebhookDelivery) error {
 	for _, delivery := range deliveries {
+		if delivery == nil {
+			return fmt.Errorf("%w: delivery is required", ErrInvalidOperationID)
+		}
 		if err := validateRelatedOperationID(op.ID, delivery.OperationID, "delivery operation id"); err != nil {
 			return err
 		}
@@ -155,6 +161,16 @@ func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context,
 }
 
 func (s *SQLiteStore) UpdateOperation(ctx context.Context, op *Operation) error {
+	if op == nil {
+		return fmt.Errorf("%w: operation is required", ErrInvalidOperationID)
+	}
+	existing, err := s.GetOperation(ctx, op.ID)
+	if err != nil {
+		return err
+	}
+	if existing.ServiceID != op.ServiceID || existing.ProjectID != op.ProjectID || existing.EnvironmentID != op.EnvironmentID {
+		return fmt.Errorf("%w: operation resource references cannot change", ErrInvalidOperationID)
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE operations SET service_id=?,project_id=?,environment_id=?,kind=?,status=?,stage=?,progress_stage=?,progress_current=?,progress_total=?,target_release_id=?,previous_release_id=?,previous_healthy=?,target_replicas=?,purge_data=?,rollback_of=?,failure_reason=?,error_code=?,message=?,request_metadata=?,updated_at=?,started_at=?,finished_at=? WHERE id=?`,
 		op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
@@ -261,6 +277,9 @@ func (s *SQLiteStore) ListOperations(ctx context.Context, filter OperationFilter
 }
 
 func (s *SQLiteStore) AppendOperationEvent(ctx context.Context, ev *OperationEvent) error {
+	if ev == nil {
+		return fmt.Errorf("%w: operation event is required", ErrInvalidOperationID)
+	}
 	op, err := s.validateOperationReference(ctx, ev.OperationID, "event operation id")
 	if err != nil {
 		return err

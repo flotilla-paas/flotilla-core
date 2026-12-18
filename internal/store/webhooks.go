@@ -85,6 +85,9 @@ func (s *SQLiteStore) CreateWebhookDelivery(ctx context.Context, d *WebhookDeliv
 }
 
 func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operation, ev *OperationEvent, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
+	if p == nil {
+		return fmt.Errorf("%w: pending webhook deploy is required", ErrInvalidOperationID)
+	}
 	if err := validateOperationIdentity(op); err != nil {
 		return err
 	}

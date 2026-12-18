@@ -1585,6 +1585,29 @@ func (c *Controller) recoverOperations(ctx context.Context) error {
 			}
 		}
 		committed := lifecycle.Committed(*toLifecycleOperation(op))
+		if !lifecycle.ValidOperationID(op.ID) {
+			now := time.Now().UTC()
+			legacy := *op
+			legacy.Status = lifecycle.OperationFailed
+			legacy.Failure = lifecycle.FailureInterrupted
+			legacy.ErrorCode = lifecycle.ErrorCode(lifecycle.FailureInterrupted)
+			legacy.Message = "interrupted by control plane restart"
+			legacy.UpdatedAt = now
+			if legacy.FinishedAt == nil {
+				finished := now
+				legacy.FinishedAt = &finished
+			}
+			if err := c.st.UpdateOperation(ctx, &legacy); err != nil {
+				unlock()
+				return err
+			}
+			c.recordOperationLifecycle(ctx, &legacy, store.EventFailed, legacy.Message)
+			if serr == nil {
+				c.compensateFailedLocked(ctx, sv, &legacy, committed, legacy.Message)
+			}
+			unlock()
+			continue
+		}
 		next, _, terr := lifecycle.Transition(state, lifecycle.Event{
 			Kind:        lifecycle.EventRecover,
 			OperationID: op.ID,
