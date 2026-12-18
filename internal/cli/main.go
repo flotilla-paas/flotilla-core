@@ -101,11 +101,11 @@ func (a *App) Run(args []string) error {
 		return a.runAuth(rest)
 	case "whoami", "status":
 		return a.runWhoami(rest)
-	case "projects", "project":
+	case "projects":
 		return a.runProjects(rest)
-	case "environments", "environment", "envs", "env":
+	case "environments":
 		return a.runEnvironments(rest)
-	case "services", "service", "svc":
+	case "services":
 		return a.runServices(rest)
 	case "deploy":
 		return a.runDeploy(rest)
@@ -115,14 +115,12 @@ func (a *App) Run(args []string) error {
 		return a.runRollback(rest)
 	case "destroy":
 		return a.runDestroy(rest)
-	case "operations", "operation", "ops", "op":
+	case "operations":
 		return a.runOperations(rest)
-	case "logs", "log":
+	case "logs":
 		return a.runLogs(rest)
 	case "metrics":
 		return a.runMetrics(rest)
-	case "version":
-		return a.runVersion(rest)
 	default:
 		return usagef("unknown command %q", command)
 	}
@@ -173,7 +171,6 @@ Commands:
   logs <service> [--tail N] [--since T] [--filter S] [--follow]
   metrics <service> [--range 5m|1h|24h]
   whoami | status
-  version
 
 Global options:
   --api-url URL       override API URL (env FLOTILLA_API_URL)

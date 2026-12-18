@@ -88,15 +88,15 @@ func (a *App) runLogs(args []string) error {
 			_, err := fmt.Fprintln(a.stdout, line)
 			return err
 		}
-		if a.global.JSON {
-			collected = append(collected, line)
-			return nil
-		}
 		if tail > 0 {
 			tailLines = append(tailLines, line)
 			if len(tailLines) > tail {
 				tailLines = tailLines[len(tailLines)-tail:]
 			}
+			return nil
+		}
+		if a.global.JSON {
+			collected = append(collected, line)
 			return nil
 		}
 		_, err := fmt.Fprintln(a.stdout, line)
@@ -118,7 +118,8 @@ func (a *App) runLogs(args []string) error {
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
-			if err := emit(strings.TrimSuffix(scanner.Text(), "\r")); err != nil {
+			if emitErr := emit(strings.TrimSuffix(scanner.Text(), "\r")); emitErr != nil {
+				err = emitErr
 				break
 			}
 		}
@@ -130,7 +131,14 @@ func (a *App) runLogs(args []string) error {
 		return err
 	}
 	if a.global.JSON && !follow {
-		data, err := json.MarshalIndent(collected, "", "  ")
+		lines := collected
+		if tail > 0 {
+			lines = tailLines
+		}
+		if lines == nil {
+			lines = []string{}
+		}
+		data, err := json.MarshalIndent(lines, "", "  ")
 		if err != nil {
 			return err
 		}

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -57,10 +56,7 @@ func newClient(apiURL, token, caFile string, withJar bool) (*Client, error) {
 	if err != nil || u.Host == "" {
 		return nil, errors.New("invalid API URL")
 	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return nil, errors.New("API URL must use https")
-	}
-	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+	if u.Scheme != "https" {
 		return nil, errors.New("API URL must use https")
 	}
 	u.RawQuery = ""
@@ -102,14 +98,6 @@ func normalizeAPIPath(path string) string {
 		return path
 	}
 	return path + "/api/v1"
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
 }
 
 func (c *Client) APIURL() string {

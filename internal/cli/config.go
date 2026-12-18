@@ -115,11 +115,15 @@ func quoteConfigValue(value string) string {
 
 func SaveConfig(path string, cfg Config) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("set config directory permissions: %w", err)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create config directory: %w", err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("set config directory permissions: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("stat config directory: %w", err)
 	}
 	var b strings.Builder
 	writeConfigField := func(key, value string) {

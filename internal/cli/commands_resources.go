@@ -301,7 +301,7 @@ func serviceFlagDefs() map[string]flagDef {
 
 func serviceBody(res parseResult, includeName bool) (map[string]any, error) {
 	body := map[string]any{}
-	if includeName {
+	if includeName && res.has("name") {
 		body["name"] = res.get("name")
 	}
 	for _, key := range []string{"type", "source", "image", "repo-url", "git-ref", "build-path", "start-cmd", "health-path", "engine", "data-path"} {
@@ -344,16 +344,6 @@ func (a *App) runServices(args []string) error {
 	}
 	sub := args[0]
 	rest := args[1:]
-	switch sub {
-	case "deploy":
-		return a.runDeploy(rest)
-	case "scale":
-		return a.runScale(rest)
-	case "rollback":
-		return a.runRollback(rest)
-	case "destroy":
-		return a.runDestroy(rest)
-	}
 	defs := serviceFlagDefs()
 	res, err := parseCommandArgs(rest, defs)
 	if err != nil {
@@ -455,7 +445,7 @@ func (a *App) runServices(args []string) error {
 		if err := extraArgs(res, 1); err != nil {
 			return err
 		}
-		body, err := serviceBody(res, false)
+		body, err := serviceBody(res, true)
 		if err != nil {
 			return err
 		}

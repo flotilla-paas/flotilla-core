@@ -153,7 +153,7 @@ func renderOperation(a *App, raw []byte, op Operation) error {
 		return a.writeJSON(raw)
 	}
 	return writeTable(a.stdout, []string{"ID", "KIND", "STATUS", "STAGE", "SERVICE", "MESSAGE"}, [][]string{{
-		string(op.ID), string(op.Kind), string(op.Status), op.Stage, string(op.ServiceID), op.Message,
+		string(op.ID), string(op.Kind), string(op.Status), string(op.Stage), string(op.ServiceID), op.Message,
 	}})
 }
 
@@ -167,7 +167,7 @@ func renderOperations(a *App, items []json.RawMessage) error {
 		if err := json.Unmarshal(item, &op); err != nil {
 			return fmt.Errorf("decode operation: %w", err)
 		}
-		rows = append(rows, []string{string(op.ID), string(op.Kind), string(op.Status), op.Stage, string(op.ServiceID), op.Message})
+		rows = append(rows, []string{string(op.ID), string(op.Kind), string(op.Status), string(op.Stage), string(op.ServiceID), op.Message})
 	}
 	return writeTable(a.stdout, []string{"ID", "KIND", "STATUS", "STAGE", "SERVICE", "MESSAGE"}, rows)
 }

@@ -20,6 +20,9 @@ type waitOptions struct {
 
 func parseDurationArg(raw, label string) (time.Duration, error) {
 	if d, err := time.ParseDuration(raw); err == nil {
+		if d < 0 {
+			return 0, usagef("invalid %s: %q", label, raw)
+		}
 		return d, nil
 	}
 	seconds, err := strconv.Atoi(raw)
@@ -119,7 +122,7 @@ func waitForOperation(ctx context.Context, client *Client, opRef OperationID, op
 type operationEventStatus struct {
 	OperationID OperationID     `json:"operation_id"`
 	Status      OperationStatus `json:"status"`
-	Stage       string          `json:"stage"`
+	Stage       OperationStage  `json:"stage"`
 	Message     string          `json:"message"`
 }
 

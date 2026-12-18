@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const defaultAPIURL = "http://127.0.0.1:8099/api/v1"
+const defaultAPIURL = "https://127.0.0.1:8099/api/v1"
 
 func (a *App) runAuth(args []string) error {
 	if len(args) == 0 {
@@ -128,7 +128,6 @@ func (a *App) runAuthLogin(args []string) error {
 	res, err := parseCommandArgs(args, map[string]flagDef{
 		"name":       {Canonical: "name", TakesValue: true},
 		"token-name": {Canonical: "name", TakesValue: true},
-		"username":   {Canonical: "username", TakesValue: true},
 	})
 	if err != nil {
 		return err
@@ -143,10 +142,7 @@ func (a *App) runAuthLogin(args []string) error {
 	if tokenName == "" {
 		tokenName = "flotilla-cli"
 	}
-	username := strings.TrimSpace(res.get("username"))
-	if username == "" {
-		username = "admin"
-	}
+	username := "admin"
 	defaultURL := a.settings.APIURL
 	if strings.TrimSpace(defaultURL) == "" {
 		defaultURL = defaultAPIURL
@@ -206,6 +202,16 @@ func (a *App) runAuthLogin(args []string) error {
 	next.TokenName = tokenName
 	next.CAFile = a.settings.CAFile
 	if err := SaveConfig(a.cfgPath, next); err != nil {
+		revokeClient, clientErr := NewClient(client.APIURL(), tokenResp.Token, a.settings.CAFile)
+		if clientErr != nil {
+			return errors.Join(err, fmt.Errorf("revoke token: %w", clientErr))
+		}
+		revokePath := "/auth/tokens/" + url.PathEscape(string(tokenResp.APIToken.ID))
+		if _, revokeErr := revokeClient.DoJSON(ctx, http.MethodDelete, revokePath, nil, nil, requestOptions{}); revokeErr != nil {
+			return errors.Join(err, fmt.Errorf("revoke token: %w", revokeErr))
+		}
+		_, logoutErr := client.DoJSON(ctx, http.MethodPost, "/auth/logout", nil, map[string]any{}, tokenOpts)
+		ignoreError(logoutErr)
 		return err
 	}
 	_, logoutErr := client.DoJSON(ctx, http.MethodPost, "/auth/logout", nil, map[string]any{}, tokenOpts)
@@ -250,9 +256,13 @@ func (a *App) runAuthLogout(args []string) error {
 			tokenID := a.settings.TokenID
 			if tokenID == "" {
 				data, listErr := client.DoJSON(ctx, http.MethodGet, "/auth/tokens", nil, nil, a.requestOptions())
-				if listErr == nil {
+				if listErr != nil {
+					revokeErr = fmt.Errorf("list tokens: %w", listErr)
+				} else {
 					var list TokenListResponse
-					if json.Unmarshal(data, &list) == nil {
+					if err := json.Unmarshal(data, &list); err != nil {
+						revokeErr = fmt.Errorf("decode token list: %w", err)
+					} else {
 						prefix := tokenPrefix(token)
 						for _, item := range list.Tokens {
 							if item.Prefix == prefix {
@@ -260,10 +270,13 @@ func (a *App) runAuthLogout(args []string) error {
 								break
 							}
 						}
+						if tokenID == "" {
+							revokeErr = errors.New("could not locate current token to revoke")
+						}
 					}
 				}
 			}
-			if tokenID != "" {
+			if revokeErr == nil && tokenID != "" {
 				path := "/auth/tokens/" + url.PathEscape(string(tokenID))
 				if _, err := client.DoJSON(ctx, http.MethodDelete, path, nil, nil, a.requestOptions()); err != nil {
 					var apiErr *APIError
@@ -274,14 +287,14 @@ func (a *App) runAuthLogout(args []string) error {
 			}
 		}
 	}
-	if err := RemoveConfig(a.cfgPath); err != nil && revokeErr == nil {
-		revokeErr = err
+	if revokeErr == nil {
+		revokeErr = RemoveConfig(a.cfgPath)
 	}
-	a.settings.Token = ""
-	a.settings.TokenID = ""
 	if revokeErr != nil {
 		return revokeErr
 	}
+	a.settings.Token = ""
+	a.settings.TokenID = ""
 	if a.global.JSON {
 		return a.writeJSON([]byte(`{"status":"logged_out"}`))
 	}
@@ -326,37 +339,4 @@ func (a *App) runWhoami(args []string) error {
 		{"authenticated", fmt.Sprintf("%t", info.Authenticated)},
 		{"token_name", tokenName},
 	})
-}
-
-func (a *App) runVersion(args []string) error {
-	res, err := parseCommandArgs(args, map[string]flagDef{})
-	if err != nil {
-		return err
-	}
-	if res.help {
-		return a.printHelp("usage: flotilla version")
-	}
-	if err := extraArgs(res, 0); err != nil {
-		return err
-	}
-	client, err := a.client(false)
-	if err != nil {
-		return err
-	}
-	data, err := client.DoJSON(context.Background(), http.MethodGet, "/version", nil, nil, a.requestOptions())
-	if err != nil {
-		return err
-	}
-	if a.global.JSON {
-		return a.writeJSON(data)
-	}
-	var out struct {
-		Name string `json:"name"`
-		API  string `json:"api"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return fmt.Errorf("decode version response: %w", err)
-	}
-	_, err = fmt.Fprintf(a.stdout, "%s api %s\n", out.Name, out.API)
-	return err
 }

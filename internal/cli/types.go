@@ -18,6 +18,8 @@ type BackupID string
 
 type OperationStatus string
 type OperationKind string
+type OperationStage string
+type TokenScope string
 type ServiceType string
 type SourceType string
 type EngineType string
@@ -80,7 +82,7 @@ type Operation struct {
 	EnvironmentID     EnvironmentID   `json:"environment_id"`
 	Kind              OperationKind   `json:"kind"`
 	Status            OperationStatus `json:"status"`
-	Stage             string          `json:"stage"`
+	Stage             OperationStage  `json:"stage"`
 	TargetReleaseID   ReleaseID       `json:"target_release_id,omitempty"`
 	PreviousReleaseID ReleaseID       `json:"previous_release_id,omitempty"`
 	RollbackOf        ReleaseID       `json:"rollback_of,omitempty"`
@@ -109,7 +111,7 @@ type SessionInfo struct {
 type TokenInfo struct {
 	ID        TokenID    `json:"id"`
 	Name      string     `json:"name"`
-	Scope     string     `json:"scope"`
+	Scope     TokenScope `json:"scope"`
 	Prefix    string     `json:"prefix"`
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
