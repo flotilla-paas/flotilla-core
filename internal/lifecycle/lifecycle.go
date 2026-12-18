@@ -381,7 +381,7 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if state.Operation != nil && isActive(state.Operation.Status) {
 		return transitionError(state, event, ErrorOperationInProgress, "another operation is active")
 	}
-	if event.OperationID != "" && operationIDUsed(state, event.OperationID) {
+	if operationIDUsed(state, event.OperationID) {
 		return transitionError(state, event, ErrorIllegalTransition, "operation id must be distinct from previous operations")
 	}
 	if action == OperationScale && event.Replicas < 1 {
@@ -436,8 +436,9 @@ func queueOperation(state *State, event Event, action OperationKind, target Rele
 	}
 	state.Operation = op
 	state.LastFailure = ""
-	if event.OperationID != "" {
-		state.UsedOperationIDs = append(state.UsedOperationIDs, event.OperationID)
+	state.UsedOperationIDs = append(state.UsedOperationIDs, event.OperationID)
+	if len(state.UsedOperationIDs) > maxRememberedOperationIDs {
+		state.UsedOperationIDs = append([]OperationID(nil), state.UsedOperationIDs[len(state.UsedOperationIDs)-maxRememberedOperationIDs:]...)
 	}
 	if action == OperationDestroy {
 		state.CandidateRelease = ""
@@ -460,6 +461,8 @@ func requiresTarget(action OperationKind) bool {
 func requiresActiveRelease(action OperationKind) bool {
 	return action == OperationConfigChange || action == OperationRestart || action == OperationScale
 }
+
+const maxRememberedOperationIDs = 64
 
 func operationIDUsed(state *State, id OperationID) bool {
 	for _, used := range state.UsedOperationIDs {
