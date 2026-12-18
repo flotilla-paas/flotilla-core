@@ -187,6 +187,7 @@ const (
 	ErrorInvalidScale         ErrorCode = "invalid_scale"
 	ErrorServiceDestroyed     ErrorCode = "service_destroyed"
 	ErrorIncompleteOperation  ErrorCode = "incomplete_operation"
+	ErrorStaleOperation       ErrorCode = "stale_operation"
 )
 
 var (
@@ -199,6 +200,7 @@ var (
 	ErrInvalidScale         = errors.New("lifecycle: replica count must be at least one")
 	ErrServiceDestroyed     = errors.New("lifecycle: service is destroyed")
 	ErrIncompleteOperation  = errors.New("lifecycle: operation has not reached its final stage")
+	ErrStaleOperation       = errors.New("lifecycle: event does not match active operation")
 )
 
 type TransitionError struct {
@@ -235,6 +237,8 @@ func (e *TransitionError) Unwrap() error {
 		return ErrServiceDestroyed
 	case ErrorIncompleteOperation:
 		return ErrIncompleteOperation
+	case ErrorStaleOperation:
+		return ErrStaleOperation
 	default:
 		return nil
 	}
@@ -377,9 +381,6 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if action == OperationScale && event.Replicas < 1 {
 		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
 	}
-	if action == OperationRollback && event.Release == "" {
-		return transitionError(state, event, ErrorIllegalTransition, "rollback requires a target release")
-	}
 	target := event.Release
 	if target == "" {
 		switch action {
@@ -390,13 +391,18 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 		default:
 		}
 	}
-	if action == OperationRollback && target == "" {
-		return transitionError(state, event, ErrorIllegalTransition, "rollback target release is empty")
+	if requiresTarget(action) && target == "" {
+		return transitionError(state, event, ErrorIllegalTransition, "operation requires a target release")
 	}
 	replicas := event.Replicas
 	if replicas < 1 {
 		replicas = state.Replicas
 	}
+	queueOperation(state, event, action, target, replicas, event.PurgeData, effects)
+	return nil
+}
+
+func queueOperation(state *State, event Event, action OperationKind, target ReleaseID, replicas int, purgeData bool, effects *[]Effect) {
 	op := &Operation{
 		ID:             event.OperationID,
 		Action:         action,
@@ -404,7 +410,7 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 		Progress:       Progress{Stage: StageQueued},
 		TargetRelease:  target,
 		TargetReplicas: replicas,
-		PurgeData:      event.PurgeData,
+		PurgeData:      purgeData,
 	}
 	state.Operation = op
 	state.LastFailure = ""
@@ -418,8 +424,18 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 		Release:   target,
 		Stage:     StageQueued,
 		Replicas:  replicas,
-		PurgeData: event.PurgeData,
+		PurgeData: purgeData,
 	})
+}
+
+func requiresTarget(action OperationKind) bool {
+	return action == OperationDeploy || action == OperationBuild || action == OperationRollback
+}
+
+func checkOperationMatch(op *Operation, event Event, state *State) error {
+	if event.OperationID != "" && op.ID != event.OperationID {
+		return transitionError(state, event, ErrorStaleOperation, "event targets a different operation")
+	}
 	return nil
 }
 
@@ -430,6 +446,9 @@ func advanceStage(state *State, event Event, effects *[]Effect) error {
 	}
 	if !isActive(op.Status) {
 		return transitionError(state, event, ErrorIllegalTransition, "operation is not active")
+	}
+	if err := checkOperationMatch(op, event, state); err != nil {
+		return err
 	}
 	plan, ok := stagePlan(op.Action)
 	if !ok {
@@ -473,6 +492,9 @@ func succeedOperation(state *State, event Event, effects *[]Effect) error {
 	}
 	if !isActive(op.Status) {
 		return transitionError(state, event, ErrorIllegalTransition, "operation is not active")
+	}
+	if err := checkOperationMatch(op, event, state); err != nil {
+		return err
 	}
 	plan, ok := stagePlan(op.Action)
 	if !ok {
@@ -520,6 +542,9 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 	if !isActive(op.Status) {
 		return transitionError(state, event, ErrorIllegalTransition, "operation is not active")
 	}
+	if err := checkOperationMatch(op, event, state); err != nil {
+		return err
+	}
 	reason := event.Failure
 	if reason == "" {
 		reason = failureForStage(op.Progress.Stage)
@@ -544,6 +569,9 @@ func cancelOperation(state *State, event Event, effects *[]Effect) error {
 	}
 	if !isActive(op.Status) {
 		return transitionError(state, event, ErrorOperationNotActive, "operation is not active")
+	}
+	if err := checkOperationMatch(op, event, state); err != nil {
+		return err
 	}
 	if Committed(*op) {
 		return transitionError(state, event, ErrorCancellationRejected, "operation has reached its commit point")
@@ -576,33 +604,14 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 	if target == "" {
 		target = state.CandidateRelease
 	}
+	if requiresTarget(op.Action) && target == "" {
+		return transitionError(state, event, ErrorIllegalTransition, "operation requires a target release")
+	}
 	replicas := op.TargetReplicas
 	if replicas < 1 {
 		replicas = state.Replicas
 	}
-	next := &Operation{
-		ID:             event.OperationID,
-		Action:         op.Action,
-		Status:         OperationPending,
-		Progress:       Progress{Stage: StageQueued},
-		TargetRelease:  target,
-		TargetReplicas: replicas,
-		PurgeData:      op.PurgeData,
-	}
-	state.Operation = next
-	state.LastFailure = ""
-	if next.Action == OperationDestroy {
-		state.CandidateRelease = ""
-	} else if target != "" {
-		state.CandidateRelease = target
-	}
-	*effects = append(*effects, Effect{
-		Kind:      EffectQueued,
-		Release:   target,
-		Stage:     StageQueued,
-		Replicas:  replicas,
-		PurgeData: next.PurgeData,
-	})
+	queueOperation(state, event, op.Action, target, replicas, op.PurgeData, effects)
 	return nil
 }
 
@@ -610,6 +619,9 @@ func recoverInterrupted(state *State, event Event, effects *[]Effect) error {
 	op := state.Operation
 	if op == nil || !isActive(op.Status) {
 		return nil
+	}
+	if err := checkOperationMatch(op, event, state); err != nil {
+		return err
 	}
 	op.Status = OperationFailed
 	op.Failure = FailureInterrupted

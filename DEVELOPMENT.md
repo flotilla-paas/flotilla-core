@@ -116,6 +116,7 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
+| `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
 | `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 

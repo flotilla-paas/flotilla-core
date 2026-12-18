@@ -209,6 +209,7 @@ flotilla-core/
 │   ├── build/            # git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image
 │   ├── router/           # ingress (hostname allocation) + nginx vhost manager
 │   ├── reconciler/       # Controller (orchestration) + reconcile Loop + log bus
+│   ├── lifecycle/        # pure service lifecycle state machine + status projection
 │   └── api/              # REST + SSE HTTP surface (/api/v1)
 ├── deploy/               # install.sh, flotillad.service, shared nginx map
 │                         # (generated per-service vhosts land under $FLOTILLA_ROOT/deploy)

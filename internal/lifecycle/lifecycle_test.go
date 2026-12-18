@@ -113,86 +113,86 @@ func TestCommitPoints(t *testing.T) {
 
 func TestLegalOperationFlows(t *testing.T) {
 	cases := []struct {
-		name       string
-		event      Event
-		action     OperationKind
-		role       ServiceStatus
-		release    ReleaseID
-		replicas   int
-		effects    []EffectKind
-		committed  bool
-		endDeleted bool
+		name        string
+		event       Event
+		action      OperationKind
+		wantService ServiceStatus
+		release     ReleaseID
+		replicas    int
+		effects     []EffectKind
+		committed   bool
+		endDeleted  bool
 	}{
 		{
-			name:      "deploy",
-			event:     Event{Kind: EventDeploy, Release: "rel_new", Replicas: 3},
-			action:    OperationDeploy,
-			role:      ServiceDeploying,
-			release:   "rel_new",
-			replicas:  3,
-			effects:   []EffectKind{EffectBuild, EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "deploy",
+			event:       Event{Kind: EventDeploy, Release: "rel_new", Replicas: 3},
+			action:      OperationDeploy,
+			wantService: ServiceDeploying,
+			release:     "rel_new",
+			replicas:    3,
+			effects:     []EffectKind{EffectBuild, EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:      "build",
-			event:     Event{Kind: EventBuild, Release: "rel_new", Replicas: 2},
-			action:    OperationBuild,
-			role:      ServiceDeploying,
-			release:   "rel_new",
-			replicas:  2,
-			effects:   []EffectKind{EffectBuild, EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "build",
+			event:       Event{Kind: EventBuild, Release: "rel_new", Replicas: 2},
+			action:      OperationBuild,
+			wantService: ServiceDeploying,
+			release:     "rel_new",
+			replicas:    2,
+			effects:     []EffectKind{EffectBuild, EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:      "config change",
-			event:     Event{Kind: EventConfigChange, Release: "rel_new", Replicas: 2},
-			action:    OperationConfigChange,
-			role:      ServiceRestarting,
-			release:   "rel_new",
-			replicas:  2,
-			effects:   []EffectKind{EffectStartContainers, EffectHealthCheck, EffectCommitBackend, EffectDrainOld, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "config change",
+			event:       Event{Kind: EventConfigChange, Release: "rel_new", Replicas: 2},
+			action:      OperationConfigChange,
+			wantService: ServiceRestarting,
+			release:     "rel_new",
+			replicas:    2,
+			effects:     []EffectKind{EffectStartContainers, EffectHealthCheck, EffectCommitBackend, EffectDrainOld, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:      "restart",
-			event:     Event{Kind: EventRestart, Release: "rel_new", Replicas: 2},
-			action:    OperationRestart,
-			role:      ServiceRestarting,
-			release:   "rel_new",
-			replicas:  2,
-			effects:   []EffectKind{EffectStartContainers, EffectHealthCheck, EffectCommitBackend, EffectDrainOld, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "restart",
+			event:       Event{Kind: EventRestart, Release: "rel_new", Replicas: 2},
+			action:      OperationRestart,
+			wantService: ServiceRestarting,
+			release:     "rel_new",
+			replicas:    2,
+			effects:     []EffectKind{EffectStartContainers, EffectHealthCheck, EffectCommitBackend, EffectDrainOld, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:      "scale",
-			event:     Event{Kind: EventScale, Release: "rel_new", Replicas: 4},
-			action:    OperationScale,
-			role:      ServiceDeploying,
-			release:   "rel_new",
-			replicas:  4,
-			effects:   []EffectKind{EffectCommitBackend, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "scale",
+			event:       Event{Kind: EventScale, Release: "rel_new", Replicas: 4},
+			action:      OperationScale,
+			wantService: ServiceDeploying,
+			release:     "rel_new",
+			replicas:    4,
+			effects:     []EffectKind{EffectCommitBackend, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:      "rollback",
-			event:     Event{Kind: EventRollback, Release: "rel_old", Replicas: 2},
-			action:    OperationRollback,
-			role:      ServiceRollingBack,
-			release:   "rel_old",
-			replicas:  2,
-			effects:   []EffectKind{EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
-			committed: true,
+			name:        "rollback",
+			event:       Event{Kind: EventRollback, Release: "rel_old", Replicas: 2},
+			action:      OperationRollback,
+			wantService: ServiceRollingBack,
+			release:     "rel_old",
+			replicas:    2,
+			effects:     []EffectKind{EffectStartContainers, EffectHealthCheck, EffectSwapRoutes, EffectDrainOld, EffectCleanup, EffectCompleted},
+			committed:   true,
 		},
 		{
-			name:       "destroy",
-			event:      Event{Kind: EventDestroy, PurgeData: true},
-			action:     OperationDestroy,
-			role:       ServiceDestroying,
-			release:    "rel_old",
-			replicas:   2,
-			effects:    []EffectKind{EffectDestroy, EffectCleanup, EffectCompleted},
-			committed:  true,
-			endDeleted: true,
+			name:        "destroy",
+			event:       Event{Kind: EventDestroy, PurgeData: true},
+			action:      OperationDestroy,
+			wantService: ServiceDestroying,
+			release:     "rel_old",
+			replicas:    2,
+			effects:     []EffectKind{EffectDestroy, EffectCleanup, EffectCompleted},
+			committed:   true,
+			endDeleted:  true,
 		},
 	}
 	for _, tc := range cases {
@@ -205,8 +205,8 @@ func TestLegalOperationFlows(t *testing.T) {
 			if next.Operation == nil || next.Operation.Action != tc.action || next.Operation.Status != OperationPending || next.Operation.Progress.Stage != StageQueued {
 				t.Fatalf("started operation = %+v", next.Operation)
 			}
-			if next.Service != tc.role {
-				t.Fatalf("started service = %q, want %q", next.Service, tc.role)
+			if next.Service != tc.wantService {
+				t.Fatalf("started service = %q, want %q", next.Service, tc.wantService)
 			}
 			if !hasEffect(effects, EffectQueued) {
 				t.Fatalf("start effects = %v, missing queued", effects)
@@ -224,8 +224,8 @@ func TestLegalOperationFlows(t *testing.T) {
 				if next.Operation.Status != OperationRunning {
 					t.Fatalf("status at %s = %q", stage, next.Operation.Status)
 				}
-				if next.Service != tc.role {
-					t.Fatalf("service at %s = %q, want %q", stage, next.Service, tc.role)
+				if next.Service != tc.wantService {
+					t.Fatalf("service at %s = %q, want %q", stage, next.Service, tc.wantService)
 				}
 				wantCommitted := tc.committed && i+1 >= pointIndex
 				if got := Committed(*next.Operation); got != wantCommitted {
@@ -762,6 +762,80 @@ func TestTransitionDoesNotMutateInput(t *testing.T) {
 	}
 	if len(effects) != 1 || effects[0].Kind != EffectBuild {
 		t.Fatalf("effects = %v", effects)
+	}
+}
+
+func TestStaleOperationEventsRejected(t *testing.T) {
+	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, OperationID: "op_old", Release: "rel_new"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	state, _ = advanceTo(t, state, []Stage{StageBuild})
+	state, _, err = Transition(state, Event{Kind: EventFail, OperationID: "op_old", Failure: FailureBuild})
+	if err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+	state, _, err = Transition(state, Event{Kind: EventRetry, OperationID: "op_retry"})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	cases := []struct {
+		name  string
+		event Event
+	}{
+		{name: "stage", event: Event{Kind: EventStage, OperationID: "op_old", Stage: StageBuild}},
+		{name: "succeed", event: Event{Kind: EventSucceed, OperationID: "op_old"}},
+		{name: "fail", event: Event{Kind: EventFail, OperationID: "op_old", Failure: FailureBuild}},
+		{name: "cancel", event: Event{Kind: EventCancel, OperationID: "op_old"}},
+		{name: "recover", event: Event{Kind: EventRecover, OperationID: "op_old"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			next, effects, err := Transition(state, tc.event)
+			if !errors.Is(err, ErrStaleOperation) {
+				t.Fatalf("error = %v, want stale operation", err)
+			}
+			var typed *TransitionError
+			if !errors.As(err, &typed) || typed.Code != ErrorStaleOperation {
+				t.Fatalf("typed error = %#v, want code %q", err, ErrorStaleOperation)
+			}
+			if len(effects) != 0 || !statesEqual(next, state) {
+				t.Fatalf("stale event changed state=%+v effects=%v", next, effects)
+			}
+		})
+	}
+	advanced, effects, err := Transition(state, Event{Kind: EventStage, OperationID: "op_retry", Stage: StageBuild})
+	if err != nil {
+		t.Fatalf("matching stage event: %v", err)
+	}
+	if advanced.Operation.Status != OperationRunning || len(effects) != 1 {
+		t.Fatalf("matching event did not advance operation=%+v effects=%v", advanced.Operation, effects)
+	}
+}
+
+func TestDeployAndBuildRequireTargetRelease(t *testing.T) {
+	cases := []struct {
+		name  string
+		event Event
+	}{
+		{name: "deploy", event: Event{Kind: EventDeploy}},
+		{name: "build", event: Event{Kind: EventBuild}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := State{ServiceID: "svc_1", Replicas: 1}
+			next, effects, err := Transition(start, tc.event)
+			if !errors.Is(err, ErrIllegalTransition) {
+				t.Fatalf("error = %v, want illegal transition", err)
+			}
+			var typed *TransitionError
+			if !errors.As(err, &typed) || typed.Code != ErrorIllegalTransition {
+				t.Fatalf("typed error = %#v, want code %q", err, ErrorIllegalTransition)
+			}
+			if len(effects) != 0 || !statesEqual(next, start) {
+				t.Fatalf("missing target changed state=%+v effects=%v", next, effects)
+			}
+		})
 	}
 }
 

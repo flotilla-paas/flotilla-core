@@ -86,8 +86,8 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
 
 - `ErrIllegalTransition` (`illegal_transition`): unknown event, out-of-order or
   repeated stage, missing operation on terminal advancement/failure/success,
-  health event during an active operation, or health event without an active
-  release.
+  health event during an active operation, health event without an active
+  release, or a deploy, build, or rollback without a target release.
 - `ErrCancellationRejected` / `ErrConflict` (`cancellation_rejected`):
   cancellation at or after the commit point.
 - `ErrOperationInProgress` (`operation_in_progress`): starting an action while
@@ -102,6 +102,9 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
   health after destroy success.
 - `ErrIncompleteOperation` (`incomplete_operation`): success before the final
   stage.
+- `ErrStaleOperation` (`stale_operation`): stage, success, failure,
+  cancellation, or recovery event whose operation ID does not match the
+  persisted active operation.
 
 ## Projection
 
