@@ -22,8 +22,14 @@ type Backend interface {
   Rollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) error
   Destroy(ctx context.Context, serviceID store.ServiceID) error
   RemoveNetwork(ctx context.Context, name string) error
+  ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
+  RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
+  DeleteVolume(ctx context.Context, spec VolumeSpec) error
 }
 ```
+Volume persistence and backup/restore are also part of the `Backend` seam: services mount a
+deterministic named volume, archives are streamed through `ArchiveVolume`/`RestoreVolume`, and
+purge destroy removes the volume via `DeleteVolume`.
 Docker backend: replicas = N containers on a user-defined bridge network, round-robin via nginx upstream. Rolling deploy reuses healthy matching containers, starts only missing replicas with config-hash-qualified names, health-gates them, swaps the upstream, then drains old containers. Rollback is transactional: validate the target release/snapshot, converge the target first, then atomically restore env + desired/active pointers. Controller operations and loop ticks serialize per service; startup recovery fails interrupted `building`/`pending` releases. This is genuinely zero-downtime on one host and the same choreography the K3s backend will express as a Deployment rollout.
 
 ## Core loop v0 must deliver (real, deployed, verifiable)

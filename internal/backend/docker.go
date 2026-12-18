@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,10 +20,13 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/flotilla-paas/flotilla-core/internal/persistence"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -37,6 +41,8 @@ const (
 	labelHosts    = "flotilla.hostnames"
 	labelConfig   = "flotilla.confighash"
 	labelManaged  = "flotilla.managed"
+	labelVolume   = "flotilla.volume"
+	helperImage   = "alpine:3.20"
 	healthTimeout = 60 * time.Second
 	drainGrace    = 10
 )
@@ -86,14 +92,14 @@ func (d *DockerBackend) ensureNetwork(ctx context.Context, name string) error {
 	return err
 }
 
-func configHash(env map[string]string, image string, port int, cmd []string) string {
+func configHash(env map[string]string, image string, port int, cmd []string, dataPath string) string {
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	h := sha256.New()
-	if _, err := fmt.Fprintf(h, "img=%s;port=%d;cmd=%s;", image, port, strings.Join(cmd, " ")); err != nil {
+	if _, err := fmt.Fprintf(h, "img=%s;port=%d;cmd=%s;path=%s;", image, port, strings.Join(cmd, " "), dataPath); err != nil {
 		return ""
 	}
 	for _, k := range keys {
@@ -165,6 +171,13 @@ func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, 
 		cfg.Cmd = in.Command
 	}
 	hostCfg := managedHostConfig()
+	if in.DataPath != "" {
+		hostCfg.Mounts = []mount.Mount{{
+			Type:   mount.TypeVolume,
+			Source: persistence.VolumeName(in.ServiceID),
+			Target: in.DataPath,
+		}}
+	}
 
 	alias := sanitizeName(in.ServiceSlug)
 	netCfg := &network.NetworkingConfig{
@@ -279,9 +292,14 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 	if in.Replicas < 1 {
 		return ServiceState{}, fmt.Errorf("replicas must be >= 1")
 	}
-	hash := configHash(in.Env, in.Image, in.ContainerPort, in.Command)
+	hash := configHash(in.Env, in.Image, in.ContainerPort, in.Command, in.DataPath)
 	if err := d.ensureNetwork(ctx, in.Network); err != nil {
 		return ServiceState{}, fmt.Errorf("ensure network: %w", err)
+	}
+	if in.DataPath != "" {
+		if err := d.ensureVolume(ctx, in); err != nil {
+			return ServiceState{}, fmt.Errorf("ensure volume: %w", err)
+		}
 	}
 	if err := d.ensureImage(ctx, in.Image); err != nil {
 		return ServiceState{}, fmt.Errorf("ensure image %s: %w", in.Image, err)
@@ -476,6 +494,198 @@ func (d *DockerBackend) Rollback(ctx context.Context, sid store.ServiceID, rid s
 	}
 	_, err = d.Reconcile(ctx, in)
 	return err
+}
+
+func (d *DockerBackend) ensureVolume(ctx context.Context, in Intent) error {
+	name := persistence.VolumeName(in.ServiceID)
+	existing, err := d.cli.VolumeInspect(ctx, name)
+	if err == nil {
+		if owner := existing.Labels[labelService]; owner != "" && owner != string(in.ServiceID) {
+			return fmt.Errorf("volume %s belongs to another service", name)
+		}
+		if existing.Labels[labelService] != string(in.ServiceID) || existing.Labels[labelManaged] != "true" || existing.Labels[labelVolume] != "true" {
+			return fmt.Errorf("volume %s is missing service ownership labels", name)
+		}
+		return nil
+	}
+	if !errdefs.IsNotFound(err) {
+		return err
+	}
+	labels := map[string]string{
+		labelManaged: "true",
+		labelVolume:  "true",
+		labelService: string(in.ServiceID),
+		labelProject: string(in.ProjectID),
+		labelEnv:     string(in.EnvironmentID),
+	}
+	_, err = d.cli.VolumeCreate(ctx, volume.CreateOptions{Name: name, Labels: labels})
+	if err != nil && !errdefs.IsConflict(err) {
+		return err
+	}
+	return nil
+}
+
+func (d *DockerBackend) helperContainer(ctx context.Context, volumeName, image, command string, stdin bool) (string, error) {
+	if image == "" {
+		image = helperImage
+	}
+	if err := d.ensureImage(ctx, image); err != nil {
+		return "", fmt.Errorf("ensure helper image: %w", err)
+	}
+	cfg := &container.Config{
+		Image:        image,
+		Entrypoint:   []string{"sh", "-c"},
+		Cmd:          []string{command},
+		AttachStdout: true,
+		AttachStderr: true,
+		OpenStdin:    stdin,
+		StdinOnce:    stdin,
+	}
+	hostCfg := &container.HostConfig{
+		Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: volumeName, Target: "/data"}},
+		NetworkMode: "none",
+	}
+	resp, err := d.cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, "")
+	if err != nil {
+		return "", fmt.Errorf("create helper container: %w", err)
+	}
+	return resp.ID, nil
+}
+
+func (d *DockerBackend) removeHelper(ctx context.Context, containerID ContainerID) {
+	if err := d.cli.ContainerRemove(context.WithoutCancel(ctx), string(containerID), container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		d.logf("remove helper container %s: %v", shortID(containerID), err)
+	}
+}
+
+func (d *DockerBackend) waitHelper(ctx context.Context, containerID ContainerID, waitCh <-chan container.WaitResponse, errCh <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("helper container wait failed")
+	case resp := <-waitCh:
+		if resp.Error != nil {
+			return fmt.Errorf("helper container failed: %s", resp.Error.Message)
+		}
+		if resp.StatusCode != 0 {
+			return fmt.Errorf("helper container exited with status %d", resp.StatusCode)
+		}
+		return nil
+	}
+}
+
+func (d *DockerBackend) ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error {
+	containerID, err := d.helperContainer(ctx, spec.Name, helperImage, "tar -C /data -cf - .", false)
+	if err != nil {
+		return err
+	}
+	defer d.removeHelper(ctx, ContainerID(containerID))
+	attach, err := d.cli.ContainerAttach(ctx, containerID, container.AttachOptions{Stream: true, Stdout: true, Stderr: true})
+	if err != nil {
+		return fmt.Errorf("attach helper container: %w", err)
+	}
+	defer attach.Close()
+	if err := d.cli.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
+		return fmt.Errorf("start helper container: %w", err)
+	}
+	waitCh, errCh := d.cli.ContainerWait(ctx, containerID, container.WaitConditionNotRunning)
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- d.waitHelper(ctx, ContainerID(containerID), waitCh, errCh)
+	}()
+	var errBuf bytes.Buffer
+	copyDone := make(chan error, 1)
+	go func() {
+		_, copyErr := stdcopy.StdCopy(dst, &errBuf, attach.Reader)
+		copyDone <- copyErr
+	}()
+	var copyFinished, waitFinished bool
+	for !copyFinished || !waitFinished {
+		select {
+		case <-ctx.Done():
+			attach.Close()
+			return ctx.Err()
+		case copyErr := <-copyDone:
+			copyFinished = true
+			if copyErr != nil {
+				attach.Close()
+				return fmt.Errorf("read volume archive: %w", copyErr)
+			}
+		case waitErr := <-waitDone:
+			waitFinished = true
+			if waitErr != nil {
+				attach.Close()
+				return waitErr
+			}
+		}
+	}
+	return nil
+}
+
+func (d *DockerBackend) RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error {
+	containerID, err := d.helperContainer(ctx, spec.Name, helperImage, "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} \\; && tar -C /data -xf -", true)
+	if err != nil {
+		return err
+	}
+	defer d.removeHelper(ctx, ContainerID(containerID))
+	attach, err := d.cli.ContainerAttach(ctx, containerID, container.AttachOptions{Stream: true, Stdin: true, Stdout: true, Stderr: true})
+	if err != nil {
+		return fmt.Errorf("attach helper container: %w", err)
+	}
+	defer attach.Close()
+	if err := d.cli.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
+		return fmt.Errorf("start helper container: %w", err)
+	}
+	waitCh, errCh := d.cli.ContainerWait(ctx, containerID, container.WaitConditionNotRunning)
+	var outBuf bytes.Buffer
+	readDone := make(chan error, 1)
+	go func() {
+		_, readErr := stdcopy.StdCopy(io.Discard, &outBuf, attach.Reader)
+		readDone <- readErr
+	}()
+	writeDone := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(attach.Conn, src)
+		closeErr := attach.CloseWrite()
+		if copyErr != nil {
+			writeDone <- copyErr
+			return
+		}
+		writeDone <- closeErr
+	}()
+	waitErr := d.waitHelper(ctx, ContainerID(containerID), waitCh, errCh)
+	if waitErr != nil {
+		attach.Close()
+		return waitErr
+	}
+	writeErr := <-writeDone
+	readErr := <-readDone
+	attach.Close()
+	if writeErr != nil {
+		return fmt.Errorf("stream volume archive: %w", writeErr)
+	}
+	if readErr != nil {
+		return fmt.Errorf("read helper output: %w", readErr)
+	}
+	return nil
+}
+
+func (d *DockerBackend) DeleteVolume(ctx context.Context, spec VolumeSpec) error {
+	name := spec.Name
+	if name == "" && spec.ServiceID != "" {
+		name = persistence.VolumeName(spec.ServiceID)
+	}
+	if name == "" {
+		return nil
+	}
+	if err := d.cli.VolumeRemove(ctx, name, true); err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID) error {

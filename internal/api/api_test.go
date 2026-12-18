@@ -40,6 +40,16 @@ func (stubBackend) Destroy(context.Context, store.ServiceID) error { return nil 
 
 func (stubBackend) RemoveNetwork(context.Context, string) error { return nil }
 
+func (stubBackend) ArchiveVolume(context.Context, backend.VolumeSpec, io.Writer) error {
+	return nil
+}
+
+func (stubBackend) RestoreVolume(context.Context, backend.VolumeSpec, io.Reader) error {
+	return nil
+}
+
+func (stubBackend) DeleteVolume(context.Context, backend.VolumeSpec) error { return nil }
+
 type bearerHandler struct {
 	http.Handler
 	token string

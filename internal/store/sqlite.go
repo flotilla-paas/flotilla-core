@@ -213,19 +213,19 @@ func (s *SQLiteStore) DeleteEnvironment(ctx context.Context, id EnvironmentID) e
 
 func (s *SQLiteStore) CreateService(ctx context.Context, sv *Service) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO services (id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO services (id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,data_path,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sv.ID, sv.ProjectID, sv.EnvironmentID, sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
-		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.CreatedAt, sv.UpdatedAt)
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.DataPath, sv.CreatedAt, sv.UpdatedAt)
 	return wrapConflict(err, "service slug already exists in environment")
 }
 
 func (s *SQLiteStore) scanService(sc interface{ Scan(...any) error }) (*Service, error) {
 	var sv Service
-	var image, repo, ref, bpath, scmd, drel, arel, engine sql.NullString
+	var image, repo, ref, bpath, scmd, drel, arel, engine, dataPath sql.NullString
 	err := sc.Scan(&sv.ID, &sv.ProjectID, &sv.EnvironmentID, &sv.Name, &sv.Slug, &sv.Type, &sv.Source,
 		&image, &repo, &ref, &bpath, &scmd, &sv.ContainerPort, &sv.HealthPath, &sv.Replicas,
-		&drel, &arel, &engine, &sv.CreatedAt, &sv.UpdatedAt)
+		&drel, &arel, &engine, &dataPath, &sv.CreatedAt, &sv.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -233,11 +233,11 @@ func (s *SQLiteStore) scanService(sc interface{ Scan(...any) error }) (*Service,
 		return nil, err
 	}
 	sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd = image.String, repo.String, ref.String, bpath.String, scmd.String
-	sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine = ReleaseID(drel.String), ReleaseID(arel.String), EngineType(engine.String)
+	sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.DataPath = ReleaseID(drel.String), ReleaseID(arel.String), EngineType(engine.String), dataPath.String
 	return &sv, nil
 }
 
-const svcCols = `id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at`
+const svcCols = `id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,data_path,created_at,updated_at`
 
 func (s *SQLiteStore) GetService(ctx context.Context, id ServiceID) (*Service, error) {
 	return s.scanService(s.db.QueryRowContext(ctx, `SELECT `+svcCols+` FROM services WHERE id=?`, id))
@@ -285,9 +285,9 @@ func (s *SQLiteStore) collectServices(rows *sql.Rows) ([]*Service, error) {
 func (s *SQLiteStore) UpdateService(ctx context.Context, sv *Service) error {
 	sv.UpdatedAt = time.Now().UTC()
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,updated_at=? WHERE id=?`,
+		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,data_path=?,updated_at=? WHERE id=?`,
 		sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
-		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.UpdatedAt, sv.ID)
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.DataPath, sv.UpdatedAt, sv.ID)
 	return err
 }
 
@@ -303,9 +303,9 @@ func (s *SQLiteStore) UpdateServiceWithWebhookRef(ctx context.Context, sv *Servi
 	}()
 	sv.UpdatedAt = time.Now().UTC()
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,updated_at=? WHERE id=?`,
+		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,data_path=?,updated_at=? WHERE id=?`,
 		sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
-		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.UpdatedAt, sv.ID); err != nil {
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.DataPath, sv.UpdatedAt, sv.ID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -365,21 +365,21 @@ func (s *SQLiteStore) CreateRelease(ctx context.Context, r *Release) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO releases (id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO releases (id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,data_path,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.ServiceID, r.Image, r.ImageDigest, r.Source, r.GitCommit, r.Status, r.Message,
 		r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd, r.ContainerPort, r.HealthPath, r.Replicas,
-		r.Engine, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.CreatedAt)
+		r.Engine, r.DataPath, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.CreatedAt)
 	return err
 }
 
-const releaseCols = `id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at`
+const releaseCols = `id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,data_path,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at`
 
 func scanRelease(sc interface{ Scan(...any) error }) (*Release, error) {
 	var r Release
-	var digest, commit, msg, repo, ref, bpath, scmd, engine, attachments, env, attSnap, rollback sql.NullString
+	var digest, commit, msg, repo, ref, bpath, scmd, engine, dataPath, attachments, env, attSnap, rollback sql.NullString
 	err := sc.Scan(&r.ID, &r.ServiceID, &r.Image, &digest, &r.Source, &commit, &r.Status, &msg,
-		&repo, &ref, &bpath, &scmd, &r.ContainerPort, &r.HealthPath, &r.Replicas, &engine,
+		&repo, &ref, &bpath, &scmd, &r.ContainerPort, &r.HealthPath, &r.Replicas, &engine, &dataPath,
 		&attachments, &env, &attSnap, &rollback, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -390,6 +390,7 @@ func scanRelease(sc interface{ Scan(...any) error }) (*Release, error) {
 	r.ImageDigest, r.GitCommit, r.Message = digest.String, commit.String, msg.String
 	r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd = repo.String, ref.String, bpath.String, scmd.String
 	r.Engine = EngineType(engine.String)
+	r.DataPath = dataPath.String
 	r.EnvSnapshot, r.AttachmentsSnapshot = env.String, attSnap.String
 	r.RollbackOf = ReleaseID(rollback.String)
 	if attachments.String != "" {
@@ -439,9 +440,9 @@ func (s *SQLiteStore) UpdateRelease(ctx context.Context, r *Release) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE releases SET image=?,image_digest=?,source=?,status=?,message=?,git_commit=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,attachments=?,env_snapshot=?,attachments_snapshot=?,rollback_of=? WHERE id=?`,
+		`UPDATE releases SET image=?,image_digest=?,source=?,status=?,message=?,git_commit=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,data_path=?,attachments=?,env_snapshot=?,attachments_snapshot=?,rollback_of=? WHERE id=?`,
 		r.Image, r.ImageDigest, r.Source, r.Status, r.Message, r.GitCommit, r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd,
-		r.ContainerPort, r.HealthPath, r.Replicas, r.Engine, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.ID)
+		r.ContainerPort, r.HealthPath, r.Replicas, r.Engine, r.DataPath, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.ID)
 	return err
 }
 
@@ -497,6 +498,10 @@ func (s *SQLiteStore) commitRollback(ctx context.Context, sv *Service, rel *Rele
 		if rel.Engine != "" {
 			engine = rel.Engine
 		}
+		dataPath := sv.DataPath
+		if rel.DataPath != "" {
+			dataPath = rel.DataPath
+		}
 		repoURL, gitRef, buildPath, startCmd := sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd
 		if rel.RepoURL != "" || rel.Source == SourceGit {
 			repoURL = rel.RepoURL
@@ -511,8 +516,8 @@ func (s *SQLiteStore) commitRollback(ctx context.Context, sv *Service, rel *Rele
 			startCmd = rel.StartCmd
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE services SET source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
-			source, rel.Image, repoURL, gitRef, buildPath, startCmd, port, health, replicas, engine,
+			`UPDATE services SET source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,data_path=?,desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
+			source, rel.Image, repoURL, gitRef, buildPath, startCmd, port, health, replicas, engine, dataPath,
 			rel.ID, rel.ID, time.Now().UTC(), sv.ID)
 		if err != nil {
 			return err

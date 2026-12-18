@@ -113,8 +113,8 @@ func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operat
 		}
 	}()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
+		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		op.ID, op.BackupID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
 		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
 		op.TargetReplicas, boolToInt(op.PurgeData), op.RollbackOf, op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
 		op.CreatedAt, op.UpdatedAt, op.StartedAt, op.FinishedAt); err != nil {

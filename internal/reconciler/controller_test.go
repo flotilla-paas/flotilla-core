@@ -28,6 +28,15 @@ type fakeBackend struct {
 	onDestroy       func()
 	metricsStats    backend.ResourceStats
 	metricsCalls    int
+	archiveData     []byte
+	restoredData    []byte
+	archiveCalls    int
+	restoreCalls    int
+	deleteVolumes   []string
+	failArchive     error
+	failRestore     error
+	onDeleteVolume  func()
+	deleteVolumeErr error
 }
 
 func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
@@ -79,6 +88,36 @@ func (f *fakeBackend) Destroy(_ context.Context, _ store.ServiceID) error {
 		f.onDestroy()
 	}
 	return f.destroyErr
+}
+
+func (f *fakeBackend) ArchiveVolume(_ context.Context, _ backend.VolumeSpec, dst io.Writer) error {
+	f.archiveCalls++
+	if f.failArchive != nil {
+		return f.failArchive
+	}
+	_, err := dst.Write(f.archiveData)
+	return err
+}
+
+func (f *fakeBackend) RestoreVolume(_ context.Context, _ backend.VolumeSpec, src io.Reader) error {
+	f.restoreCalls++
+	if f.failRestore != nil {
+		return f.failRestore
+	}
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	f.restoredData = data
+	return nil
+}
+
+func (f *fakeBackend) DeleteVolume(_ context.Context, spec backend.VolumeSpec) error {
+	f.deleteVolumes = append(f.deleteVolumes, spec.Name)
+	if f.onDeleteVolume != nil {
+		f.onDeleteVolume()
+	}
+	return f.deleteVolumeErr
 }
 
 func (f *fakeBackend) RemoveNetwork(_ context.Context, name string) error {

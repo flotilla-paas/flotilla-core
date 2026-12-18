@@ -17,6 +17,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
+	"github.com/flotilla-paas/flotilla-core/internal/persistence"
 	"github.com/flotilla-paas/flotilla-core/internal/router"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
@@ -37,6 +38,7 @@ type Controller struct {
 	projectLocks        map[store.ProjectID]*keyedLock
 	environmentLocks    map[store.EnvironmentID]*keyedLock
 	publicSuffix        string
+	backupsDir          string
 	publicAddress       string
 	publicDomain        string
 	certs               *certmanager.Manager
@@ -70,6 +72,10 @@ func NewController(st store.Store, be backend.Backend, bld *build.Builder, seale
 }
 
 func (c *Controller) SetPublicSuffix(suffix string) { c.publicSuffix = suffix }
+
+func (c *Controller) SetBackupsDir(dir string) { c.backupsDir = dir }
+
+func (c *Controller) BackupsDir() string { return c.backupsDir }
 
 func (c *Controller) lockService(sid store.ServiceID) func() {
 	c.locksMu.Lock()
@@ -334,7 +340,7 @@ func (c *Controller) deleteEnvironmentLocked(ctx context.Context, e *store.Envir
 		return err
 	}
 	for _, sv := range services {
-		if err := c.Destroy(ctx, sv.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := c.destroyForDeletion(ctx, sv); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 	}
@@ -344,6 +350,15 @@ func (c *Controller) deleteEnvironmentLocked(ctx context.Context, e *store.Envir
 		}
 	}
 	return c.st.DeleteEnvironment(ctx, e.ID)
+}
+
+func (c *Controller) destroyForDeletion(ctx context.Context, sv *store.Service) error {
+	op, err := c.StartDestroy(ctx, sv.ID, sv.Type == store.TypeDatabase)
+	if err != nil {
+		return err
+	}
+	_, err = c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 type CreateServiceInput struct {
@@ -361,6 +376,7 @@ type CreateServiceInput struct {
 	HealthPath    string
 	Replicas      int
 	Engine        store.EngineType
+	DataPath      string
 }
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
@@ -430,6 +446,9 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 	if err := validateServiceFields(in.Type, in.Source, in.Image, in.RepoURL, in.ContainerPort, in.HealthPath, in.Replicas); err != nil {
 		return nil, "", err
 	}
+	if err := validatePersistence(in.Engine, &in.DataPath); err != nil {
+		return nil, "", err
+	}
 	now := time.Now().UTC()
 	sv := &store.Service{
 		ID:            store.ServiceID(NewID("svc")),
@@ -448,6 +467,7 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 		HealthPath:    in.HealthPath,
 		Replicas:      in.Replicas,
 		Engine:        in.Engine,
+		DataPath:      in.DataPath,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -472,6 +492,20 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 		}
 	}
 	return sv, secret, nil
+}
+
+func validatePersistence(engine store.EngineType, dataPath *string) error {
+	if !persistence.ValidEngine(engine) {
+		return fmt.Errorf("%w: unsupported engine %q", ErrValidation, engine)
+	}
+	if dataPath != nil {
+		normalized, err := persistence.NormalizeDataPath(*dataPath)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+		*dataPath = normalized
+	}
+	return nil
 }
 
 func validateServiceFields(kind store.ServiceType, src store.SourceType, image, repoURL string, port int, healthPath string, replicas int) error {
@@ -518,6 +552,8 @@ type UpdateSpecInput struct {
 	StartCmd      *string
 	ContainerPort *int
 	HealthPath    *string
+	Engine        *store.EngineType
+	DataPath      *string
 }
 
 func (c *Controller) ensureNoActiveOperation(ctx context.Context, serviceID store.ServiceID) error {
@@ -567,7 +603,17 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 	if in.HealthPath != nil {
 		sv.HealthPath = *in.HealthPath
 	}
+	if in.Engine != nil {
+		sv.Engine = *in.Engine
+	}
+	if in.DataPath != nil {
+		sv.DataPath = *in.DataPath
+	}
 	if err := validateServiceFields(sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.ContainerPort, sv.HealthPath, sv.Replicas); err != nil {
+		unlock()
+		return nil, err
+	}
+	if err := validatePersistence(sv.Engine, &sv.DataPath); err != nil {
 		unlock()
 		return nil, err
 	}
@@ -942,6 +988,7 @@ func (c *Controller) captureReleaseSnapshot(ctx context.Context, sv *store.Servi
 	rel.HealthPath = sv.HealthPath
 	rel.Replicas = sv.Replicas
 	rel.Engine = sv.Engine
+	rel.DataPath = sv.DataPath
 	if rel.Source == "" {
 		rel.Source = sv.Source
 	}
@@ -1090,6 +1137,18 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 	if startCmd != "" && rel.Source == store.SourceImage {
 		cmd = []string{"sh", "-c", startCmd}
 	}
+	engine := rel.Engine
+	if engine == "" {
+		engine = sv.Engine
+	}
+	dataPath := rel.DataPath
+	if dataPath == "" {
+		dataPath = sv.DataPath
+	}
+	resolvedDataPath, err := persistence.ResolveDataPath(sv.Type, engine, image, dataPath)
+	if err != nil {
+		return backend.Intent{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
 	return backend.Intent{
 		ServiceID:       sv.ID,
 		ProjectID:       sv.ProjectID,
@@ -1105,6 +1164,7 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 		Network:         environment.Network,
 		ContainerPort:   port,
 		HealthPath:      healthPath,
+		DataPath:        resolvedDataPath,
 		Command:         cmd,
 		Hostnames:       hosts,
 	}, nil
@@ -1221,7 +1281,7 @@ func (c *Controller) connectionString(ctx context.Context, provider *store.Servi
 		return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable", user, pass, host, provider.ContainerPort, db), nil
 	case store.EngineRedis:
 		return fmt.Sprintf("redis://%s:%d", host, provider.ContainerPort), nil
-	case store.EngineMySQL:
+	case store.EngineMySQL, store.EngineMariaDB:
 		user := orDef(penv["MYSQL_USER"], "root")
 		pass := orDef(penv["MYSQL_PASSWORD"], penv["MYSQL_ROOT_PASSWORD"])
 		db := penv["MYSQL_DATABASE"]

@@ -13,7 +13,8 @@ type Config struct {
 
 	KeyPath string
 
-	DeployDir string
+	DeployDir  string
+	BackupsDir string
 
 	NginxConfDir string
 
@@ -58,6 +59,7 @@ func Default() Config {
 		DBPath:              filepath.Join(root, "data", "flotilla.db"),
 		KeyPath:             filepath.Join(root, "data", "secret.key"),
 		DeployDir:           filepath.Join(root, "deploy"),
+		BackupsDir:          filepath.Join(root, "backups"),
 		NginxConfDir:        envOr("FLOTILLA_NGINX_CONF_DIR", "/etc/nginx/conf.d"),
 		ListenAddr:          envOr("FLOTILLA_LISTEN", "127.0.0.1:8099"),
 		PublicSuffix:        publicSuffix,

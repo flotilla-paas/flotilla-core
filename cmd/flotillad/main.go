@@ -114,6 +114,7 @@ func main() {
 	bld := build.New()
 	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
 	ctrl.SetPublicSuffix(cfg.PublicSuffix)
+	ctrl.SetBackupsDir(cfg.BackupsDir)
 	ctrl.SetCertManager(certMgr)
 	ctrl.SetPublicAddress(cfg.PublicAddress)
 	ctrl.SetPublicDomain(cfg.PublicDomain)

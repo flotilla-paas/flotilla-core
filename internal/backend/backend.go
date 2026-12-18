@@ -26,6 +26,7 @@ type Intent struct {
 	Network         string
 	ContainerPort   int
 	HealthPath      string
+	DataPath        string
 	Command         []string
 	Hostnames       []string
 }
@@ -81,6 +82,13 @@ type LogOptionsBackend interface {
 	LogsOptions(ctx context.Context, sid store.ServiceID, opts LogOptions) (io.ReadCloser, error)
 }
 
+type VolumeSpec struct {
+	ServiceID store.ServiceID
+	Name      string
+	DataPath  string
+	Image     string
+}
+
 type Backend interface {
 	Reconcile(ctx context.Context, intent Intent) (ServiceState, error)
 	Scale(ctx context.Context, intent Intent) error
@@ -89,4 +97,7 @@ type Backend interface {
 	Rollback(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) error
 	Destroy(ctx context.Context, sid store.ServiceID) error
 	RemoveNetwork(ctx context.Context, name string) error
+	ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
+	RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
+	DeleteVolume(ctx context.Context, spec VolumeSpec) error
 }

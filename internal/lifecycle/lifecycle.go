@@ -10,6 +10,7 @@ import (
 type ServiceID string
 type ReleaseID string
 type OperationID string
+type BackupID string
 
 func ValidOperationID(opID OperationID) bool {
 	value := string(opID)
@@ -60,6 +61,7 @@ const (
 	OperationScale        OperationKind = "scale"
 	OperationRollback     OperationKind = "rollback"
 	OperationDestroy      OperationKind = "destroy"
+	OperationRestore      OperationKind = "restore"
 	OperationCancel       OperationKind = "cancel"
 	OperationRetry        OperationKind = "retry"
 )
@@ -93,6 +95,7 @@ const (
 	FailureBackend     FailureReason = "backend_failed"
 	FailureCleanup     FailureReason = "cleanup_failed"
 	FailureDestroy     FailureReason = "destroy_failed"
+	FailureRestore     FailureReason = "restore_failed"
 	FailureCancelled   FailureReason = "cancelled"
 	FailureUnknown     FailureReason = "unknown"
 )
@@ -109,6 +112,7 @@ const (
 	EventScale        EventKind = "scale"
 	EventRollback     EventKind = "rollback"
 	EventDestroy      EventKind = "destroy"
+	EventRestore      EventKind = "restore"
 	EventCancel       EventKind = "cancel"
 	EventRetry        EventKind = "retry"
 	EventStage        EventKind = "stage"
@@ -148,6 +152,7 @@ type Progress struct {
 
 type Operation struct {
 	ID              OperationID
+	BackupID        BackupID
 	Action          OperationKind
 	Status          OperationStatus
 	Progress        Progress
@@ -182,6 +187,7 @@ type Event struct {
 	Release     ReleaseID
 	Replicas    int
 	PurgeData   bool
+	BackupID    BackupID
 	Failure     FailureReason
 	Message     string
 }
@@ -270,6 +276,8 @@ func CommitPoint(action OperationKind) (Stage, bool) {
 		return StageBackendCommit, true
 	case OperationDestroy:
 		return StageDestroy, true
+	case OperationRestore:
+		return StageStartup, true
 	default:
 		return "", false
 	}
@@ -368,6 +376,8 @@ func apply(state *State, event Event, effects *[]Effect) error {
 		return startOperation(state, OperationRollback, event, effects)
 	case EventDestroy:
 		return startOperation(state, OperationDestroy, event, effects)
+	case EventRestore:
+		return startOperation(state, OperationRestore, event, effects)
 	case EventCancel:
 		return cancelOperation(state, event, effects)
 	case EventRetry:
@@ -426,6 +436,11 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 			return transitionError(state, event, ErrorIllegalTransition, "destroy must target the active release")
 		}
 		target = state.ActiveRelease
+	case OperationRestore:
+		if target != "" && target != state.ActiveRelease {
+			return transitionError(state, event, ErrorIllegalTransition, "restore must target the active release")
+		}
+		target = state.ActiveRelease
 	default:
 	}
 	if requiresTarget(action) && target == "" {
@@ -451,13 +466,14 @@ func queueOperation(state *State, event Event, action OperationKind, target Rele
 		TargetRelease:  target,
 		TargetReplicas: replicas,
 		PurgeData:      purgeData,
+		BackupID:       event.BackupID,
 	}
 	state.Operation = op
 	state.LastFailure = ""
 	state.UsedOperationIDs = append(state.UsedOperationIDs, event.OperationID)
 	if action == OperationDestroy {
 		state.CandidateRelease = ""
-	} else if target != "" {
+	} else if action != OperationRestore && target != "" {
 		state.CandidateRelease = target
 	}
 	*effects = append(*effects, Effect{
@@ -474,7 +490,7 @@ func requiresTarget(action OperationKind) bool {
 }
 
 func requiresActiveRelease(action OperationKind) bool {
-	return action == OperationConfigChange || action == OperationRestart || action == OperationScale
+	return action == OperationConfigChange || action == OperationRestart || action == OperationScale || action == OperationRestore
 }
 
 func operationIDUsed(state *State, id OperationID) bool {
@@ -672,6 +688,7 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 	if op.Action == OperationCancel || op.Action == OperationRetry {
 		return transitionError(state, event, ErrorIllegalTransition, "operation cannot be retried")
 	}
+	event.BackupID = op.BackupID
 	if !ValidOperationID(event.OperationID) || event.OperationID == op.ID || operationIDUsed(state, event.OperationID) {
 		return transitionError(state, event, ErrorIllegalTransition, "retry requires a distinct new operation id")
 	}
@@ -772,6 +789,8 @@ func stagePlan(action OperationKind) ([]Stage, bool) {
 		return []Stage{StageQueued, StageBackendCommit, StageCleanup}, true
 	case OperationDestroy:
 		return []Stage{StageQueued, StageDestroy, StageCleanup}, true
+	case OperationRestore:
+		return []Stage{StageQueued, StageStartup, StageCleanup}, true
 	default:
 		return nil, false
 	}
@@ -824,6 +843,8 @@ func statusForAction(action OperationKind) ServiceStatus {
 		return ServiceRestarting
 	case OperationDestroy:
 		return ServiceDestroying
+	case OperationRestore:
+		return ServiceRestarting
 	case OperationDeploy, OperationBuild, OperationScale:
 		return ServiceDeploying
 	default:
@@ -884,6 +905,8 @@ func eventAction(kind EventKind) OperationKind {
 		return OperationRollback
 	case EventDestroy:
 		return OperationDestroy
+	case EventRestore:
+		return OperationRestore
 	case EventCancel:
 		return OperationCancel
 	case EventRetry:

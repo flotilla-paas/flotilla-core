@@ -147,6 +147,9 @@ func (s *Server) destroyService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Query().Get("purge_data") == "true" {
+		body.PurgeData = true
+	}
 	sid := store.ServiceID(r.PathValue("id"))
 	fp := requestFingerprint("destroy", string(sid), strconv.FormatBool(body.PurgeData))
 	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {

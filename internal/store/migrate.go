@@ -126,7 +126,9 @@ var migrations = []migration{
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
 	{version: 10, up: migrateDomains},
-	{version: 11, up: migrateMetricsSamples},
+	{version: 11, up: migratePersistenceBackups},
+	{version: 12, up: migrateBackupRetention},
+	{version: 13, up: migrateMetricsSamples},
 }
 
 func migrate(db *sql.DB) error {
@@ -462,6 +464,27 @@ CREATE INDEX IF NOT EXISTS idx_webhook_pending_deploys_service ON webhook_pendin
 	return err
 }
 
+func migrateBackupRetention(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE backups RENAME TO backups_legacy_retention`,
+		`CREATE TABLE backups (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL
+)`,
+		`INSERT INTO backups (id,service_id,filename,size_bytes,created_at) SELECT id,service_id,filename,size_bytes,created_at FROM backups_legacy_retention`,
+		`DROP TABLE backups_legacy_retention`,
+		`CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func migrationEnvironmentID(pid ProjectID) EnvironmentID {
 	sum := sha256.Sum256([]byte(pid))
 	return EnvironmentID("env_" + hex.EncodeToString(sum[:8]))
@@ -525,6 +548,29 @@ CREATE TABLE IF NOT EXISTS metric_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_metric_samples_service_time ON metric_samples(service_id, sampled_at);
 CREATE INDEX IF NOT EXISTS idx_metric_samples_time ON metric_samples(sampled_at);
+`)
+	return err
+}
+
+func migratePersistenceBackups(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE services ADD COLUMN data_path TEXT`,
+		`ALTER TABLE releases ADD COLUMN data_path TEXT`,
+		`ALTER TABLE operations ADD COLUMN backup_id TEXT`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS backups (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC);
 `)
 	return err
 }
