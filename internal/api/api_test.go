@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
@@ -67,7 +68,7 @@ func newTestServer(t *testing.T) (*Server, string) {
 	}
 	ctrl := reconciler.NewController(st, stubBackend{}, nil, sealer, nil, nil, func(string, ...any) {})
 	ctrl.SetPublicSuffix("example.com")
-	srv := New(ctrl)
+	srv := New(ctrl, auth.DefaultConfig())
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "test-password"); err != nil {
 		t.Fatalf("bootstrap admin: %v", err)
 	}

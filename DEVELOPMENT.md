@@ -106,13 +106,13 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
-| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Admin/Session/APIToken), `store.go` (`Store` repository interface), `sqlite.go`/`auth.go` (`SQLiteStore`) |
+| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Admin/Session/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`auth.go` (`SQLiteStore`) |
 | `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
-| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `auth.go` (auth/CSRF/CORS middleware and login), `sse.go` (log/metric/build-log SSE), `json.go` |
+| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 
 ---
 
@@ -287,10 +287,12 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
   images with an ENTRYPOINT ignore it (documented; `traefik/whoami` did).
 - **Env list masks ALL values** (secret and non-secret) with `••••••` — deliberate, to avoid
   any plaintext leak. A detail/reveal endpoint could be added behind auth if needed.
-- **Single-admin auth is required** for every `/api/v1` route except health, version, setup,
-  and login. Use the one-time setup token printed on first start, then a session cookie or
-  Bearer API token. The default listener still binds to localhost; put TLS in front before
-  exposing it publicly.
+- **Single-admin auth is required** for every `/api/v1` route except health, version, login,
+  first-run setup while no admin exists, and future public `/webhooks/git/{service}` routes.
+  Once an admin exists, `/setup` is no longer public: unauthenticated calls receive `401` and
+  authenticated calls return `409`. Use the one-time setup token printed on first start, then
+  a session cookie or Bearer API token. The default listener still binds to localhost; put
+  TLS in front before exposing it publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.
 - `nginx` reload is global; concurrent deploys to many services serialize on the reload.
 - **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if

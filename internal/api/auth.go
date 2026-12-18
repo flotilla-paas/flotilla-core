@@ -37,9 +37,25 @@ func withPrincipal(r *http.Request, p *auth.Principal) *http.Request {
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/v1") || publicAPIPath(r.URL.Path) {
+		path := r.URL.Path
+		if !strings.HasPrefix(path, "/api/v1") {
 			next.ServeHTTP(w, r)
 			return
+		}
+		if publicAPIPath(path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if path == "/api/v1/setup" {
+			exists, err := s.auth.HasAdmin(r.Context())
+			if err != nil {
+				s.writeAuthError(w, r, err)
+				return
+			}
+			if !exists {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		sessionToken := ""
 		if cookie, err := r.Cookie(s.auth.Config().CookieName); err == nil {
@@ -50,7 +66,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		if rawAuth != "" && bearer == "" {
 			key := "token:" + clientKey(r)
 			if err := s.reserveAttempt(key); err != nil {
-				s.failAuth(w, r, err)
+				s.writeAuthError(w, r, err)
 				return
 			}
 			writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "authentication required", nil)
@@ -58,13 +74,15 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		if bearer != "" {
 			key := "token:" + clientKey(r)
-			if err := s.reserveAttempt(key); err != nil {
-				s.failAuth(w, r, err)
-				return
-			}
 			p, err := s.auth.Authenticate(r.Context(), "", bearer, s.auth.Now())
 			if err != nil {
-				s.failAuth(w, r, err)
+				if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrInvalidCredentials) {
+					if limitErr := s.reserveAttempt(key); limitErr != nil {
+						s.writeAuthError(w, r, limitErr)
+						return
+					}
+				}
+				s.writeAuthError(w, r, err)
 				return
 			}
 			s.auth.ResetAttempts(key)
@@ -77,7 +95,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		p, err := s.auth.AuthenticateSession(r.Context(), sessionToken, s.auth.Now())
 		if err != nil {
-			s.failAuth(w, r, err)
+			s.writeAuthError(w, r, err)
 			return
 		}
 		if mutation(r.Method) {
@@ -103,7 +121,7 @@ func (s *Server) reserveAttempt(key string) error {
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+		origin := normalizeOrigin(r.Header.Get("Origin"))
 		allowed := origin != "" && s.originAllowed(origin)
 		if allowed {
 			h := w.Header()
@@ -127,7 +145,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) originAllowed(origin string) bool {
-	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	origin = normalizeOrigin(origin)
 	if origin == "" {
 		return false
 	}
@@ -135,9 +153,13 @@ func (s *Server) originAllowed(origin string) bool {
 	return ok
 }
 
+func normalizeOrigin(origin string) string {
+	return strings.TrimRight(strings.TrimSpace(origin), "/")
+}
+
 func publicAPIPath(path string) bool {
 	switch path {
-	case "/api/v1/health", "/api/v1/version", "/api/v1/setup", "/api/v1/auth/login":
+	case "/api/v1/health", "/api/v1/version", "/api/v1/auth/login":
 		return true
 	}
 	return strings.HasPrefix(path, "/api/v1/webhooks/git/")
@@ -168,16 +190,7 @@ func csrfMatches(got, want string) bool {
 }
 
 func clientKey(r *http.Request) string {
-	remote := hostOnly(r.RemoteAddr)
-	if !isLoopbackHost(remote) {
-		return remote
-	}
-	for _, raw := range []string{r.Header.Get("X-Real-IP"), r.Header.Get("X-Forwarded-For")} {
-		if host := clientIP(raw); host != "" {
-			return host
-		}
-	}
-	return remote
+	return hostOnly(r.RemoteAddr)
 }
 
 func hostOnly(addr string) string {
@@ -192,90 +205,62 @@ func hostOnly(addr string) string {
 	return host
 }
 
-func clientIP(raw string) string {
-	parts := strings.Split(raw, ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		host := strings.TrimSpace(parts[i])
-		if net.ParseIP(host) != nil {
-			return host
-		}
-	}
-	return ""
+type authErrorResponse struct {
+	status  int
+	code    string
+	message string
 }
 
-func isLoopbackHost(host string) bool {
-	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
-func (s *Server) failAuth(w http.ResponseWriter, r *http.Request, err error) {
+func authErrorFor(err error) authErrorResponse {
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
-		writeErr(w, r, http.StatusUnauthorized, codeInvalidCredentials, "invalid credentials", nil)
+		return authErrorResponse{http.StatusUnauthorized, codeInvalidCredentials, "invalid credentials"}
 	case errors.Is(err, auth.ErrUnauthenticated):
-		writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "authentication required", nil)
+		return authErrorResponse{http.StatusUnauthorized, codeUnauthenticated, "authentication required"}
 	case errors.Is(err, auth.ErrForbidden):
-		writeErr(w, r, http.StatusForbidden, codeForbidden, "forbidden", nil)
+		return authErrorResponse{http.StatusForbidden, codeForbidden, "forbidden"}
 	case errors.Is(err, auth.ErrRateLimited):
-		writeErr(w, r, http.StatusTooManyRequests, codeRateLimited, "too many attempts", nil)
+		return authErrorResponse{http.StatusTooManyRequests, codeRateLimited, "too many attempts"}
 	case errors.Is(err, auth.ErrValidation):
-		writeErr(w, r, http.StatusBadRequest, codeValidation, "invalid request", nil)
+		return authErrorResponse{http.StatusBadRequest, codeValidation, "invalid request"}
 	case errors.Is(err, auth.ErrSetupComplete):
-		writeErr(w, r, http.StatusConflict, codeConflict, "setup already completed", nil)
+		return authErrorResponse{http.StatusConflict, codeConflict, "setup already completed"}
 	case errors.Is(err, store.ErrConflict):
-		writeErr(w, r, http.StatusConflict, codeConflict, "conflict", nil)
+		return authErrorResponse{http.StatusConflict, codeConflict, "conflict"}
 	case errors.Is(err, store.ErrNotFound):
-		writeErr(w, r, http.StatusNotFound, codeNotFound, "resource not found", nil)
+		return authErrorResponse{http.StatusNotFound, codeNotFound, "resource not found"}
 	default:
-		writeErr(w, r, http.StatusInternalServerError, codeInternal, "internal server error", nil)
+		return authErrorResponse{http.StatusInternalServerError, codeInternal, "internal server error"}
 	}
 }
 
-func (s *Server) cookieSettings(r *http.Request) (string, bool) {
-	cfg := s.auth.Config()
-	domain := cfg.CookieDomain
-	secure := cfg.SecureCookies
-	if isLoopbackHost(hostOnly(r.Host)) {
-		domain = ""
-		if cfg.AllowInsecureCookies {
-			secure = false
-		}
-	}
-	return domain, secure
+func (s *Server) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	response := authErrorFor(err)
+	writeErr(w, r, response.status, response.code, response.message, nil)
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+func (s *Server) sessionCookie(value string, maxAge int, expires time.Time) *http.Cookie {
 	cfg := s.auth.Config()
-	domain, secure := s.cookieSettings(r)
-	cookie := &http.Cookie{
+	return &http.Cookie{
 		Name:     cfg.CookieName,
-		Value:    token,
+		Value:    value,
 		Path:     "/",
-		Domain:   domain,
+		Domain:   cfg.CookieDomain,
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   cfg.SecureCookies,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(cfg.SessionAbsoluteTTL.Seconds()),
-		Expires:  s.auth.Now().Add(cfg.SessionAbsoluteTTL),
+		MaxAge:   maxAge,
+		Expires:  expires,
 	}
-	http.SetCookie(w, cookie)
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	cfg := s.auth.Config()
-	domain, secure := s.cookieSettings(r)
-	cookie := &http.Cookie{
-		Name:     cfg.CookieName,
-		Value:    "",
-		Path:     "/",
-		Domain:   domain,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Expires:  time.Unix(1, 0).UTC(),
-	}
-	http.SetCookie(w, cookie)
+	http.SetCookie(w, s.sessionCookie(token, int(cfg.SessionAbsoluteTTL.Seconds()), s.auth.Now().Add(cfg.SessionAbsoluteTTL)))
+}
+
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, s.sessionCookie("", -1, time.Unix(1, 0).UTC()))
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -290,12 +275,12 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	key := "setup:" + clientKey(r)
 	if err := s.reserveAttempt(key); err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	exists, err := s.auth.HasAdmin(r.Context())
 	if err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	if exists {
@@ -308,7 +293,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	admin, err := s.auth.Setup(r.Context(), body.Token, body.Username, body.Password)
 	if err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	s.auth.ResetAttempts(key)
@@ -339,10 +324,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.loginAttempt(r, body.Username, body.Password)
 	if err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
-	s.setSessionCookie(w, r, result.Token)
+	s.setSessionCookie(w, result.Token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"admin":      result.Admin,
 		"session":    result.Session,
@@ -356,17 +341,13 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "authentication required", nil)
 		return
 	}
-	var err error
 	if p.Session != nil {
-		err = s.auth.Logout(r.Context(), p.Session)
-	} else if p.APIToken != nil {
-		err = s.auth.RevokeAPIToken(r.Context(), p.APIToken.ID)
+		if err := s.auth.Logout(r.Context(), p.Session); err != nil {
+			s.writeAuthError(w, r, err)
+			return
+		}
 	}
-	if err != nil {
-		s.failAuth(w, r, err)
-		return
-	}
-	s.clearSessionCookie(w, r)
+	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
 }
 
@@ -377,10 +358,10 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.LogoutAll(r.Context(), p.Admin.ID); err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
-	s.clearSessionCookie(w, r)
+	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out_all"})
 }
 
@@ -408,10 +389,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.ChangePassword(r.Context(), principalFrom(r), body.CurrentPassword, body.NewPassword); err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
-	s.clearSessionCookie(w, r)
+	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_changed"})
 }
 
@@ -426,35 +407,31 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expiresAt := body.ExpiresAt
-	if expiresAt == nil && body.ExpiresIn != nil && *body.ExpiresIn > 0 {
-		if *body.ExpiresIn > maxTokenExpirySeconds {
+	if body.ExpiresIn != nil {
+		if *body.ExpiresIn <= 0 || *body.ExpiresIn > maxTokenExpirySeconds {
 			writeErr(w, r, http.StatusBadRequest, codeValidation, "expires_in out of range", nil)
 			return
 		}
-		t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
-		expiresAt = &t
+		if expiresAt == nil {
+			t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
+			expiresAt = &t
+		}
 	}
 	token, raw, err := s.auth.CreateAPIToken(r.Context(), body.Name, expiresAt)
 	if err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":      raw,
-		"api_token":  token,
-		"id":         token.ID,
-		"name":       token.Name,
-		"scope":      token.Scope,
-		"prefix":     token.Prefix,
-		"created_at": token.CreatedAt,
-		"expires_at": token.ExpiresAt,
+		"token":     raw,
+		"api_token": token,
 	})
 }
 
 func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 	tokens, err := s.auth.ListAPITokens(r.Context())
 	if err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	if tokens == nil {
@@ -466,7 +443,7 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	tokenID := store.APITokenID(r.PathValue("id"))
 	if err := s.auth.RevokeAPIToken(r.Context(), tokenID); err != nil {
-		s.failAuth(w, r, err)
+		s.writeAuthError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "id": string(tokenID)})
@@ -492,20 +469,15 @@ func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.loginAttempt(r, r.PostFormValue("username"), r.PostFormValue("password"))
 	if err != nil {
-		status := http.StatusUnauthorized
-		message := "invalid credentials"
-		if errors.Is(err, auth.ErrRateLimited) {
-			status = http.StatusTooManyRequests
-			message = "too many attempts"
-		}
+		response := authErrorFor(err)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		if _, writeErr := fmt.Fprintln(w, message); writeErr != nil {
+		w.WriteHeader(response.status)
+		if _, writeErr := fmt.Fprintln(w, response.message); writeErr != nil {
 			return
 		}
 		return
 	}
-	s.setSessionCookie(w, r, result.Token)
+	s.setSessionCookie(w, result.Token)
 	target := strings.TrimSpace(s.auth.Config().ConsoleOrigin)
 	if target == "" {
 		target = "/"

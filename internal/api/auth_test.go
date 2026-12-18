@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
@@ -115,11 +116,17 @@ func TestSetupLoginSessionCookieAndCSRF(t *testing.T) {
 		t.Fatalf("setup body = %v", body)
 	}
 	rr = requestJSON(t, h, http.MethodPost, "/api/v1/setup", `{"token":"`+token+`","password":"password123"}`, nil)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("repeat setup status = %d body = %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("repeat unauthenticated setup status = %d body = %s", rr.Code, rr.Body.String())
 	}
 
 	cookie, csrf := loginCookie(t, h)
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/setup", `{"token":"`+token+`","password":"password123"}`, map[string]string{
+		"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+	}, cookie)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("repeat authenticated setup status = %d body = %s", rr.Code, rr.Body.String())
+	}
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("cookie attributes = %+v", cookie)
 	}
@@ -212,12 +219,12 @@ func TestSetupRequiresToken(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:1234"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict {
+	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("setup after admin status = %d body = %s", rec.Code, rec.Body.String())
 	}
 }
 
-func TestLoopbackLoginUsesInsecureHostCookie(t *testing.T) {
+func TestLocalTestLoginUsesInsecureCookie(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.AllowInsecureCookies = true
 	srv, _ := newAuthTestServer(t, cfg)
@@ -231,15 +238,35 @@ func TestLoopbackLoginUsesInsecureHostCookie(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("loopback login status = %d body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("local test login status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	cookie := findCookie(rec, "flotilla_session")
-	if cookie == nil || cookie.Domain != "" || cookie.Secure {
-		t.Fatalf("loopback cookie = %+v", cookie)
+	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || cookie.Secure {
+		t.Fatalf("local test cookie = %+v", cookie)
 	}
 }
 
-func TestLoginRateLimitUsesForwardedClient(t *testing.T) {
+func TestCookiePolicyIgnoresRequestHost(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8099/api/v1/auth/login", strings.NewReader(`{"password":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	cookie := findCookie(rec, "flotilla_session")
+	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || !cookie.Secure {
+		t.Fatalf("loopback host cookie = %+v", cookie)
+	}
+}
+
+func TestLoginRateLimitIgnoresForwardedHeaders(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	srv, _ := newAuthTestServer(t, cfg)
@@ -247,23 +274,21 @@ func TestLoginRateLimitUsesForwardedClient(t *testing.T) {
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	attempt := func(ip string) int {
+	attempt := func(forwardedFor, realIP string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Real-IP", ip)
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.Header.Set("X-Real-IP", realIP)
 		req.RemoteAddr = "127.0.0.1:1234"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	if code := attempt("198.51.100.1"); code != http.StatusUnauthorized {
-		t.Fatalf("first client status = %d", code)
+	if code := attempt("198.51.100.1", "198.51.100.1"); code != http.StatusUnauthorized {
+		t.Fatalf("first attempt status = %d", code)
 	}
-	if code := attempt("198.51.100.2"); code != http.StatusUnauthorized {
-		t.Fatalf("second client status = %d", code)
-	}
-	if code := attempt("198.51.100.1"); code != http.StatusTooManyRequests {
-		t.Fatalf("repeated client status = %d", code)
+	if code := attempt("198.51.100.2", "198.51.100.2"); code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed forwarded attempt status = %d", code)
 	}
 }
 
@@ -328,6 +353,14 @@ func TestTokenEndpointsShowOnceHashAtRestAndRevoke(t *testing.T) {
 	}, cookie)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("overflowing expiry status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	for _, body := range []string{`{"name":"negative","expires_in":-1}`, `{"name":"zero","expires_in":0}`} {
+		rr = requestJSON(t, h, http.MethodPost, "/api/v1/auth/tokens", body, map[string]string{
+			"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+		}, cookie)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid expiry %s status = %d body = %s", body, rr.Code, rr.Body.String())
+		}
 	}
 
 	rr = requestJSON(t, h, http.MethodGet, "/api/v1/auth/tokens", "", map[string]string{"Authorization": "Bearer " + raw})
@@ -403,10 +436,45 @@ func TestProtectedRoutesAndPublicRoutes(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v1/projects", ""},
-		{http.MethodPost, "/api/v1/projects", `{"name":"Demo"}`},
+		{http.MethodPost, "/api/v1/auth/logout", ""},
+		{http.MethodPost, "/api/v1/auth/logout-all", ""},
 		{http.MethodGet, "/api/v1/auth/session", ""},
+		{http.MethodPost, "/api/v1/auth/password", `{"current_password":"a","new_password":"b"}`},
+		{http.MethodPost, "/api/v1/auth/tokens", `{"name":"x"}`},
+		{http.MethodGet, "/api/v1/auth/tokens", ""},
 		{http.MethodDelete, "/api/v1/auth/tokens/tok_missing", ""},
+		{http.MethodPost, "/api/v1/projects", `{"name":"Demo"}`},
+		{http.MethodGet, "/api/v1/projects", ""},
+		{http.MethodGet, "/api/v1/projects/prj_missing", ""},
+		{http.MethodPatch, "/api/v1/projects/prj_missing", `{"name":"Demo"}`},
+		{http.MethodDelete, "/api/v1/projects/prj_missing", ""},
+		{http.MethodGet, "/api/v1/projects/prj_missing/environments", ""},
+		{http.MethodPost, "/api/v1/projects/prj_missing/environments", `{"name":"Staging"}`},
+		{http.MethodGet, "/api/v1/environments/env_missing", ""},
+		{http.MethodPatch, "/api/v1/environments/env_missing", `{"name":"Staging"}`},
+		{http.MethodDelete, "/api/v1/environments/env_missing", ""},
+		{http.MethodGet, "/api/v1/environments/env_missing/services", ""},
+		{http.MethodPost, "/api/v1/environments/env_missing/services", `{}`},
+		{http.MethodGet, "/api/v1/services/svc_missing", ""},
+		{http.MethodPatch, "/api/v1/services/svc_missing", `{}`},
+		{http.MethodDelete, "/api/v1/services/svc_missing", ""},
+		{http.MethodPost, "/api/v1/services/svc_missing/deploy", ""},
+		{http.MethodPost, "/api/v1/services/svc_missing/scale", ""},
+		{http.MethodPost, "/api/v1/services/svc_missing/rollback", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/releases", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/events", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/domains", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/metrics", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/logs", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/metrics/stream", ""},
+		{http.MethodGet, "/api/v1/services/svc_missing/env", ""},
+		{http.MethodPut, "/api/v1/services/svc_missing/env", `{}`},
+		{http.MethodPost, "/api/v1/services/svc_missing/env/import", `{}`},
+		{http.MethodDelete, "/api/v1/services/svc_missing/env/KEY", ""},
+		{http.MethodPost, "/api/v1/services/svc_missing/attach", `{}`},
+		{http.MethodGet, "/api/v1/services/svc_missing/attachments", ""},
+		{http.MethodDelete, "/api/v1/services/svc_missing/attach/att_missing", ""},
+		{http.MethodGet, "/api/v1/releases/rel_missing/buildlog", ""},
 	} {
 		rr := requestJSON(t, h, tc.method, tc.path, tc.body, nil)
 		if rr.Code != http.StatusUnauthorized {
@@ -441,6 +509,61 @@ func TestProtectedRoutesAndPublicRoutes(t *testing.T) {
 	rr = requestJSON(t, h, http.MethodGet, "/api/v1/projects", "", map[string]string{"Authorization": "Bearer third-invalid"})
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("rate limited bearer status = %d body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestValidBearerRequestsAreNotRateLimitedConcurrently(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	srv, _ := newAuthTestServer(t, cfg)
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	_, raw, err := srv.auth.CreateAPIToken(context.Background(), "parallel", nil)
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	h := srv.Handler()
+	const total = 12
+	statuses := make(chan int, total)
+	var wg sync.WaitGroup
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+			req.Header.Set("Authorization", "Bearer "+raw)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			statuses <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(statuses)
+	for status := range statuses {
+		if status != http.StatusOK {
+			t.Fatalf("parallel bearer status = %d", status)
+		}
+	}
+}
+
+func TestBearerLogoutDoesNotRevokeToken(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	_, raw, err := srv.auth.CreateAPIToken(context.Background(), "cli", nil)
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	rr := requestJSON(t, h, http.MethodPost, "/api/v1/auth/logout", "", map[string]string{"Authorization": "Bearer " + raw})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bearer logout status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	rr = requestJSON(t, h, http.MethodGet, "/api/v1/projects", "", map[string]string{"Authorization": "Bearer " + raw})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("token after bearer logout status = %d body = %s", rr.Code, rr.Body.String())
 	}
 }
 

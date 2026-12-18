@@ -32,21 +32,21 @@ Conventions:
 
 ## Auth
 
-All `/api/v1` routes require authentication except `/health`, `/version`, `/setup`,
-`/auth/login`, and future public `/webhooks/git/{service}` routes. Send either the
-`flotilla_session` cookie from login or `Authorization: Bearer <token>`. Cookie-authenticated
+All `/api/v1` routes require authentication except `/health`, `/version`, `/auth/login`,
+first-run `/setup` while no admin exists, and future public `/webhooks/git/{service}` routes.
+Send either the `flotilla_session` cookie from login or `Authorization: Bearer <token>`. Cookie-authenticated
 mutations also require an allowlisted `Origin` plus `X-CSRF-Token` from the session endpoint;
 Bearer requests are exempt from CSRF.
 
 On first start, when no admin exists, `flotillad` prints a one-time setup token. It is stored
-hashed with an expiry and can be consumed once. After an admin exists, setup always returns
-`409`.
+hashed with an expiry and can be consumed once. After an admin exists, `/setup` is no longer
+public: unauthenticated requests return `401`, and authenticated calls return `409`.
 
 | Method | Path | Body | Description |
 |---|---|---|---|
 | POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once. → `201` Admin |
 | POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the session cookie. → `200` `{admin,session,csrf_token}` |
-| POST | `/auth/logout` | — | Revoke the current session and clear the cookie |
+| POST | `/auth/logout` | — | Revoke the current session (if any) and clear the cookie |
 | POST | `/auth/logout-all` | — | Revoke all sessions for the admin |
 | GET | `/auth/session` | — | Current admin plus `csrf_token` for cookie mutations |
 | POST | `/auth/password` | `{"current_password":"…","new_password":"…"}` | Session-scoped password change; revokes every session and API token |
