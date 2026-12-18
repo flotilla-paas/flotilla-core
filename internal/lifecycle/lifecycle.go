@@ -3,11 +3,17 @@ package lifecycle
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type ServiceID string
 type ReleaseID string
 type OperationID string
+
+func ValidOperationID(opID OperationID) bool {
+	value := string(opID)
+	return strings.HasPrefix(value, "op_") && len(value) > len("op_") && !strings.ContainsAny(value, " \t\r\n")
+}
 
 type OperationStatus string
 
@@ -381,8 +387,8 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if state.Operation != nil && isActive(state.Operation.Status) {
 		return transitionError(state, event, ErrorOperationInProgress, "another operation is active")
 	}
-	if event.OperationID == "" {
-		return transitionError(state, event, ErrorIllegalTransition, "operation id must not be empty")
+	if !ValidOperationID(event.OperationID) {
+		return transitionError(state, event, ErrorIllegalTransition, "operation id must be a non-empty op_ value")
 	}
 	if operationIDUsed(state, event.OperationID) {
 		return transitionError(state, event, ErrorIllegalTransition, "operation id must be distinct from previous operations")
@@ -475,7 +481,7 @@ func operationIDUsed(state *State, id OperationID) bool {
 }
 
 func checkOperationMatch(op *Operation, event Event, state *State) error {
-	if op.ID == "" || event.OperationID == "" || op.ID != event.OperationID {
+	if !ValidOperationID(op.ID) || !ValidOperationID(event.OperationID) || op.ID != event.OperationID {
 		return transitionError(state, event, ErrorStaleOperation, "event does not match the target operation")
 	}
 	return nil
@@ -657,7 +663,7 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 	if op.Action == OperationCancel || op.Action == OperationRetry {
 		return transitionError(state, event, ErrorIllegalTransition, "operation cannot be retried")
 	}
-	if event.OperationID == "" || event.OperationID == op.ID || operationIDUsed(state, event.OperationID) {
+	if !ValidOperationID(event.OperationID) || event.OperationID == op.ID || operationIDUsed(state, event.OperationID) {
 		return transitionError(state, event, ErrorIllegalTransition, "retry requires a distinct new operation id")
 	}
 	target := op.TargetRelease
@@ -684,7 +690,7 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 func recoverInterrupted(state *State, event Event, effects *[]Effect) error {
 	op := state.Operation
 	if op == nil {
-		return nil
+		return transitionError(state, event, ErrorStaleOperation, "event does not match the target operation")
 	}
 	if err := checkOperationMatch(op, event, state); err != nil {
 		return err

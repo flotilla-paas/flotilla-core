@@ -273,3 +273,71 @@ func TestCreateOperationWithDeliveriesRollsBackOnDeliveryConflict(t *testing.T) 
 		t.Fatalf("rolled back delivery lookup error = %v, want not found", err)
 	}
 }
+
+func TestOperationIdentityRejectsMalformedAndMismatchedRecords(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	_, sv := seedService(t, st)
+	now := time.Now().UTC()
+	base := func(opID lifecycle.OperationID) *Operation {
+		return &Operation{
+			ID:            opID,
+			ServiceID:     sv.ID,
+			ProjectID:     sv.ProjectID,
+			EnvironmentID: sv.EnvironmentID,
+			Kind:          lifecycle.OperationDeploy,
+			Status:        lifecycle.OperationPending,
+			Stage:         lifecycle.StageQueued,
+			Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+	}
+	for _, opID := range []lifecycle.OperationID{" ", "not-an-op", "op_", "op_bad id"} {
+		if err := st.CreateOperation(ctx, base(opID)); !errors.Is(err, ErrInvalidOperationID) {
+			t.Fatalf("malformed operation id %q error = %v, want invalid operation id", opID, err)
+		}
+	}
+	eventFor := func(opID lifecycle.OperationID) *OperationEvent {
+		return &OperationEvent{
+			OperationID: opID,
+			Kind:        lifecycle.EventDeploy,
+			Stage:       lifecycle.StageQueued,
+			Status:      lifecycle.OperationPending,
+			Progress:    lifecycle.Progress{Stage: lifecycle.StageQueued},
+			CreatedAt:   now,
+		}
+	}
+	op := base("op_valid")
+	if err := st.CreateOperationWithEvent(ctx, op, eventFor("op_other"), nil); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched event error = %v, want invalid operation id", err)
+	}
+	if _, err := st.GetOperation(ctx, op.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mismatched event persisted operation: %v", err)
+	}
+	rec := &IdempotencyRecord{Key: "key_mismatch", Fingerprint: "fp", OperationID: "op_other", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := st.CreateOperationWithEvent(ctx, op, eventFor(op.ID), rec); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched idempotency error = %v, want invalid operation id", err)
+	}
+	deliveries := []*WebhookDelivery{{ServiceID: sv.ID, DedupeKey: "mismatch", OperationID: "op_other", CreatedAt: now}}
+	if err := st.CreateOperationWithEventAndDeliveries(ctx, op, eventFor(op.ID), nil, deliveries); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched delivery error = %v, want invalid operation id", err)
+	}
+	pending := &PendingWebhookDeploy{ServiceID: sv.ID, OperationID: "op_other", CreatedAt: now}
+	if err := st.CreatePendingWebhookDeploy(ctx, op, eventFor(op.ID), pending, nil); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched pending operation error = %v, want invalid operation id", err)
+	}
+	other := *sv
+	other.ID = "svc_2"
+	other.Slug = "other"
+	if err := st.CreateService(ctx, &other); err != nil {
+		t.Fatalf("create other service: %v", err)
+	}
+	pending = &PendingWebhookDeploy{ServiceID: other.ID, OperationID: op.ID, CreatedAt: now}
+	if err := st.CreatePendingWebhookDeploy(ctx, op, eventFor(op.ID), pending, nil); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched pending service error = %v, want invalid operation id", err)
+	}
+	if err := st.CreatePendingWebhookDeploy(ctx, op, eventFor("op_other"), &PendingWebhookDeploy{ServiceID: sv.ID, OperationID: op.ID, CreatedAt: now}, nil); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("mismatched pending event error = %v, want invalid operation id", err)
+	}
+}

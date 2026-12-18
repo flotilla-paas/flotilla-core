@@ -664,15 +664,16 @@ func TestRecoveryLeavesUncommittedReleaseInactive(t *testing.T) {
 	}
 }
 
-func TestRecoveryNoOpForIdleAndTerminal(t *testing.T) {
+func TestRecoveryRejectsIdleAndNoOpForTerminal(t *testing.T) {
 	state := liveState("rel_old")
-	next, effects, err := Transition(state, Event{Kind: EventRecover, OperationID: "op_idle"})
-	if err != nil {
-		t.Fatalf("idle recover: %v", err)
+	for _, event := range []Event{
+		{Kind: EventRecover},
+		{Kind: EventRecover, OperationID: "op_stale"},
+		{Kind: EventRecover, OperationID: " "},
+	} {
+		assertStaleOperation(t, state, event)
 	}
-	if len(effects) != 0 || next.Operation != nil || next.Service != ServiceLive {
-		t.Fatalf("idle recover = %+v effects=%v", next, effects)
-	}
+	var err error
 	state, _, err = Transition(state, Event{Kind: EventRestart, OperationID: "op_restart", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start restart: %v", err)
@@ -682,7 +683,7 @@ func TestRecoveryNoOpForIdleAndTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("succeed: %v", err)
 	}
-	next, effects, err = Transition(state, Event{Kind: EventRecover, OperationID: "op_restart"})
+	next, effects, err := Transition(state, Event{Kind: EventRecover, OperationID: "op_restart"})
 	if err != nil {
 		t.Fatalf("terminal recover: %v", err)
 	}
@@ -798,6 +799,30 @@ func TestMissingOperationIDsRejectedAtCreation(t *testing.T) {
 				t.Fatalf("missing id changed state=%+v effects=%v", next, effects)
 			}
 		})
+	}
+}
+
+func TestMalformedOperationIDsRejectedAtCreation(t *testing.T) {
+	for _, opID := range []OperationID{" ", "not-an-op", "op_", "op_bad id"} {
+		start := liveState("rel_old")
+		next, effects, err := Transition(start, Event{Kind: EventDeploy, OperationID: opID, Release: "rel_new"})
+		if !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("deploy id %q error = %v, want illegal transition", opID, err)
+		}
+		if len(effects) != 0 || !statesEqual(next, start) {
+			t.Fatalf("malformed id %q changed state=%+v effects=%v", opID, next, effects)
+		}
+		failed, _, ferr := Transition(start, Event{Kind: EventDeploy, OperationID: "op_failed", Release: "rel_new"})
+		if ferr != nil {
+			t.Fatalf("start failed op: %v", ferr)
+		}
+		failed, _, ferr = Transition(failed, Event{Kind: EventFail, OperationID: "op_failed"})
+		if ferr != nil {
+			t.Fatalf("fail op: %v", ferr)
+		}
+		if _, _, err := Transition(failed, Event{Kind: EventRetry, OperationID: opID}); !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("retry id %q error = %v, want illegal transition", opID, err)
+		}
 	}
 }
 

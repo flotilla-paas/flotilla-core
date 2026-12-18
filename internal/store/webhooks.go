@@ -81,8 +81,17 @@ func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operat
 	if err := validateOperationIdentity(op); err != nil {
 		return err
 	}
-	if p.OperationID == "" {
-		return fmt.Errorf("%w: operation id is required", ErrInvalidOperationID)
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
+	if err := validateRelatedOperationID(op.ID, p.OperationID, "pending webhook operation id"); err != nil {
+		return err
+	}
+	if p.ServiceID != op.ServiceID {
+		return fmt.Errorf("%w: pending webhook service must match operation service", ErrInvalidOperationID)
+	}
+	if err := validateOperationDeliveries(op, deliveries); err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

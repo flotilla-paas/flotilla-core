@@ -7,13 +7,22 @@ it clones the operation before changing it, returns the input unchanged on an
 error, and emits idempotent effects for the controller to execute.
 
 Operation IDs are required, non-empty, typed `op_...` values generated through
-the store/API path. Every operation-creating transition must use an ID distinct
+the store/API path. An operation ID must have the `op_` prefix, a non-empty
+suffix, and no whitespace; the lifecycle and store reject missing, malformed,
+or mismatched IDs. Every operation-creating transition must use an ID distinct
 from all persisted operations for the service, including terminal operations;
 the controller passes the full persisted operation history into `State`, with
-no bounded in-memory cap, and the store rejects duplicate persisted IDs. New
-operations from deploy, build, config change, restart, scale, rollback,
-destroy, and retry are rejected with `illegal_transition` when their operation
-ID is empty or already used.
+no bounded in-memory cap, and the store rejects duplicate persisted IDs and
+records whose operation IDs do not agree. New operations from deploy, build,
+config change, restart, scale, rollback, destroy, and retry are rejected with
+`illegal_transition` when their operation ID is missing, malformed, or already
+used.
+
+The only reuse of an existing persisted operation ID is promotion of a queued
+webhook placeholder. The promoted operation must belong to the same service,
+remain pending with no target release, and keep its own ID; its placeholder
+row is excluded from the distinct-history check while all other persisted
+operation IDs remain protected.
 
 ## Model
 
@@ -65,8 +74,9 @@ and emits partial cleanup.
 `EventRecover` transitions a persisted `pending` or `running` operation to
 `failed` with `interrupted`, emits partial cleanup and active-release
 reconciliation, and never promotes an uncommitted candidate release. Recovery
-with a matching operation ID on idle or terminal states is a no-op; missing or
-mismatched IDs are rejected as stale.
+with a matching operation ID on terminal states is a no-op. Recovery on an
+idle state with no operation is rejected as stale, as are missing, malformed,
+or mismatched recovery IDs.
 
 ## Commit points and cancellation
 
@@ -100,7 +110,8 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
 
 - `ErrIllegalTransition` (`illegal_transition`): unknown event, out-of-order or
   repeated stage, missing operation on terminal advancement/failure/success,
-  empty or reused operation ID when starting or retrying an operation, health
+  missing, malformed, or reused operation ID when starting or retrying an
+  operation, health
   event during an active operation, health event without an active release, a
   config change, restart, or scale without an active release, or a deploy,
   build, or rollback without a target release.

@@ -294,10 +294,10 @@ func (c *Controller) startDeployLocked(ctx context.Context, sv *store.Service, o
 	return c.startDeployWithOperationLocked(ctx, sv, options, opID, nil)
 }
 
-func withoutOperationID(ids []lifecycle.OperationID, target lifecycle.OperationID) []lifecycle.OperationID {
-	out := make([]lifecycle.OperationID, 0, len(ids))
-	for _, opID := range ids {
-		if opID != target {
+func promotionHistory(used []lifecycle.OperationID, promoted lifecycle.OperationID) []lifecycle.OperationID {
+	out := make([]lifecycle.OperationID, 0, len(used))
+	for _, opID := range used {
+		if opID != promoted {
 			out = append(out, opID)
 		}
 	}
@@ -331,7 +331,10 @@ func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *sto
 		return nil, rel, err
 	}
 	if queued != nil {
-		state.UsedOperationIDs = withoutOperationID(state.UsedOperationIDs, opID)
+		if queued.ID != opID || queued.ServiceID != sv.ID || queued.Status != lifecycle.OperationPending || queued.TargetReleaseID != "" {
+			return nil, rel, fmt.Errorf("%w: queued operation cannot be promoted", store.ErrInvalidOperationID)
+		}
+		state.UsedOperationIDs = promotionHistory(state.UsedOperationIDs, opID)
 	}
 	event := lifecycle.Event{
 		Kind:        lifecycle.EventDeploy,

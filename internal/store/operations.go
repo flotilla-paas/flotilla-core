@@ -18,8 +18,34 @@ type operationScanner interface {
 }
 
 func validateOperationIdentity(op *Operation) error {
-	if op.ID == "" {
-		return fmt.Errorf("%w: operation id is required", ErrInvalidOperationID)
+	if !lifecycle.ValidOperationID(op.ID) {
+		return fmt.Errorf("%w: operation id must be a non-empty op_ value", ErrInvalidOperationID)
+	}
+	return nil
+}
+
+func validateRelatedOperationID(expected lifecycle.OperationID, actual lifecycle.OperationID, label string) error {
+	if actual != expected {
+		return fmt.Errorf("%w: %s must match operation id", ErrInvalidOperationID, label)
+	}
+	return nil
+}
+
+func validateOperationEvent(op *Operation, ev *OperationEvent) error {
+	if ev == nil {
+		return nil
+	}
+	return validateRelatedOperationID(op.ID, ev.OperationID, "event operation id")
+}
+
+func validateOperationDeliveries(op *Operation, deliveries []*WebhookDelivery) error {
+	for _, delivery := range deliveries {
+		if err := validateRelatedOperationID(op.ID, delivery.OperationID, "delivery operation id"); err != nil {
+			return err
+		}
+		if delivery.ServiceID != op.ServiceID {
+			return fmt.Errorf("%w: delivery service must match operation service", ErrInvalidOperationID)
+		}
 	}
 	return nil
 }
@@ -47,6 +73,17 @@ func (s *SQLiteStore) CreateOperationWithEventAndDeliveries(ctx context.Context,
 
 func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord, deliveries []*WebhookDelivery) error {
 	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
+	if rec != nil {
+		if err := validateRelatedOperationID(op.ID, rec.OperationID, "idempotency operation id"); err != nil {
+			return err
+		}
+	}
+	if err := validateOperationDeliveries(op, deliveries); err != nil {
 		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
