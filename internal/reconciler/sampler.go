@@ -79,15 +79,18 @@ func (s *MetricsSampler) Stop() {
 	done := s.done
 	s.cancel = nil
 	s.mu.Unlock()
-	if cancel == nil {
+	if done == nil {
 		return
 	}
-	cancel()
+	if cancel != nil {
+		cancel()
+	}
 	<-done
-}
-
-func (s *MetricsSampler) SampleOnce(ctx context.Context) error {
-	return s.SampleAt(ctx, time.Now().UTC())
+	s.mu.Lock()
+	if s.done == done {
+		s.done = nil
+	}
+	s.mu.Unlock()
 }
 
 func (s *MetricsSampler) SampleAt(ctx context.Context, now time.Time) error {

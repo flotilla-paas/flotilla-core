@@ -80,3 +80,62 @@ func TestMetricsSamplerNormalizesIntervals(t *testing.T) {
 	sampler.Start(ctx)
 	sampler.Stop()
 }
+
+func TestMetricsSamplerRestartsAndConcurrentStop(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	be.metricsStats = backend.ResourceStats{
+		CPUPercent:     10,
+		MemUsedBytes:   100,
+		MemLimitBytes:  200,
+		NetworkRXBytes: 1,
+		NetworkTXBytes: 2,
+		RestartCount:   1,
+		Replicas:       []backend.ReplicaStats{{ContainerID: backend.ContainerID("c1"), CPUPercent: 10, MemUsedBytes: 100, MemLimitBytes: 200, NetworkRXBytes: 1, NetworkTXBytes: 2, RestartCount: 1}},
+	}
+	sampler := NewMetricsSamplerWithInterval(ctrl.Store(), be, 2*time.Millisecond, 24*time.Hour, func(string, ...any) {})
+	sampler.Start(ctx)
+	first := countSamples(t, sampler, ctx, sv.ID, 0)
+	if first == 0 {
+		t.Fatalf("no initial sample")
+	}
+	stopDone := make(chan struct{}, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			sampler.Stop()
+			stopDone <- struct{}{}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-stopDone:
+		case <-time.After(time.Second):
+			t.Fatalf("stop did not return")
+		}
+	}
+	sampler.Start(ctx)
+	second := countSamples(t, sampler, ctx, sv.ID, first)
+	if second <= first {
+		t.Fatalf("restart did not sample: %d -> %d", first, second)
+	}
+	sampler.Stop()
+}
+
+func countSamples(t *testing.T, sampler *MetricsSampler, ctx context.Context, sv store.ServiceID, previous int) int {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		samples, err := sampler.st.ListMetricSamples(ctx, sv, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("list samples: %v", err)
+		}
+		if len(samples) > previous {
+			return len(samples)
+		}
+		if time.Now().After(deadline) {
+			return len(samples)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}

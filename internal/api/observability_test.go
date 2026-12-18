@@ -67,6 +67,13 @@ func TestLogsAPICapFilterAndValidation(t *testing.T) {
 
 	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=false&tail=1&filter=super-secret", "")
 	if rr.Code != http.StatusOK {
+		t.Fatalf("secret filter logs status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if leaked := sseLogLines(rr.Body.String()); len(leaked) != 0 {
+		t.Fatalf("secret filter matched raw log = %v", leaked)
+	}
+	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=false&tail=1&filter=token", "")
+	if rr.Code != http.StatusOK {
 		t.Fatalf("redacted logs status = %d body = %s", rr.Code, rr.Body.String())
 	}
 	redacted := sseLogLines(rr.Body.String())
@@ -288,6 +295,51 @@ func TestLogsFollowFilterHonorsTail(t *testing.T) {
 	}
 	if be.opts.Tail != 10 || !be.opts.Follow {
 		t.Fatalf("log options = %+v", be.opts)
+	}
+}
+
+func TestLogsFollowFilterDoesNotMatchSecrets(t *testing.T) {
+	be := &logOptionsTestBackend{lines: []string{"token super-secret-value end", "keep this"}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	code, out := doJSON(t, h, http.MethodPut, "/api/v1/services/"+sid+"/env", `{"key":"API_KEY","value":"super-secret-value","secret":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("set secret env status = %d body = %v", code, out)
+	}
+	rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=true&filter=super-secret&tail=10", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("follow secret filter status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if leaked := sseLogLines(rr.Body.String()); len(leaked) != 0 {
+		t.Fatalf("follow secret filter matched raw log = %v", leaked)
+	}
+	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow=true&filter=token&tail=10", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("follow token filter status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	got := sseLogLines(rr.Body.String())
+	if len(got) != 1 || strings.Contains(got[0], "super-secret-value") || !strings.Contains(got[0], "[redacted]") {
+		t.Fatalf("follow redacted logs = %v", got)
+	}
+}
+
+func TestLogsReportOversizedLine(t *testing.T) {
+	be := &logTestBackend{lines: []string{strings.Repeat("x", 1024*1024+1)}}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	for _, follow := range []string{"false", "true"} {
+		rr := doRequest(t, h, http.MethodGet, "/api/v1/services/"+sid+"/logs?follow="+follow, "")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("follow=%s status = %d body = %s", follow, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), "event: error") {
+			t.Fatalf("follow=%s missing stream error: %q", follow, rr.Body.String())
+		}
+		if strings.Contains(rr.Body.String(), strings.Repeat("x", 100)) {
+			t.Fatalf("follow=%s emitted partial data", follow)
+		}
 	}
 }
 

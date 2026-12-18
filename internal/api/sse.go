@@ -69,7 +69,8 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if _, err := s.logRedactor(r.Context(), sid); err != nil {
+	redactor, err := s.logRedactor(r.Context(), sid)
+	if err != nil {
 		s.ctrl.Logf("logs secrets %s: %v", sid, err)
 		writeErr(w, r, http.StatusInternalServerError, codeInternal, "logs unavailable", nil)
 		return
@@ -103,17 +104,17 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 				return
 			default:
 			}
-			line := sc.Text()
+			line := redactor.redact(sc.Text())
 			if q.filter != "" && !strings.Contains(line, q.filter) {
 				continue
 			}
-			lineRedactor, err := s.logRedactor(r.Context(), sid)
-			if err != nil {
-				s.ctrl.Logf("logs secrets %s: %v", sid, err)
+			sseEvent(w, f, "log", line)
+		}
+		if err := sc.Err(); err != nil {
+			if r.Context().Err() == nil {
+				s.ctrl.Logf("logs scan %s: %v", sid, err)
 				sseEvent(w, f, "error", "logs unavailable")
-				return
 			}
-			sseEvent(w, f, "log", lineRedactor.redact(line))
 		}
 		return
 	}
@@ -124,7 +125,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 		}
-		line := sc.Text()
+		line := redactor.redact(sc.Text())
 		if q.filter != "" && !strings.Contains(line, q.filter) {
 			continue
 		}
@@ -133,14 +134,15 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			buf = buf[len(buf)-q.tail:]
 		}
 	}
-	resultRedactor, err := s.logRedactor(r.Context(), sid)
-	if err != nil {
-		s.ctrl.Logf("logs secrets %s: %v", sid, err)
-		sseEvent(w, f, "error", "logs unavailable")
+	if err := sc.Err(); err != nil {
+		if r.Context().Err() == nil {
+			s.ctrl.Logf("logs scan %s: %v", sid, err)
+			sseEvent(w, f, "error", "logs unavailable")
+		}
 		return
 	}
 	for _, line := range buf {
-		sseEvent(w, f, "log", resultRedactor.redact(line))
+		sseEvent(w, f, "log", line)
 	}
 }
 
