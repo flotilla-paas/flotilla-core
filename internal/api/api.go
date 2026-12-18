@@ -113,7 +113,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/services/{id}/metrics/stream", s.metricsStream)
 
 	m.HandleFunc("GET /api/v1/services/{id}/webhook", s.getWebhook)
-	m.HandleFunc("POST /api/v1/services/{id}/webhook", s.createWebhook)
 	m.HandleFunc("POST /api/v1/services/{id}/webhook/rotate", s.rotateWebhook)
 	m.HandleFunc("POST /api/v1/webhooks/git/{service}", s.gitWebhook)
 
@@ -653,19 +652,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	cfg, secret, err := s.ctrl.EnsureWebhookConfig(r.Context(), sv.ID)
-	if err != nil {
-		if derr := s.ctrl.Store().DeleteService(context.WithoutCancel(r.Context()), sv.ID); derr != nil {
-			s.ctrl.Logf("rollback service %s: %v", sv.ID, derr)
-		}
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, struct {
-		*store.Service
-		WebhookSecret string          `json:"webhook_secret,omitempty"`
-		Webhook       webhookResponse `json:"webhook"`
-	}{Service: sv, WebhookSecret: secret, Webhook: newWebhookResponse(sv.ID, cfg)})
+	writeJSON(w, http.StatusCreated, sv)
 }
 
 func (s *Server) getService(w http.ResponseWriter, r *http.Request) {

@@ -495,3 +495,91 @@ func TestWaitOperationCancelledReturnsError(t *testing.T) {
 		t.Fatal("wait cancelled operation returned nil error")
 	}
 }
+
+func TestWebhookDeployQueuesBehindActiveOperation(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	be.onReconcile = func() {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	}
+	first, _, err := ctrl.StartDeploy(ctx, sv.ID, "")
+	if err != nil {
+		t.Fatalf("start first deploy: %v", err)
+	}
+	waitChannel(t, started, "first deploy start")
+	options := OperationOptions{WebhookDedupeKeys: []string{"commit:main:abc"}}
+	second, err := ctrl.StartWebhookDeploy(ctx, sv.ID, "git-webhook:abc", options)
+	if err != nil {
+		t.Fatalf("queue webhook deploy: %v", err)
+	}
+	if second.ID == first.ID || second.Status != lifecycle.OperationPending || second.Kind != lifecycle.OperationDeploy {
+		t.Fatalf("pending webhook operation = %+v", second)
+	}
+	replay, err := ctrl.StartWebhookDeploy(ctx, sv.ID, "git-webhook:abc", options)
+	if err != nil {
+		t.Fatalf("replay pending webhook deploy: %v", err)
+	}
+	if replay.ID != second.ID {
+		t.Fatalf("replay operation id = %q, want %q", replay.ID, second.ID)
+	}
+	close(release)
+	if _, err := ctrl.WaitOperation(context.Background(), first.ID); err != nil {
+		t.Fatalf("wait first deploy: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, gerr := ctrl.Store().GetOperation(context.Background(), second.ID)
+		if gerr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending deploy was not promoted: %v", gerr)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	final, err := ctrl.WaitOperation(context.Background(), second.ID)
+	if err != nil {
+		t.Fatalf("wait promoted deploy: %v", err)
+	}
+	if final.Status != lifecycle.OperationSucceeded {
+		t.Fatalf("promoted deploy status = %q", final.Status)
+	}
+	ops, err := ctrl.Store().ListOperations(context.Background(), store.OperationFilter{ServiceID: sv.ID})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+	if len(ops) != 2 {
+		t.Fatalf("operations = %d, want 2", len(ops))
+	}
+	if _, err := ctrl.Store().GetPendingWebhookDeploy(context.Background(), sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("pending deploy remains: %v", err)
+	}
+}
+
+func TestUpdateServiceSpecUpdatesWebhookRef(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	ref := "refs/heads/release"
+	updated, err := ctrl.UpdateServiceSpec(ctx, sv.ID, UpdateSpecInput{GitRef: &ref})
+	if err != nil {
+		t.Fatalf("update service spec: %v", err)
+	}
+	if updated.GitRef != ref {
+		t.Fatalf("service git ref = %q, want %q", updated.GitRef, ref)
+	}
+	cfg, err := ctrl.Store().GetWebhookConfig(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("get webhook config: %v", err)
+	}
+	if cfg.Ref != ref {
+		t.Fatalf("webhook ref = %q, want %q", cfg.Ref, ref)
+	}
+}

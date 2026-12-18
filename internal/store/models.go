@@ -309,3 +309,11 @@ type WebhookDelivery struct {
 	OperationID lifecycle.OperationID `json:"operation_id"`
 	CreatedAt   time.Time             `json:"created_at"`
 }
+
+type PendingWebhookDeploy struct {
+	ServiceID       ServiceID             `json:"service_id"`
+	OperationID     lifecycle.OperationID `json:"operation_id"`
+	Metadata        string                `json:"metadata"`
+	RequestMetadata string                `json:"request_metadata"`
+	CreatedAt       time.Time             `json:"created_at"`
+}

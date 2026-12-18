@@ -82,27 +82,6 @@ func (s *Server) rotateWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
-	ref, ok := decodeWebhookRef(r)
-	if !ok {
-		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
-		return
-	}
-	serviceID := store.ServiceID(r.PathValue("id"))
-	cfg, secret, err := s.ctrl.ConfigureWebhook(r.Context(), serviceID, ref)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	resp := newWebhookResponse(serviceID, cfg)
-	resp.Secret = secret
-	code := http.StatusOK
-	if secret != "" {
-		code = http.StatusCreated
-	}
-	writeJSON(w, code, resp)
-}
-
 func verifyWebhookHMAC(header string, body []byte, secret string) bool {
 	parts := strings.SplitN(strings.TrimSpace(header), "=", 2)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "sha256") {
@@ -119,26 +98,26 @@ func verifyWebhookHMAC(header string, body []byte, secret string) bool {
 
 func verifyWebhookSignature(r *http.Request, body []byte, secret string) (bool, bool) {
 	present := false
-	valid := false
+	valid := true
 	if v := r.Header.Get("X-Hub-Signature-256"); v != "" {
 		present = true
-		if verifyWebhookHMAC(v, body, secret) {
-			valid = true
+		if !verifyWebhookHMAC(v, body, secret) {
+			valid = false
 		}
 	}
 	if v := r.Header.Get("X-Flotilla-Signature"); v != "" {
 		present = true
-		if verifyWebhookHMAC(v, body, secret) {
-			valid = true
+		if !verifyWebhookHMAC(v, body, secret) {
+			valid = false
 		}
 	}
 	if v := r.Header.Get("X-Gitlab-Token"); v != "" {
 		present = true
-		if subtle.ConstantTimeCompare([]byte(v), []byte(secret)) == 1 {
-			valid = true
+		if subtle.ConstantTimeCompare([]byte(v), []byte(secret)) != 1 {
+			valid = false
 		}
 	}
-	return present, valid
+	return present, present && valid
 }
 
 type webhookCommitID string
@@ -218,6 +197,11 @@ func webhookDeliveryKey(r *http.Request) string {
 }
 
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
+	rateKey := "webhook:" + s.clientKey(r)
+	if err := s.reserveAttempt(rateKey); err != nil {
+		s.writeAuthError(w, r, err)
+		return
+	}
 	serviceID := store.ServiceID(r.PathValue("service"))
 	cfg, secret, err := s.ctrl.OpenWebhookConfig(r.Context(), serviceID)
 	if err != nil {
@@ -234,20 +218,14 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	present, valid := verifyWebhookSignature(r, body, secret)
-	rateKey := "webhook:" + s.clientKey(r)
-	if !present || !valid {
-		if err := s.reserveAttempt(rateKey); err != nil {
-			s.writeAuthError(w, r, err)
-			return
-		}
-		if !present {
-			writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "webhook signature required", nil)
-			return
-		}
+	if !present {
+		writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "webhook signature required", nil)
+		return
+	}
+	if !valid {
 		writeErr(w, r, http.StatusForbidden, codeForbidden, "invalid webhook signature", nil)
 		return
 	}
-	s.auth.ResetAttempts(rateKey)
 	if reason, ignored := webhookHeaderEvent(r); ignored {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "reason": reason})
 		return
@@ -301,27 +279,11 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	s.webhookMu.Lock()
 	defer s.webhookMu.Unlock()
-	for _, key := range keys {
-		record, derr := s.ctrl.Store().GetWebhookDelivery(r.Context(), serviceID, key)
-		if derr == nil {
-			op, oerr := s.ctrl.Store().GetOperation(r.Context(), record.OperationID)
-			if oerr != nil {
-				s.fail(w, r, oerr)
-				return
-			}
-			writeOperation(w, http.StatusAccepted, op)
-			return
-		}
-		if !errors.Is(derr, store.ErrNotFound) {
-			s.fail(w, r, derr)
-			return
-		}
-	}
 	metadata := firstNonEmpty(delivery, commit)
 	if metadata != "" {
 		metadata = "git-webhook:" + metadata
 	}
-	op, _, err := s.ctrl.StartDeploy(r.Context(), serviceID, metadata, reconciler.OperationOptions{
+	op, err := s.ctrl.StartWebhookDeploy(r.Context(), serviceID, metadata, reconciler.OperationOptions{
 		RequestMetadata:   requestID(r),
 		WebhookDedupeKeys: keys,
 	})

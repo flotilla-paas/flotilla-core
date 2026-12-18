@@ -67,22 +67,8 @@ func (c *Controller) createWebhookConfigLocked(ctx context.Context, sv *store.Se
 	return cfg, raw, nil
 }
 
-func (c *Controller) EnsureWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, string, error) {
-	return c.ensureWebhookConfig(ctx, serviceID, nil)
-}
-
-func (c *Controller) ConfigureWebhook(ctx context.Context, serviceID store.ServiceID, ref *string) (*store.WebhookConfig, string, error) {
-	return c.ensureWebhookConfig(ctx, serviceID, ref)
-}
-
-func (c *Controller) ensureWebhookConfig(ctx context.Context, serviceID store.ServiceID, ref *string) (*store.WebhookConfig, string, error) {
-	unlock := c.lockService(serviceID)
-	defer unlock()
-	sv, err := c.st.GetService(ctx, serviceID)
-	if err != nil {
-		return nil, "", err
-	}
-	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
+func (c *Controller) ensureWebhookConfigLocked(ctx context.Context, sv *store.Service, ref *string) (*store.WebhookConfig, string, error) {
+	cfg, err := c.st.GetWebhookConfig(ctx, sv.ID)
 	if err == nil {
 		if ref != nil && strings.TrimSpace(*ref) != "" {
 			cfg.Ref = strings.TrimSpace(*ref)
@@ -99,14 +85,37 @@ func (c *Controller) ensureWebhookConfig(ctx context.Context, serviceID store.Se
 	return c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, ref))
 }
 
+func (c *Controller) ensureWebhookConfig(ctx context.Context, serviceID store.ServiceID, ref *string) (*store.WebhookConfig, string, error) {
+	unlock := c.lockService(serviceID)
+	defer unlock()
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
+		return nil, "", err
+	}
+	return c.ensureWebhookConfigLocked(ctx, sv, ref)
+}
+
 func (c *Controller) GetWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, error) {
-	return c.st.GetWebhookConfig(ctx, serviceID)
+	cfg, _, err := c.ensureWebhookConfig(ctx, serviceID, nil)
+	if err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 func (c *Controller) OpenWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, string, error) {
-	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
+	unlock := c.lockService(serviceID)
+	defer unlock()
+	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
 		return nil, "", err
+	}
+	cfg, raw, err := c.ensureWebhookConfigLocked(ctx, sv, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if raw != "" {
+		return cfg, raw, nil
 	}
 	if c.sealer == nil {
 		return nil, "", errors.New("webhook sealer unavailable")
@@ -154,17 +163,4 @@ func (c *Controller) RotateWebhookSecret(ctx context.Context, serviceID store.Se
 		return nil, "", err
 	}
 	return cfg, raw, nil
-}
-
-func (c *Controller) SetWebhookRef(ctx context.Context, serviceID store.ServiceID, ref string) error {
-	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	cfg.Ref = configuredWebhookRef(ref)
-	cfg.UpdatedAt = time.Now().UTC()
-	return c.st.UpdateWebhookConfig(ctx, cfg)
 }

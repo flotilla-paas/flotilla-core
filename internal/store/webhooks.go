@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 )
 
 func (s *SQLiteStore) CreateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error {
@@ -72,4 +74,69 @@ func (s *SQLiteStore) CreateWebhookDelivery(ctx context.Context, d *WebhookDeliv
 		`INSERT INTO webhook_deliveries (service_id,dedupe_key,operation_id,created_at) VALUES (?,?,?,?)`,
 		d.ServiceID, d.DedupeKey, d.OperationID, d.CreatedAt)
 	return wrapConflict(err, "webhook delivery already exists")
+}
+
+func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			return
+		}
+	}()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO webhook_pending_deploys (operation_id,service_id,metadata,request_metadata,created_at) VALUES (?,?,?,?,?)`,
+		p.OperationID, p.ServiceID, p.Metadata, p.RequestMetadata, p.CreatedAt); err != nil {
+		return wrapConflict(err, "pending webhook deploy already exists")
+	}
+	for _, d := range deliveries {
+		if d.CreatedAt.IsZero() {
+			d.CreatedAt = time.Now().UTC()
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO webhook_deliveries (service_id,dedupe_key,operation_id,created_at) VALUES (?,?,?,?)`,
+			d.ServiceID, d.DedupeKey, d.OperationID, d.CreatedAt); err != nil {
+			return wrapConflict(err, "webhook delivery already exists")
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) GetPendingWebhookDeploy(ctx context.Context, serviceID ServiceID) (*PendingWebhookDeploy, error) {
+	var p PendingWebhookDeploy
+	err := s.db.QueryRowContext(ctx,
+		`SELECT service_id,operation_id,metadata,request_metadata,created_at FROM webhook_pending_deploys WHERE service_id=? ORDER BY created_at,operation_id LIMIT 1`, serviceID).
+		Scan(&p.ServiceID, &p.OperationID, &p.Metadata, &p.RequestMetadata, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *SQLiteStore) GetPendingWebhookDeployByOperation(ctx context.Context, opID lifecycle.OperationID) (*PendingWebhookDeploy, error) {
+	var p PendingWebhookDeploy
+	err := s.db.QueryRowContext(ctx,
+		`SELECT service_id,operation_id,metadata,request_metadata,created_at FROM webhook_pending_deploys WHERE operation_id=?`, opID).
+		Scan(&p.ServiceID, &p.OperationID, &p.Metadata, &p.RequestMetadata, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *SQLiteStore) DeletePendingWebhookDeploy(ctx context.Context, serviceID ServiceID, opID lifecycle.OperationID) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM webhook_pending_deploys WHERE service_id=? AND operation_id=?`, serviceID, opID)
+	return err
 }

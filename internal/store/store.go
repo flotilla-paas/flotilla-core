@@ -35,6 +35,7 @@ type Store interface {
 	ListServicesByEnvironment(ctx context.Context, environmentID EnvironmentID) ([]*Service, error)
 	ListAllServices(ctx context.Context) ([]*Service, error)
 	UpdateService(ctx context.Context, s *Service) error
+	UpdateServiceWithWebhookRef(ctx context.Context, s *Service, ref string) error
 	SetDesiredRelease(ctx context.Context, sv *Service, rel *Release) error
 	ClearFailedRelease(ctx context.Context, sv *Service, rel *Release) error
 	DeleteService(ctx context.Context, id ServiceID) error
@@ -78,6 +79,10 @@ type Store interface {
 	UpdateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error
 	GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key string) (*WebhookDelivery, error)
 	CreateWebhookDelivery(ctx context.Context, d *WebhookDelivery) error
+	CreatePendingWebhookDeploy(ctx context.Context, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error
+	GetPendingWebhookDeploy(ctx context.Context, serviceID ServiceID) (*PendingWebhookDeploy, error)
+	GetPendingWebhookDeployByOperation(ctx context.Context, opID lifecycle.OperationID) (*PendingWebhookDeploy, error)
+	DeletePendingWebhookDeploy(ctx context.Context, serviceID ServiceID, opID lifecycle.OperationID) error
 
 	GetAdmin(ctx context.Context) (*Admin, error)
 	CreateAdmin(ctx context.Context, a *Admin) error

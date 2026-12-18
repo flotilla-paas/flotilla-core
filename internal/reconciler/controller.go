@@ -432,6 +432,14 @@ func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (
 	if err := c.st.CreateService(ctx, sv); err != nil {
 		return nil, err
 	}
+	if c.sealer != nil {
+		if _, _, err := c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, nil)); err != nil {
+			if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
+				c.logf("rollback service %s: %v", sv.ID, derr)
+			}
+			return nil, err
+		}
+	}
 	return sv, nil
 }
 
@@ -546,15 +554,14 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 		unlock()
 		return nil, err
 	}
-	if err := c.st.UpdateService(ctx, sv); err != nil {
+	if in.GitRef != nil {
+		if err := c.st.UpdateServiceWithWebhookRef(ctx, sv, configuredWebhookRef(sv.GitRef)); err != nil {
+			unlock()
+			return nil, err
+		}
+	} else if err := c.st.UpdateService(ctx, sv); err != nil {
 		unlock()
 		return nil, err
-	}
-	if in.GitRef != nil {
-		if werr := c.SetWebhookRef(ctx, serviceID, sv.GitRef); werr != nil {
-			unlock()
-			return nil, werr
-		}
 	}
 	if sv.ActiveReleaseID != "" {
 		op, oerr := c.startRestartLocked(ctx, sv)
@@ -1477,6 +1484,12 @@ func (c *Controller) RecoverInterrupted(ctx context.Context) error {
 			}
 			return gerr
 		}
+		if c.sealer != nil {
+			if _, _, werr := c.ensureWebhookConfigLocked(ctx, sv, nil); werr != nil {
+				unlock()
+				return werr
+			}
+		}
 		if sv.DesiredReleaseID != "" {
 			if rel, rerr := c.st.GetRelease(ctx, sv.DesiredReleaseID); rerr == nil && rel.Status == store.ReleaseFailed {
 				c.clearFailedRelease(ctx, sv, rel)
@@ -1498,6 +1511,7 @@ func (c *Controller) RecoverInterrupted(ctx context.Context) error {
 			}
 		}
 		unlock()
+		c.promotePendingWebhook(ctx, snap.ID)
 	}
 	return nil
 }

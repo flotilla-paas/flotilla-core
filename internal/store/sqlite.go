@@ -291,6 +291,31 @@ func (s *SQLiteStore) UpdateService(ctx context.Context, sv *Service) error {
 	return err
 }
 
+func (s *SQLiteStore) UpdateServiceWithWebhookRef(ctx context.Context, sv *Service, ref string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			return
+		}
+	}()
+	sv.UpdatedAt = time.Now().UTC()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE services SET name=?,slug=?,type=?,source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,desired_release_id=?,active_release_id=?,engine=?,updated_at=? WHERE id=?`,
+		sv.Name, sv.Slug, sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd,
+		sv.ContainerPort, sv.HealthPath, sv.Replicas, sv.DesiredReleaseID, sv.ActiveReleaseID, sv.Engine, sv.UpdatedAt, sv.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE webhook_configs SET ref=?,updated_at=? WHERE service_id=?`,
+		ref, sv.UpdatedAt, sv.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) MarkReleaseFailed(ctx context.Context, r *Release) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE releases SET status=?,message=? WHERE id=? AND status<>?`,

@@ -123,6 +123,7 @@ var migrations = []migration{
 	{version: 5, up: migrateOperations},
 	{version: 6, up: migrateReleaseSnapshots},
 	{version: 7, up: migrateWebhooks},
+	{version: 8, up: migratePendingWebhookDeploys},
 }
 
 func migrate(db *sql.DB) error {
@@ -440,6 +441,20 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   PRIMARY KEY(service_id, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_operation ON webhook_deliveries(operation_id);
+`)
+	return err
+}
+
+func migratePendingWebhookDeploys(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS webhook_pending_deploys (
+  operation_id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  metadata TEXT NOT NULL,
+  request_metadata TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_pending_deploys_service ON webhook_pending_deploys(service_id, created_at, operation_id);
 `)
 	return err
 }
