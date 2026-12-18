@@ -1,4 +1,4 @@
-# Flotilla v0 — Development & Continuation Guide
+# Flotilla v1.0 — Development & Continuation Guide
 
 This is the complete guide to building, running, operating, and **extending** Flotilla v0 on
 a fresh machine. Read [`README.md`](./README.md) for the overview and [`API.md`](./API.md)
@@ -17,6 +17,7 @@ for the HTTP contract.
 | Nixpacks | 1.41.0 | `curl -fsSL https://nixpacks.com/install.sh \| sudo bash` — zero-config builds |
 | golangci-lint | v2.16.0 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0` — lint gate |
 | shellcheck | 0.9+ | `sudo apt-get install shellcheck` (or distro package) — shell gate |
+| Node.js / npm | Node 20+ (tested 26), npm 10+ | Console lint/typecheck/test/static build (`console/package-lock.json`) |
 
 Install Go and Nixpacks on a new machine:
 
@@ -37,7 +38,9 @@ curl -fsSL https://nixpacks.com/install.sh | sudo bash
 export PATH=$PATH:/usr/local/go/bin
 cd /path/to/flotilla                        # or wherever you cloned the repo
 go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
-./verify.sh                                  # run the same gate CI runs
+./verify.sh                                  # Go/backend/shell gate
+./verify-console.sh                          # npm ci + Console lint/typecheck/tests/build
+./verify-integration.sh                      # Docker-gated integration suite (requires Docker)
 ```
 
 ### Dependency pinning gotchas (IMPORTANT — do not "upgrade" blindly)
@@ -144,6 +147,11 @@ files `0600`).
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `backups.go` (backup/restore lifecycle), `logbus.go` (build-log SSE fan-out) |
 | `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
+| `internal/cli` / `cmd/flotilla` | `flotilla` CLI over the public v1 API: auth, projects/environments/services, actions, operations, logs/metrics, env, domains, attachments, tokens, backups, webhooks |
+| `internal/certmanager` | ACME HTTP-01 issuance/renewal, DNS checks, local TLS validation, and certificate storage under `FLOTILLA_ROOT/certs` |
+| `internal/persistence` | Database presets, data-path resolution, named volume naming, and backup naming |
+| `console/` | Static-exported Next.js + Tailwind Console SPA (`npm run build` → `console/out/`); API/session client, service tabs, operation progress |
+| `examples/dogfood/` | Dogfood static sites and `DATABASE_URL` demo service; see `docs/V1-DOGFOOD.md` |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
 | `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `backups.go` (backup creation, listing, download, deletion, and restore handlers), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 
@@ -350,6 +358,9 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
 - **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if
   the consumer is deployed.
 - **Scale-to-zero is rejected** in v0; use `replicas >= 1`.
+- **Dogfood workflow** — follow [`docs/V1-DOGFOOD.md`](./docs/V1-DOGFOOD.md), record
+  evidence in [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md), and use
+  `examples/dogfood/README.md` for exact build paths and attachment keys.
 - **Docker integration tests** are gated by `FLOTILLA_DOCKER_TESTS=1` and skip cleanly when
   Docker is unavailable.
 

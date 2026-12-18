@@ -1,12 +1,14 @@
-# Flotilla v0
+# Flotilla v1.0
 
 **A single-VM PaaS control plane that delivers a Heroku-like experience, built with a
 swappable execution backend so the multi-node Kubernetes (K3s) backend can slot in later
 without touching the API, intent model, Console, or CLI.**
 
-This repository is the **v0 control plane**. It is real and deployed — not a
-mock. Every feature listed under "What works" below is exercised through automated tests and
-the live HTTP API against real Docker containers.
+This repository is the **v1.0 control plane**: a self-hostable platform with a
+public `/api/v1`, `flotilla` CLI, static-exported Console, persisted async
+operations, single-admin auth, signed webhooks, domains/ACME TLS, and persistent
+database volumes with backups. It is exercised through automated tests and the
+live HTTP API against real Docker containers.
 
 > **Routing and TLS:** the default `generic` ingress mode allocates
 > `<service>.<env>.<project>.<FLOTILLA_PUBLIC_SUFFIX>` hostnames that you route yourself and
@@ -14,8 +16,10 @@ the live HTTP API against real Docker containers.
 > with `FLOTILLA_INGRESS_MODE=platform`. v1 nginx vhosts support built-in exact-hostname ACME
 > HTTP-01 certificates with HTTP-to-HTTPS redirects, plus a local CA certificate mode for
 > `.test` hostnames. Wildcard/DNS-01 certificates and external-terminator mode are deferred.
-> The architecture contract is in [`docs/ARCHITECTURE-v0.md`](./docs/ARCHITECTURE-v0.md) and
-> [`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md).
+> The architecture contract is in [`docs/ARCHITECTURE-v1.md`](./docs/ARCHITECTURE-v1.md),
+> [`docs/ARCHITECTURE-v0.md`](./docs/ARCHITECTURE-v0.md), and
+> [`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md). The local dogfood procedure is in
+> [`docs/V1-DOGFOOD.md`](./docs/V1-DOGFOOD.md).
 
 > **New here / continuing development on another machine?** Read
 > **[`DEVELOPMENT.md`](./DEVELOPMENT.md)** — it is the complete build/run/extend guide,
@@ -34,9 +38,31 @@ are loose and not date commitments; details live in
 | Phase | Headline |
 |---|---|
 | **v0.0.0 (shipped)** | Single-VM control plane API with Docker backend, releases, rolling deploys, secrets, and ingress. |
-| **v1.0 (in progress)** | Console + CLI, single-admin auth, async operations, push-to-deploy, domains/ACME TLS, persistent volumes/backups, and a self-host `v1.0.0` release. Internal dogfood on one VM. |
+| **v1.0 (self-host release)** | Console + CLI, single-admin auth, async operations, push-to-deploy, domains/ACME TLS, persistent volumes/backups, and a self-host `v1.0.0` release. Internal dogfood on one VM; see [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md). |
 | **v1.1 (planned)** | Multi-VM execution: one control plane with worker agents on a few VMs, initially explicit placement. First personal deployment target on Proxmox. |
 | **Later** | Commercial launch; portable fleet state, richer observability, additional service types, and incremental subsystem statechart refactors. |
+
+## Quickstart
+
+```bash
+./verify.sh             # Go, backend, shell, opinion checks
+./verify-console.sh     # locked npm ci, lint, typecheck, tests, static build
+./verify-integration.sh # Docker-gated integration suite (requires Docker)
+```
+
+- **API:** [`API.md`](./API.md) — `/api/v1` REST and SSE, auth, operations,
+  releases, env, domains, attachments, backups, webhooks, logs, and metrics.
+- **CLI:** build `go build -o bin/flotilla ./cmd/flotilla`, then
+  `flotilla auth login --api-url https://api.<domain> --ca-file <pem>`.
+- **Console:** static Next.js + Tailwind app in [`console/`](./console/);
+  `npm ci && npm run build` emits `console/out/`, configurable with
+  `NEXT_PUBLIC_API_URL` (defaults to `api.<current-console-domain>`).
+- **Dogfood:** [`docs/V1-DOGFOOD.md`](./docs/V1-DOGFOOD.md),
+  [`examples/dogfood/`](./examples/dogfood/), and
+  [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md).
+- **Release notes:** [`docs/release-notes-v1.0.0.md`](./docs/release-notes-v1.0.0.md).
+
+---
 
 ---
 
