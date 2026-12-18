@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/flotilla-paas/flotilla-core/internal/api"
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
@@ -189,13 +187,15 @@ func ensureSetupTokenDir(dir string) error {
 	return nil
 }
 
+var errSetupTokenLockBusy = errors.New("setup token lock is already held")
+
 func lockSetupTokenDir(dir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(dir, ".setup-token.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open setup token lock: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, unix.EWOULDBLOCK) {
+	if err := lockSetupTokenFile(f); err != nil {
+		if errors.Is(err, errSetupTokenLockBusy) {
 			err = fmt.Errorf("another flotillad instance is already running: %w", err)
 		}
 		if closeErr := f.Close(); closeErr != nil {
@@ -207,7 +207,7 @@ func lockSetupTokenDir(dir string) (*os.File, error) {
 }
 
 func unlockSetupTokenLock(f *os.File) error {
-	unlockErr := unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	unlockErr := unlockSetupTokenFile(f)
 	closeErr := f.Close()
 	if unlockErr != nil {
 		unlockErr = fmt.Errorf("unlock setup token: %w", unlockErr)
