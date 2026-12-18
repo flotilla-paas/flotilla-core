@@ -355,6 +355,7 @@ func TestReservedSystemRouteUsesPublicDomain(t *testing.T) {
 	ctrl, _ := newTestController(t)
 	ctrl.SetPublicSuffix("example.com")
 	ctrl.SetPublicDomain("public.test")
+	ctrl.SetPublicAddress("203.0.113.10")
 	sv := createWebService(t, ctrl, "Shop", "Web")
 	if _, err := ctrl.AddDomain(ctx, sv.ID, "api.public.test"); !errors.Is(err, ErrValidation) {
 		t.Fatalf("reserved system route error = %v", err)

@@ -185,8 +185,8 @@ type Domain struct {
 	Managed                bool              `json:"managed"`
 	Type                   DomainType        `json:"type"`
 	Status                 DomainStatus      `json:"status"`
-	DNSVerificationTarget  string            `json:"dns_verification_target,omitempty"`
-	DNSInstructions        string            `json:"dns_instructions,omitempty"`
+	DNSVerificationTarget  string            `json:"dns_verification_target"`
+	DNSInstructions        string            `json:"dns_instructions"`
 	CertificateStatus      CertificateStatus `json:"certificate_status"`
 	CertificateExpiresAt   *time.Time        `json:"certificate_expires_at,omitempty"`
 	CertificateError       string            `json:"certificate_error,omitempty"`

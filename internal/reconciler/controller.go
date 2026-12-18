@@ -32,19 +32,22 @@ type Controller struct {
 
 	buildLogs *LogBus
 
-	locksMu          sync.Mutex
-	serviceLocks     map[store.ServiceID]*sync.Mutex
-	projectLocks     map[store.ProjectID]*keyedLock
-	environmentLocks map[store.EnvironmentID]*keyedLock
-	publicSuffix     string
-	publicAddress    string
-	publicDomain     string
-	certs            *certmanager.Manager
-	localTest        bool
-	localTLSCert     string
-	localTLSKey      string
-	systemCertMu     sync.Mutex
-	systemCertRetry  map[string]systemCertRetryState
+	locksMu             sync.Mutex
+	serviceLocks        map[store.ServiceID]*sync.Mutex
+	projectLocks        map[store.ProjectID]*keyedLock
+	environmentLocks    map[store.EnvironmentID]*keyedLock
+	publicSuffix        string
+	publicAddress       string
+	publicDomain        string
+	certs               *certmanager.Manager
+	localTest           bool
+	localTLSCert        string
+	localTLSKey         string
+	systemCertMu        sync.Mutex
+	systemCertRetry     map[string]systemCertRetryState
+	systemRouteDirty    bool
+	systemRouteAttempts int
+	systemRouteNext     time.Time
 }
 
 type systemCertRetryState struct {
@@ -607,9 +610,9 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 	}
 	expectedHost := c.managedHostname(s, e, p)
 	for _, d := range domains {
-		if d.Managed || d.Type == store.DomainManaged {
-			changed := d.Type != store.DomainManaged || d.Status != store.DomainActive || d.UpdatedAt.IsZero()
-			if c.ingress == nil && !strings.EqualFold(d.Hostname, expectedHost) {
+		if isManagedDomain(d) {
+			changed := d.Type != store.DomainManaged || !d.Managed || d.Status != store.DomainActive || d.UpdatedAt.IsZero()
+			if !strings.EqualFold(d.Hostname, expectedHost) {
 				d.Hostname = expectedHost
 				changed = true
 			}

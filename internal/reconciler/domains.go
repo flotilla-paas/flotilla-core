@@ -56,6 +56,10 @@ func (c *Controller) SetLocalTLS(certFile, keyFile string) {
 	c.localTLSKey = strings.TrimSpace(keyFile)
 }
 
+func isManagedDomain(d *store.Domain) bool {
+	return d.Managed || d.Type == store.DomainManaged
+}
+
 func (c *Controller) applyDNSTarget(d *store.Domain) {
 	if c.publicAddress == "" {
 		return
@@ -67,10 +71,6 @@ func (c *Controller) applyDNSTarget(d *store.Domain) {
 func (c *Controller) AddDomain(ctx context.Context, serviceID store.ServiceID, rawHostname string) (*store.Domain, error) {
 	unlock := c.lockService(serviceID)
 	sv, err := c.st.GetService(ctx, serviceID)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
 	if err != nil {
 		unlock()
 		return nil, err
@@ -87,6 +87,10 @@ func (c *Controller) AddDomain(ctx context.Context, serviceID store.ServiceID, r
 	if reserved != "" && (host == "api."+reserved || host == "console."+reserved) {
 		unlock()
 		return nil, fmt.Errorf("%w: hostname is reserved for a system route", ErrValidation)
+	}
+	if c.publicAddress == "" {
+		unlock()
+		return nil, fmt.Errorf("%w: public address is not configured", ErrValidation)
 	}
 	all, err := c.st.ListAllDomains(ctx)
 	if err != nil {
@@ -112,6 +116,12 @@ func (c *Controller) AddDomain(ctx context.Context, serviceID store.ServiceID, r
 		UpdatedAt:         now,
 	}
 	c.applyDNSTarget(d)
+	if sv.ActiveReleaseID != "" {
+		if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
 	if err := c.st.CreateDomain(ctx, d); err != nil {
 		unlock()
 		return nil, err
@@ -139,7 +149,8 @@ func (c *Controller) restartAfterDomainChange(ctx context.Context, sv *store.Ser
 
 func (c *Controller) DeleteDomain(ctx context.Context, serviceID store.ServiceID, domainID store.DomainID) error {
 	unlock := c.lockService(serviceID)
-	if _, err := c.st.GetService(ctx, serviceID); err != nil {
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
 		unlock()
 		return err
 	}
@@ -157,9 +168,15 @@ func (c *Controller) DeleteDomain(ctx context.Context, serviceID store.ServiceID
 		unlock()
 		return store.ErrNotFound
 	}
-	if d.Managed || d.Type == store.DomainManaged {
+	if isManagedDomain(d) {
 		unlock()
 		return fmt.Errorf("%w: managed hostname cannot be deleted", ErrValidation)
+	}
+	if sv.ActiveReleaseID != "" {
+		if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
+			unlock()
+			return err
+		}
 	}
 	if err := c.st.DeleteDomain(ctx, d.ID); err != nil {
 		unlock()
@@ -168,18 +185,9 @@ func (c *Controller) DeleteDomain(ctx context.Context, serviceID store.ServiceID
 	if c.ng != nil {
 		c.ng.SetCertificate(d.Hostname, "", "")
 	}
-	sv, err := c.st.GetService(ctx, serviceID)
-	if err != nil {
-		unlock()
-		return err
-	}
 	if sv.ActiveReleaseID == "" {
 		unlock()
 		return nil
-	}
-	if err := c.ensureNoActiveOperation(ctx, serviceID); err != nil {
-		unlock()
-		return err
 	}
 	op, err := c.startRestartLocked(ctx, sv)
 	unlock()
@@ -226,7 +234,7 @@ func (c *Controller) VerifyDomain(ctx context.Context, serviceID store.ServiceID
 		unlock()
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
-	if d.Managed {
+	if isManagedDomain(d) {
 		d.Status = store.DomainActive
 	} else {
 		d.Status = store.DomainVerified
@@ -309,9 +317,21 @@ func (c *Controller) renewSystemCertificates(ctx context.Context) {
 			changed = true
 		}
 	}
-	if changed && c.ng != nil {
+	now := c.certs.Now()
+	needRefresh := changed
+	if c.systemRouteDirty && (c.systemRouteNext.IsZero() || !now.Before(c.systemRouteNext)) {
+		needRefresh = true
+	}
+	if needRefresh && c.ng != nil {
 		if err := c.ng.RefreshSystemRoutes(); err != nil {
+			c.systemRouteDirty = true
+			c.systemRouteAttempts++
+			c.systemRouteNext = c.certs.NextAttempt(now, c.systemRouteAttempts)
 			c.logf("refresh system routes: %v", err)
+		} else {
+			c.systemRouteDirty = false
+			c.systemRouteAttempts = 0
+			c.systemRouteNext = time.Time{}
 		}
 	}
 }
@@ -399,7 +419,7 @@ func (c *Controller) processDomainCertificate(ctx context.Context, domainID stor
 		c.recordCertificateFailure(ctx, d, now, err)
 		return true
 	}
-	if d.Managed {
+	if isManagedDomain(d) {
 		d.Status = store.DomainActive
 	} else {
 		d.Status = store.DomainVerified
@@ -480,14 +500,20 @@ func (c *Controller) processLocalCertificate(ctx context.Context, d *store.Domai
 
 func (c *Controller) recordCertificateLoaded(ctx context.Context, d *store.Domain, issued *certmanager.Issued, now time.Time) bool {
 	expires := issued.NotAfter
+	desiredStatus := store.DomainVerified
+	if isManagedDomain(d) {
+		desiredStatus = store.DomainActive
+	}
 	changed := d.CertificateStatus != store.CertificateActive ||
 		d.CertificateExpiresAt == nil || !d.CertificateExpiresAt.Equal(expires) ||
-		d.CertificateError != "" || d.CertificateAttempts != 0 || d.CertificateNextAttempt != nil
+		d.CertificateError != "" || d.CertificateAttempts != 0 || d.CertificateNextAttempt != nil ||
+		d.Status != desiredStatus
 	d.CertificateStatus = store.CertificateActive
 	d.CertificateExpiresAt = &expires
 	d.CertificateError = ""
 	d.CertificateAttempts = 0
 	d.CertificateNextAttempt = nil
+	d.Status = desiredStatus
 	if changed {
 		d.UpdatedAt = now
 		if err := c.st.UpdateDomain(ctx, d); err != nil {

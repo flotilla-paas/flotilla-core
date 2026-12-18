@@ -129,7 +129,7 @@ func main() {
 	}
 	if cfg.PublicDomain != "" {
 		if err := ng.UpdateSystemRoutes(cfg.PublicDomain, apiUpstream, consoleUpstream); err != nil {
-			logf("system routes: %v", err)
+			logger.Fatalf("system routes: %v", err)
 		}
 	}
 	if err := ctrl.RecoverInterrupted(context.Background()); err != nil {

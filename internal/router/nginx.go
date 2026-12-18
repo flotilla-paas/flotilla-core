@@ -190,6 +190,17 @@ func (n *NginxManager) writeProxyLocation(b *strings.Builder, up, hostname strin
 	b.WriteString("    }\n")
 }
 
+func (n *NginxManager) writeRedirectServer(b *strings.Builder, serverName string) {
+	b.WriteString("server {\n")
+	b.WriteString("    listen 80;\n")
+	fmt.Fprintf(b, "    server_name %s;\n", serverName)
+	n.writeChallengeLocation(b)
+	b.WriteString("    location / {\n")
+	b.WriteString("        return 301 https://$host$request_uri;\n")
+	b.WriteString("    }\n")
+	b.WriteString("}\n\n")
+}
+
 func (n *NginxManager) renderVhost(sid store.ServiceID, hostnames, upstreams []string) string {
 	var b strings.Builder
 	up := "flotilla_" + sanitize(string(sid))
@@ -203,14 +214,7 @@ func (n *NginxManager) renderVhost(sid store.ServiceID, hostnames, upstreams []s
 		sn := n.serverName(h)
 		tlsCfg, hasTLS := n.tlsFor(h)
 		if hasTLS {
-			b.WriteString("server {\n")
-			b.WriteString("    listen 80;\n")
-			fmt.Fprintf(&b, "    server_name %s;\n", sn)
-			n.writeChallengeLocation(&b)
-			b.WriteString("    location / {\n")
-			b.WriteString("        return 301 https://$host$request_uri;\n")
-			b.WriteString("    }\n")
-			b.WriteString("}\n\n")
+			n.writeRedirectServer(&b, sn)
 			b.WriteString("server {\n")
 			b.WriteString("    listen 443 ssl;\n")
 			fmt.Fprintf(&b, "    server_name %s;\n", sn)
@@ -316,18 +320,11 @@ func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream s
 		{consoleHost, writeConsoleServer},
 	} {
 		if tlsCfg, ok := n.tlsFor(pair.host); ok {
-			b.WriteString("server {\n")
-			b.WriteString("    listen 80;\n")
-			if pair.host == apiHost {
-				fmt.Fprintf(&b, "    server_name %s;\n", apiSN)
-			} else {
-				fmt.Fprintf(&b, "    server_name %s;\n", consoleSN)
+			sn := apiSN
+			if pair.host != apiHost {
+				sn = consoleSN
 			}
-			n.writeChallengeLocation(&b)
-			b.WriteString("    location / {\n")
-			b.WriteString("        return 301 https://$host$request_uri;\n")
-			b.WriteString("    }\n")
-			b.WriteString("}\n\n")
+			n.writeRedirectServer(&b, sn)
 			pair.write("443", &tlsCfg)
 		} else {
 			pair.write("80", nil)
