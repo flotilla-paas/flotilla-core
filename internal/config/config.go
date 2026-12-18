@@ -24,12 +24,13 @@ type Config struct {
 	InternalSuffix string
 	IngressMode    string
 
-	PublicDomain   string
-	CookieDomain   string
-	ConsoleOrigin  string
-	CORSOrigins    []string
-	TrustedProxies []string
-	LocalTest      bool
+	PublicDomain        string
+	CookieDomain        string
+	LegacyCookieDomains []string
+	ConsoleOrigin       string
+	CORSOrigins         []string
+	TrustedProxies      []string
+	LocalTest           bool
 }
 
 func Default() Config {
@@ -43,22 +44,42 @@ func Default() Config {
 	publicDomain := envOr("FLOTILLA_PUBLIC_DOMAIN", publicSuffix)
 	consoleOrigin := envOr("FLOTILLA_CONSOLE_ORIGIN", "https://console."+publicDomain)
 	return Config{
-		Root:           root,
-		DBPath:         filepath.Join(root, "data", "flotilla.db"),
-		KeyPath:        filepath.Join(root, "data", "secret.key"),
-		DeployDir:      filepath.Join(root, "deploy"),
-		NginxConfDir:   envOr("FLOTILLA_NGINX_CONF_DIR", "/etc/nginx/conf.d"),
-		ListenAddr:     envOr("FLOTILLA_LISTEN", "127.0.0.1:8099"),
-		PublicSuffix:   publicSuffix,
-		InternalSuffix: envOr("FLOTILLA_INTERNAL_SUFFIX", "vm.internal"),
-		IngressMode:    envOr("FLOTILLA_INGRESS_MODE", "generic"),
-		PublicDomain:   publicDomain,
-		CookieDomain:   "",
-		ConsoleOrigin:  consoleOrigin,
-		CORSOrigins:    envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
-		TrustedProxies: envList("FLOTILLA_TRUSTED_PROXIES", nil),
-		LocalTest:      localTest,
+		Root:                root,
+		DBPath:              filepath.Join(root, "data", "flotilla.db"),
+		KeyPath:             filepath.Join(root, "data", "secret.key"),
+		DeployDir:           filepath.Join(root, "deploy"),
+		NginxConfDir:        envOr("FLOTILLA_NGINX_CONF_DIR", "/etc/nginx/conf.d"),
+		ListenAddr:          envOr("FLOTILLA_LISTEN", "127.0.0.1:8099"),
+		PublicSuffix:        publicSuffix,
+		InternalSuffix:      envOr("FLOTILLA_INTERNAL_SUFFIX", "vm.internal"),
+		IngressMode:         envOr("FLOTILLA_INGRESS_MODE", "generic"),
+		PublicDomain:        publicDomain,
+		CookieDomain:        "",
+		LegacyCookieDomains: legacyCookieDomains(publicDomain),
+		ConsoleOrigin:       consoleOrigin,
+		CORSOrigins:         envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
+		TrustedProxies:      envList("FLOTILLA_TRUSTED_PROXIES", nil),
+		LocalTest:           localTest,
 	}
+}
+
+func legacyCookieDomains(publicDomain string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, raw := range []string{publicDomain, os.Getenv("FLOTILLA_COOKIE_DOMAIN")} {
+		domain := strings.TrimSpace(raw)
+		if domain == "" {
+			continue
+		}
+		domain = "." + strings.TrimPrefix(domain, ".")
+		key := strings.ToLower(domain)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, domain)
+	}
+	return out
 }
 
 func envOr(k, def string) string {

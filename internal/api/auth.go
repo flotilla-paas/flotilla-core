@@ -343,32 +343,48 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, value string, session *
 
 func (s *Server) clearLegacySessionCookie(w http.ResponseWriter) {
 	cfg := s.auth.Config()
-	domain := strings.TrimSpace(cfg.CookieDomain)
-	if domain == "" {
-		return
+	for _, domain := range legacyCookieDomains(cfg.CookieDomain, cfg.LegacyCookieDomains) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     cfg.CookieName,
+			Value:    "",
+			Path:     "/",
+			Domain:   domain,
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+			Expires:  time.Unix(1, 0).UTC(),
+		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     cfg.CookieName,
-		Value:    "",
-		Path:     "/",
-		Domain:   domain,
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-		Expires:  time.Unix(1, 0).UTC(),
-	})
+}
+
+func legacyCookieDomains(single string, multiple []string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	all := append([]string{single}, multiple...)
+	for _, raw := range all {
+		domain := strings.TrimSpace(raw)
+		if domain == "" {
+			continue
+		}
+		domain = "." + strings.TrimPrefix(domain, ".")
+		key := strings.ToLower(domain)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, domain)
+	}
+	return out
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	cfg := s.auth.Config()
 	http.SetCookie(w, s.sessionCookie(token, int(cfg.SessionAbsoluteTTL.Seconds()), s.auth.Now().Add(cfg.SessionAbsoluteTTL)))
-	s.clearLegacySessionCookie(w)
 }
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, s.sessionCookie("", -1, time.Unix(1, 0).UTC()))
-	s.clearLegacySessionCookie(w)
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {

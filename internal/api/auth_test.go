@@ -922,6 +922,31 @@ func TestLegacyDomainSessionCookieIsExpired(t *testing.T) {
 	}
 }
 
+func TestAuthRejectionExpiresAllLegacyDomainSessionCookies(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.CookieDomain = ""
+	cfg.LegacyCookieDomains = []string{".example.test", ".legacy.test"}
+	srv, _ := newAuthTestServer(t, cfg)
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	rr := requestJSON(t, srv.Handler(), http.MethodGet, "/api/v1/projects", "", nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	cleared := map[string]bool{}
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == "flotilla_session" && c.MaxAge < 0 {
+			cleared[c.Domain] = true
+		}
+	}
+	for _, domain := range []string{"example.test", "legacy.test"} {
+		if !cleared[domain] {
+			t.Fatalf("legacy domain %q not cleared: %+v", domain, rr.Result().Cookies())
+		}
+	}
+}
+
 func TestLogoutExpiresLegacyDomainSessionCookie(t *testing.T) {
 	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()

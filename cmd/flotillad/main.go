@@ -134,17 +134,9 @@ func main() {
 	}
 }
 
-func legacyCookieDomain(publicDomain string) string {
-	domain := strings.TrimSpace(publicDomain)
-	if domain == "" {
-		return ""
-	}
-	return "." + strings.TrimPrefix(domain, ".")
-}
-
 func makeAuthConfig(cfg config.Config) auth.Config {
 	ac := auth.DefaultConfig()
-	ac.CookieDomain = legacyCookieDomain(cfg.PublicDomain)
+	ac.LegacyCookieDomains = cfg.LegacyCookieDomains
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
 	ac.TrustedProxies = cfg.TrustedProxies

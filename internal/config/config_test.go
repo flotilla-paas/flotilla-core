@@ -33,12 +33,29 @@ func TestAuthConfigDefaultsFromPublicDomain(t *testing.T) {
 	if cfg.CookieDomain != "" {
 		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
 	}
+	if !reflect.DeepEqual(cfg.LegacyCookieDomains, []string{".example.com"}) {
+		t.Fatalf("legacy cookie domains = %v", cfg.LegacyCookieDomains)
+	}
 	if cfg.ConsoleOrigin != "https://console.example.com" {
 		t.Fatalf("console origin = %q", cfg.ConsoleOrigin)
 	}
 	want := []string{"https://example.com", "https://console.example.com"}
 	if !reflect.DeepEqual(cfg.CORSOrigins, want) {
 		t.Fatalf("cors origins = %v, want %v", cfg.CORSOrigins, want)
+	}
+}
+
+func TestLegacyCookieDomainsIncludeExplicitPriorOverride(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("FLOTILLA_PUBLIC_DOMAIN", "flotilla.example.com")
+	t.Setenv("FLOTILLA_COOKIE_DOMAIN", ".example.com")
+	cfg := Default()
+	want := []string{".flotilla.example.com", ".example.com"}
+	if !reflect.DeepEqual(cfg.LegacyCookieDomains, want) {
+		t.Fatalf("legacy cookie domains = %v, want %v", cfg.LegacyCookieDomains, want)
+	}
+	if cfg.CookieDomain != "" {
+		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
 	}
 }
 

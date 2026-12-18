@@ -64,7 +64,7 @@ func New(ctrl *reconciler.Controller, cfg auth.Config) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return requestIDMiddleware(s.corsMiddleware(s.authMiddleware(s.legacyCookieMiddleware(envelopeMiddleware(logMiddleware(s.mux))))))
+	return requestIDMiddleware(s.corsMiddleware(s.legacyCookieMiddleware(s.authMiddleware(envelopeMiddleware(logMiddleware(s.mux))))))
 }
 
 type legacyCookieWriter struct {
