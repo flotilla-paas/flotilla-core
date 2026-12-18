@@ -111,14 +111,14 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown; `reset-password`/`help` subcommands and first-run setup-token handling |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
-| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Admin/Session/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`auth.go` (`SQLiteStore`) |
+| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Operation/OperationEvent/IdempotencyRecord/Admin/Session/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`operations.go`/`auth.go` (`SQLiteStore`) |
 | `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
-| `internal/reconciler` | `controller.go` (orchestration, per-service serialization, reconcile `Loop`), `logbus.go` (build-log SSE fan-out) |
+| `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `logbus.go` (build-log SSE fan-out) |
 | `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
-| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
+| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 
 ---
 
@@ -127,8 +127,8 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 1. **Create project** → row in `projects`, a dedicated docker bridge network `flotilla_<slug>`.
 2. **Create service** → row in `services` (web/database, image/git source).
 3. **Set env** → sealed rows in `env_vars` (secret values AES-256-GCM encrypted).
-4. **Deploy** (`Controller.Deploy`):
-   - Create an immutable `Release` (status `built` for image; `building`→`built` for git).
+4. **Deploy** (`Controller.Deploy`, wrapped by persisted deploy operations):
+   - Create a persisted deploy Operation, then create an immutable `Release` (status `built` for image; `building`→`built` for git).
    - For git: `Builder.Build` clones, builds (Dockerfile→BuildKit else Nixpacks), tags
      `flotilla/<slug>:<releaseID>`. Build output streams to the log bus (SSE).
    - Snapshot the sealed env into the release (config immutability for rollback).

@@ -106,7 +106,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/services/{id}/rollback", s.rollback)
 	m.HandleFunc("GET /api/v1/services/{id}/releases", s.listReleases)
 	m.HandleFunc("GET /api/v1/services/{id}/events", s.listEvents)
-	m.HandleFunc("POST /api/v1/services/{id}/destroy", s.destroyService)
 	m.HandleFunc("GET /api/v1/services/{id}/domains", s.listDomains)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics", s.metrics)
 	m.HandleFunc("GET /api/v1/services/{id}/logs", s.logs)

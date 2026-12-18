@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
@@ -57,11 +59,8 @@ func TestOperationAPIListGetFilterSSEReplay(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/operations?service_id=" + sid,
-		"/api/v1/operations?service=" + sid,
 		"/api/v1/operations?environment_id=" + env,
-		"/api/v1/operations?env=" + env,
 		"/api/v1/operations?project_id=" + pid,
-		"/api/v1/operations?project=" + pid,
 	} {
 		code, list := doJSON(t, h, http.MethodGet, path, "")
 		if code != http.StatusOK {
@@ -283,5 +282,117 @@ func TestOperationCancelAPIBeforeAndAfterCommit(t *testing.T) {
 	}
 	if stored.Status != lifecycle.OperationRunning {
 		t.Fatalf("rejected cancel changed operation: %+v", stored)
+	}
+}
+
+type blockingBackend struct {
+	stubBackend
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return backend.ServiceState{ServiceID: intent.ServiceID, ReleaseID: intent.ReleaseID, Healthy: true}, nil
+}
+
+func TestOperationAPIRecoveryMarksInterrupted(t *testing.T) {
+	srv, token := newTestServer(t)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	svc, err := srv.ctrl.Store().GetService(context.Background(), store.ServiceID(sid))
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	now := time.Now().UTC()
+	rel := &store.Release{
+		ID:        store.ReleaseID(reconciler.NewID("rel")),
+		ServiceID: svc.ID,
+		Image:     svc.Image,
+		Source:    svc.Source,
+		Status:    store.ReleaseBuilt,
+		CreatedAt: now,
+	}
+	if err := srv.ctrl.Store().CreateRelease(context.Background(), rel); err != nil {
+		t.Fatalf("create release: %v", err)
+	}
+	svc.DesiredReleaseID = rel.ID
+	if err := srv.ctrl.Store().UpdateService(context.Background(), svc); err != nil {
+		t.Fatalf("set desired: %v", err)
+	}
+	op := &store.Operation{
+		ID:              lifecycle.OperationID(reconciler.NewID("op")),
+		ServiceID:       svc.ID,
+		ProjectID:       svc.ProjectID,
+		EnvironmentID:   svc.EnvironmentID,
+		Kind:            lifecycle.OperationDeploy,
+		Status:          lifecycle.OperationRunning,
+		Stage:           lifecycle.StageHealthGate,
+		Progress:        lifecycle.Progress{Stage: lifecycle.StageHealthGate, Current: 3, Total: 6},
+		TargetReleaseID: rel.ID,
+		TargetReplicas:  svc.Replicas,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := srv.ctrl.Store().CreateOperation(context.Background(), op); err != nil {
+		t.Fatalf("create operation: %v", err)
+	}
+	if err := srv.ctrl.RecoverInterrupted(context.Background()); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	code, got := doJSON(t, h, http.MethodGet, "/api/v1/operations/"+string(op.ID), "")
+	if code != http.StatusOK || got["status"] != "failed" || got["failure_reason"] != "interrupted" || got["error_code"] != "interrupted" {
+		t.Fatalf("recovered operation status = %d body = %v", code, got)
+	}
+	storedSvc, err := srv.ctrl.Store().GetService(context.Background(), svc.ID)
+	if err != nil {
+		t.Fatalf("get recovered service: %v", err)
+	}
+	if storedSvc.DesiredReleaseID != "" || storedSvc.ActiveReleaseID != "" {
+		t.Fatalf("recovered service = %+v", storedSvc)
+	}
+	raw := doRequest(t, h, http.MethodGet, "/api/v1/operations/"+string(op.ID)+"/events", "")
+	if raw.Code != http.StatusOK || !strings.Contains(raw.Body.String(), "event: recover") {
+		t.Fatalf("recovery events status = %d body = %q", raw.Code, raw.Body.String())
+	}
+}
+
+func TestOperationAPIRejectsConcurrentUpdates(t *testing.T) {
+	be := &blockingBackend{started: make(chan struct{}), release: make(chan struct{})}
+	srv, token := newTestServerWithBackend(t, be)
+	h := bearerHandler{Handler: srv.Handler(), token: token}
+	_, _, sid := setupProjectAndService(t, h)
+	code, first := doJSON(t, h, http.MethodPost, "/api/v1/services/"+sid+"/deploy", `{}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("first deploy status = %d body = %v", code, first)
+	}
+	select {
+	case <-be.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for deploy")
+	}
+	var wg sync.WaitGroup
+	codes := make(chan int, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rr := doRequest(t, h, http.MethodPost, "/api/v1/services/"+sid+"/deploy", `{}`)
+			codes <- rr.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != http.StatusConflict {
+			t.Fatalf("concurrent deploy status = %d, want 409", c)
+		}
+	}
+	close(be.release)
+	done := waitOperationTerminal(t, h, first["operation_id"].(string))
+	if done["status"] != "succeeded" {
+		t.Fatalf("completed operation = %v", done)
 	}
 }

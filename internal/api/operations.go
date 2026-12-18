@@ -35,12 +35,30 @@ func requestFingerprint(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+var lifecycleSentinels = []error{
+	lifecycle.ErrIllegalTransition,
+	lifecycle.ErrCancellationRejected,
+	lifecycle.ErrConflict,
+	lifecycle.ErrOperationInProgress,
+	lifecycle.ErrOperationNotActive,
+	lifecycle.ErrNoRetryableOperation,
+	lifecycle.ErrInvalidScale,
+	lifecycle.ErrServiceDestroyed,
+	lifecycle.ErrIncompleteOperation,
+	lifecycle.ErrStaleOperation,
+}
+
 func isLifecycleError(err error) bool {
 	var te *lifecycle.TransitionError
 	if errors.As(err, &te) {
 		return true
 	}
-	return errors.Is(err, lifecycle.ErrIllegalTransition) || errors.Is(err, lifecycle.ErrCancellationRejected) || errors.Is(err, lifecycle.ErrConflict) || errors.Is(err, lifecycle.ErrOperationInProgress) || errors.Is(err, lifecycle.ErrOperationNotActive) || errors.Is(err, lifecycle.ErrNoRetryableOperation) || errors.Is(err, lifecycle.ErrInvalidScale) || errors.Is(err, lifecycle.ErrServiceDestroyed) || errors.Is(err, lifecycle.ErrIncompleteOperation) || errors.Is(err, lifecycle.ErrStaleOperation)
+	for _, sentinel := range lifecycleSentinels {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 func lifecycleErrorResponse(err error) (string, int, string) {
@@ -55,14 +73,10 @@ func lifecycleErrorResponse(err error) (string, int, string) {
 	if msg == "" {
 		msg = te.Error()
 	}
-	switch te.Code {
-	case lifecycle.ErrorInvalidScale:
+	if te.Code == lifecycle.ErrorInvalidScale {
 		return codeValidation, http.StatusBadRequest, msg
-	case lifecycle.ErrorIllegalTransition, lifecycle.ErrorCancellationRejected, lifecycle.ErrorOperationInProgress, lifecycle.ErrorOperationNotActive, lifecycle.ErrorNoRetryableOperation, lifecycle.ErrorServiceDestroyed, lifecycle.ErrorIncompleteOperation, lifecycle.ErrorStaleOperation:
-		return codeConflict, http.StatusConflict, msg
-	default:
-		return codeConflict, http.StatusConflict, msg
 	}
+	return codeConflict, http.StatusConflict, msg
 }
 
 func (s *Server) idempotentOperation(w http.ResponseWriter, r *http.Request, fingerprint string, create func(context.Context) (*store.Operation, error)) {
@@ -145,21 +159,12 @@ func (s *Server) destroyService(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func firstQueryValue(r *http.Request, keys ...string) string {
-	for _, key := range keys {
-		if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
 	filter := store.OperationFilter{
-		ServiceID:     store.ServiceID(firstQueryValue(r, "service_id", "service")),
-		EnvironmentID: store.EnvironmentID(firstQueryValue(r, "environment_id", "environment", "env")),
-		ProjectID:     store.ProjectID(firstQueryValue(r, "project_id", "project")),
-		Status:        lifecycle.OperationStatus(firstQueryValue(r, "status")),
+		ServiceID:     store.ServiceID(strings.TrimSpace(query.Get("service_id"))),
+		EnvironmentID: store.EnvironmentID(strings.TrimSpace(query.Get("environment_id"))),
+		ProjectID:     store.ProjectID(strings.TrimSpace(query.Get("project_id"))),
 	}
 	ops, err := s.ctrl.Store().ListOperations(r.Context(), filter)
 	if err != nil {
@@ -199,9 +204,6 @@ func (s *Server) retryOperation(w http.ResponseWriter, r *http.Request) {
 
 func parseLastEventID(r *http.Request) (store.OperationEventID, error) {
 	raw := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
-	if raw == "" {
-		raw = strings.TrimSpace(r.URL.Query().Get("last_event_id"))
-	}
 	if raw == "" {
 		return 0, nil
 	}

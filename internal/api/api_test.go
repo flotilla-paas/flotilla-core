@@ -53,6 +53,11 @@ func (h bearerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestServer(t *testing.T) (*Server, string) {
 	t.Helper()
+	return newTestServerWithBackend(t, stubBackend{})
+}
+
+func newTestServerWithBackend(t *testing.T, be backend.Backend) (*Server, string) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "flotilla.db"))
 	if err != nil {
@@ -67,7 +72,7 @@ func newTestServer(t *testing.T) (*Server, string) {
 	if err != nil {
 		t.Fatalf("load sealer: %v", err)
 	}
-	ctrl := reconciler.NewController(st, stubBackend{}, nil, sealer, nil, nil, func(string, ...any) {})
+	ctrl := reconciler.NewController(st, be, nil, sealer, nil, nil, func(string, ...any) {})
 	ctrl.SetPublicSuffix("example.com")
 	srv := New(ctrl, auth.DefaultConfig())
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "test-password"); err != nil {

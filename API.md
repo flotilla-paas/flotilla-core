@@ -1,8 +1,8 @@
 # Flotilla v1 — REST + SSE API Reference (`/api/v1`)
 
 Base URL on the control plane: **`http://127.0.0.1:8099/api/v1`**. This document covers the
-v1 foundation (projects, environments, services, and the existing runtime actions), plus
-single-admin auth, sessions, and API tokens. Operations, webhooks, domains, volumes, and
+v1 foundation (projects, environments, services, runtime operations, and persisted operation
+streaming), plus single-admin auth, sessions, and API tokens. Webhooks, domains, volumes, and
 observability follow in later tickets.
 
 All request/response bodies are JSON unless noted; SSE endpoints stream
@@ -10,8 +10,8 @@ All request/response bodies are JSON unless noted; SSE endpoints stream
 
 Conventions:
 
-- IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `dom_`, `att_`, `evt_`,
-  `adm_`, `ses_`, `tok_`.
+- IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `op_`, `dom_`, `att_`,
+  `evt_`, `adm_`, `ses_`, `tok_`.
 - Timestamps are UTC RFC3339.
 - Lists use cursor pagination: `?limit=N&cursor=...`. Default limit is 50, maximum 200.
   Responses include `limit` and, when more items exist, `next_cursor`.
@@ -127,14 +127,42 @@ same validation to the resulting service.
 |---|---|---|---|
 | GET | `/services/{id}` | — | Service (includes `desired_release_id`, `active_release_id`) |
 | PATCH | `/services/{id}` | partial spec | Update image/repo/port/health/start_cmd (pointers; only sent fields change); validated |
-| DELETE | `/services/{id}` | — | Destroy: remove all containers + routing; retains the service if backend destruction fails |
-| POST | `/services/{id}/deploy` | — | Create + roll out a new release. → `201` Release, or `502` `{"error","release"}` on health-gate abort |
-| POST | `/services/{id}/scale` | `{"replicas":3}` | Scale replicas from the desired/active release intent (`replicas >= 1`; zero rejected) |
-| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Transactionally roll back to a prior built release (code + env snapshot); rejects failed/pending/building or snapshotless targets |
+| DELETE | `/services/{id}` | — | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing and delete the service on success |
+| POST | `/services/{id}/deploy` | — | Create a deploy Operation to build and roll out a new release. → `202` Operation |
+| POST | `/services/{id}/scale` | `{"replicas":3}` | Create a scale Operation from the desired/active release intent (`replicas >= 1`; zero rejected). → `202` Operation |
+| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Create a rollback Operation to a prior built release (code + env snapshot); rejects failed/pending/building or snapshotless targets. → `202` Operation |
 | GET | `/services/{id}/releases` | — | `{"releases":[...]}` newest first |
 | GET | `/services/{id}/events` | `?limit=N` | `{"events":[...]}` deploy/scale/rollback/restart lifecycle |
 | GET | `/services/{id}/domains` | — | `{"domains":[{"hostname","managed",...}]}` |
 | GET | `/services/{id}/metrics` | — | `ResourceStats` (cpu%, mem, per-replica) |
+
+## Operations
+
+All mutating asynchronous service actions (`deploy`, `scale`, `rollback`, `destroy`, and
+operation retry) create a persisted Operation and return `202` with the Operation body,
+including both `id` and `operation_id`. Operations record kind, status (`pending`, `running`,
+`succeeded`, `failed`, `cancelled`), stage/progress, service/project/environment references,
+target and previous releases, timestamps, failure reason/error code/message, and request
+metadata.
+
+Mutating action endpoints accept `Idempotency-Key`. The key and request fingerprint are stored
+for 24 hours: replaying the same key with the same request returns the original Operation with
+`202`, while the same key with a different request returns `409 Conflict`.
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| GET | `/operations` | — | Cursor-paginated list; filter by `service_id`, `environment_id`, `project_id` |
+| GET | `/operations/{id}` | — | Operation detail |
+| POST | `/operations/{id}/cancel` | — | Cancel before the commit point. → `200` Operation; after commit returns `409 Conflict` |
+| POST | `/operations/{id}/retry` | — | Create a new Operation from a failed one. → `202` Operation |
+| GET | `/operations/{id}/events` | — | SSE stream of persisted operation events with monotonic `id` values |
+
+The operation event stream honors `Last-Event-ID` for replay, emits heartbeat events, and closes
+cleanly after the terminal event. On daemon start, persisted `pending`/`running` operations are
+marked failed with `interrupted`, uncommitted target releases are not activated, and runtime is
+reconciled from the last committed release.
+
+---
 
 ## Env vars / secrets
 
@@ -168,6 +196,7 @@ Connection-string formats by provider `engine`:
 | GET | `/services/{id}/logs` | Merged stdout/stderr across replicas, prefixed `[container] line` |
 | GET | `/services/{id}/metrics/stream` | CPU/mem snapshots every 2s |
 | GET | `/releases/{id}/buildlog` | Live build output for a git release (BuildKit/Nixpacks) |
+| GET | `/operations/{id}/events` | Persisted operation lifecycle events with replay and heartbeat |
 
 Consume with `curl -N`:
 
@@ -189,7 +218,8 @@ API=http://127.0.0.1:8099/api/v1
 PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
 EID=$(curl -s $API/projects/$PID/environments | jq -r '.environments[0].id')
 SID=$(curl -s -XPOST $API/environments/$EID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
-curl -s -XPOST $API/services/$SID/deploy
+OP=$(curl -s -XPOST $API/services/$SID/deploy | jq -r .operation_id)
+curl -s $API/operations/$OP
 H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
 curl -sI http://$H/                  # route $H to nginx; terminate TLS at your edge for HTTPS
 
