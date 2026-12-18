@@ -536,12 +536,20 @@ func TestRollbackSuccessRestoresEnvAndActivatesTarget(t *testing.T) {
 	if err := ctrl.Rollback(ctx, sv.ID, first.ID); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
+	rels, err := ctrl.Store().ListReleases(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("list releases: %v", err)
+	}
+	rollbackRelease := rels[0]
+	if rollbackRelease.RollbackOf != first.ID {
+		t.Fatalf("rollback_of = %q, want %q", rollbackRelease.RollbackOf, first.ID)
+	}
 	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
 	if err != nil {
 		t.Fatalf("get service: %v", err)
 	}
-	if gotSvc.ActiveReleaseID != first.ID || gotSvc.DesiredReleaseID != first.ID {
-		t.Fatalf("service pointers = active %q desired %q, want %q", gotSvc.ActiveReleaseID, gotSvc.DesiredReleaseID, first.ID)
+	if gotSvc.ActiveReleaseID != rollbackRelease.ID || gotSvc.DesiredReleaseID != rollbackRelease.ID {
+		t.Fatalf("service pointers = active %q desired %q, want %q", gotSvc.ActiveReleaseID, gotSvc.DesiredReleaseID, rollbackRelease.ID)
 	}
 	env, err := ctrl.envMap(ctx, sv.ID)
 	if err != nil {
@@ -558,11 +566,14 @@ func TestRollbackSuccessRestoresEnvAndActivatesTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get second: %v", err)
 	}
-	if gotFirst.Status != store.ReleaseActive {
-		t.Fatalf("first status = %q, want active", gotFirst.Status)
+	if gotFirst.Status != store.ReleaseInactive {
+		t.Fatalf("first status = %q, want inactive", gotFirst.Status)
 	}
 	if gotSecond.Status != store.ReleaseInactive {
 		t.Fatalf("second status = %q, want inactive", gotSecond.Status)
+	}
+	if rollbackRelease.Status != store.ReleaseActive {
+		t.Fatalf("rollback status = %q, want active", rollbackRelease.Status)
 	}
 }
 
@@ -740,8 +751,7 @@ func TestScaleRejectsZeroAndUsesDesiredIntent(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
 	sv := newTestService(t, ctrl)
-	rel, err := ctrl.Deploy(ctx, sv.ID)
-	if err != nil {
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
 	if err := ctrl.Scale(ctx, sv.ID, 0); !errors.Is(err, ErrValidation) {
@@ -753,8 +763,8 @@ func TestScaleRejectsZeroAndUsesDesiredIntent(t *testing.T) {
 	if be.scaleCalls != 1 {
 		t.Fatalf("scale calls = %d, want 1", be.scaleCalls)
 	}
-	if be.scaleIntent.ReleaseID != rel.ID || be.scaleIntent.Replicas != 3 {
-		t.Fatalf("scale intent = release %q replicas %d, want %q 3", be.scaleIntent.ReleaseID, be.scaleIntent.Replicas, rel.ID)
+	if be.scaleIntent.Replicas != 3 {
+		t.Fatalf("scale intent replicas = %d, want 3", be.scaleIntent.Replicas)
 	}
 	gotSvc, err := ctrl.Store().GetService(ctx, sv.ID)
 	if err != nil {
@@ -762,6 +772,13 @@ func TestScaleRejectsZeroAndUsesDesiredIntent(t *testing.T) {
 	}
 	if gotSvc.Replicas != 3 {
 		t.Fatalf("replicas = %d, want 3", gotSvc.Replicas)
+	}
+	rels, err := ctrl.Store().ListReleases(ctx, sv.ID)
+	if err != nil || len(rels) != 2 {
+		t.Fatalf("scale releases = %+v err=%v", rels, err)
+	}
+	if be.scaleIntent.ReleaseID != rels[0].ID || be.scaleIntent.Replicas != 3 || rels[0].Replicas != 3 {
+		t.Fatalf("scale intent = release %q replicas %d target=%+v want %q 3", be.scaleIntent.ReleaseID, be.scaleIntent.Replicas, rels[0], rels[0].ID)
 	}
 	be.failScale = true
 	if err := ctrl.Scale(ctx, sv.ID, 4); err == nil {

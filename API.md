@@ -130,7 +130,7 @@ same validation to the resulting service.
 | DELETE | `/services/{id}` | — | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing and delete the service on success |
 | POST | `/services/{id}/deploy` | — | Create a deploy Operation to build and roll out a new release. → `202` Operation |
 | POST | `/services/{id}/scale` | `{"replicas":3}` | Create a scale Operation from the desired/active release intent (`replicas >= 1`; zero rejected). → `202` Operation |
-| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Create a rollback Operation to a prior built release (code + env snapshot); rejects failed/pending/building or snapshotless targets. → `202` Operation |
+| POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Create a new Release and rollback Operation with `rollback_of` pointing at the target release; restores its exact runtime snapshot (image/config/env/attachments/replicas) while leaving domains unchanged. Rejects failed/pending/building or snapshotless targets. → `202` Operation |
 | GET | `/services/{id}/releases` | — | `{"releases":[...]}` newest first |
 | GET | `/services/{id}/events` | `?limit=N` | `{"events":[...]}` deploy/scale/rollback/restart lifecycle |
 | GET | `/services/{id}/domains` | — | `{"domains":[{"hostname","managed",...}]}` |
@@ -168,20 +168,22 @@ reconciled from the last committed release.
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| GET | `/services/{id}/env` | — | `{"env":[{"key","secret","value":"••••••","updated_at"}]}` — **values always masked** |
-| PUT | `/services/{id}/env` | `{"key":"K","value":"V","secret":true,"restart":false}` | Upsert one var; persists immediately and is applied on the next reconcile, or pass `restart:true` for an immediate safe rolling restart |
-| POST | `/services/{id}/env/import` | `{"dotenv":"A=1\nB=2","secret":false,"restart":false}` | Bulk import `.env`; optional `restart:true` |
-| DELETE | `/services/{id}/env/{key}` | `?restart=true` | Remove a var; optional immediate restart |
+| GET | `/services/{id}/env` | — | `{"env":[{"key","secret","updated_at"}]}` — **keys and metadata only; values are never returned** |
+| PUT | `/services/{id}/env` | `{"key":"K","value":"V","secret":true,"restart":false}` | Upsert one encrypted var; before the first deploy it stays draft config, after a live release it persists the change and creates a new Release snapshot plus restart Operation |
+| POST | `/services/{id}/env/import` | `{"dotenv":"A=1\nB=2","secret":false,"restart":false}` | Bulk import `.env`, overwriting keys; creates one Release snapshot and restart Operation after live |
+| DELETE | `/services/{id}/env/{key}` | `?restart=true` | Remove a var by key; after live creates a new Release snapshot and restart Operation |
 
-Env/config model: each deploy captures a sealed env snapshot on the release. Live env vars
-are the current config for restarts and reconciler convergence; rollback restores the target
-release's snapshot only after the backend converges, then atomically commits env + pointers.
+Env values are write-only after saving and encrypted at rest. Each deploy and runtime config
+change captures an immutable Release snapshot with encrypted env and attachments, image
+digest when available, build/command/port/health settings, and replicas. Domains are excluded.
+Failed config/restart Operations keep the previous Release active, leave the new Release
+recorded but inactive, and can be retried through the operation retry endpoint.
 
 ## Attachments
 
 | Method | Path | Body | Description |
 |---|---|---|---|
-| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; both services must be in the same environment. Auto-injects a connection string on reconcile (dynamic, not release-snapshotted). `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the environment network |
+| POST | `/services/{id}/attach` | `{"provider_id":"svc_…","env_key":"DATABASE_URL"}` | Link consumer→provider; both services must be in the same environment. Connection values are injected at runtime from encrypted data and captured in encrypted Release attachment snapshots; responses never expose secret values. `env_key` defaults to `DATABASE_URL`. Connection host = provider slug over the environment network |
 | GET | `/services/{id}/attachments` | — | `{"attachments":[...]}` |
 | DELETE | `/services/{id}/attach/{attachment_id}` | — | Remove attachment; restarts the consumer if deployed |
 

@@ -19,6 +19,7 @@ type Intent struct {
 	EnvironmentSlug string
 	ReleaseID       store.ReleaseID
 	Image           string
+	ImageDigest     string
 	Replicas        int
 	Env             map[string]string
 	Network         string
@@ -38,12 +39,13 @@ type ReplicaState struct {
 }
 
 type ServiceState struct {
-	ServiceID store.ServiceID `json:"service_id"`
-	ReleaseID store.ReleaseID `json:"release_id"`
-	Replicas  []ReplicaState  `json:"replicas"`
-	Healthy   bool            `json:"healthy"`
-	Upstreams []string        `json:"upstreams"`
-	Message   string          `json:"message"`
+	ServiceID   store.ServiceID `json:"service_id"`
+	ReleaseID   store.ReleaseID `json:"release_id"`
+	ImageDigest string          `json:"image_digest,omitempty"`
+	Replicas    []ReplicaState  `json:"replicas"`
+	Healthy     bool            `json:"healthy"`
+	Upstreams   []string        `json:"upstreams"`
+	Message     string          `json:"message"`
 }
 
 type ResourceStats struct {

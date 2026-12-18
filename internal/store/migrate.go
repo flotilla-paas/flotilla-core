@@ -121,6 +121,7 @@ var migrations = []migration{
 	{version: 3, up: migrateAuth},
 	{version: 4, up: migrateAuthSingleton},
 	{version: 5, up: migrateOperations},
+	{version: 6, up: migrateReleaseSnapshots},
 }
 
 func migrate(db *sql.DB) error {
@@ -380,6 +381,32 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
 `)
 	return err
+}
+
+func migrateReleaseSnapshots(ctx context.Context, tx *sql.Tx) error {
+	releaseColumns := []string{
+		`image_digest TEXT`,
+		`repo_url TEXT`,
+		`git_ref TEXT`,
+		`build_path TEXT`,
+		`start_cmd TEXT`,
+		`container_port INTEGER NOT NULL DEFAULT 80`,
+		`health_path TEXT NOT NULL DEFAULT '/'`,
+		`replicas INTEGER NOT NULL DEFAULT 1`,
+		`engine TEXT`,
+		`attachments TEXT`,
+		`attachments_snapshot TEXT`,
+		`rollback_of TEXT`,
+	}
+	for _, col := range releaseColumns {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE releases ADD COLUMN `+col); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE operations ADD COLUMN rollback_of TEXT`); err != nil {
+		return err
+	}
+	return nil
 }
 
 func migrationEnvironmentID(pid ProjectID) EnvironmentID {

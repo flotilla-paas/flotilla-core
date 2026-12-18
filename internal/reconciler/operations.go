@@ -20,6 +20,7 @@ type OperationOptions struct {
 	RequestMetadata        string
 	IdempotencyKey         store.IdempotencyKey
 	IdempotencyFingerprint string
+	RollbackOf             store.ReleaseID
 }
 
 func firstOperationOptions(opts []OperationOptions) OperationOptions {
@@ -168,6 +169,7 @@ func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Ser
 		ServiceID:       sv.ID,
 		ProjectID:       sv.ProjectID,
 		EnvironmentID:   sv.EnvironmentID,
+		RollbackOf:      opts.RollbackOf,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		RequestMetadata: opts.RequestMetadata,
@@ -237,6 +239,9 @@ func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID,
 	default:
 		return nil, nil, fmt.Errorf("%w: unknown source %q", ErrValidation, sv.Source)
 	}
+	if err := c.captureReleaseSnapshot(ctx, sv, rel); err != nil {
+		return nil, rel, err
+	}
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, rel, err
@@ -292,16 +297,8 @@ func (c *Controller) StartScale(ctx context.Context, serviceID store.ServiceID, 
 	if base.Status == store.ReleaseFailed || base.Status == store.ReleasePending || base.Status == store.ReleaseBuilding {
 		return nil, fmt.Errorf("%w: release %s is not deployable", ErrValidation, base.ID)
 	}
-	target := &store.Release{
-		ID:          store.ReleaseID(NewID("rel")),
-		ServiceID:   serviceID,
-		Image:       base.Image,
-		Source:      base.Source,
-		GitCommit:   base.GitCommit,
-		Status:      store.ReleaseBuilt,
-		EnvSnapshot: base.EnvSnapshot,
-		CreatedAt:   time.Now().UTC(),
-	}
+	target := c.copyRelease(base)
+	target.Replicas = replicas
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, err
@@ -357,6 +354,15 @@ func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceI
 	if _, err := c.envFromSnapshot(rel.EnvSnapshot); err != nil {
 		return nil, fmt.Errorf("%w: release %s has unusable env snapshot: %v", ErrValidation, rel.ID, err)
 	}
+	if _, err := c.attachmentSnapshotList(rel); err != nil {
+		return nil, fmt.Errorf("%w: release %s has unusable attachment snapshot: %v", ErrValidation, rel.ID, err)
+	}
+	target := c.copyRelease(rel)
+	target.RollbackOf = rel.ID
+	replicas := sv.Replicas
+	if rel.Replicas > 0 {
+		replicas = rel.Replicas
+	}
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, err
@@ -366,16 +372,23 @@ func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceI
 		Kind:        lifecycle.EventRollback,
 		OperationID: opID,
 		Stage:       lifecycle.StageQueued,
-		Release:     lifecycle.ReleaseID(releaseID),
-		Replicas:    sv.Replicas,
+		Release:     lifecycle.ReleaseID(target.ID),
+		Replicas:    replicas,
 	}
 	next, _, err := lifecycle.Transition(state, event)
 	if err != nil {
 		return nil, err
 	}
+	if err := c.st.CreateRelease(ctx, target); err != nil {
+		return nil, err
+	}
+	options.RollbackOf = rel.ID
 	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventRollback, "rollback queued")
 	if err != nil {
 		return nil, err
+	}
+	if err := c.st.SetDesiredRelease(ctx, sv, target); err != nil {
+		c.Logf("set desired release %s failed: %v", target.ID, err)
 	}
 	go c.executeOperation(op.ID)
 	return op, nil
@@ -440,6 +453,9 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 		return nil, lifecycle.ErrNoRetryableOperation
 	}
 	newID := lifecycle.OperationID(NewID("op"))
+	if options.RollbackOf == "" {
+		options.RollbackOf = op.RollbackOf
+	}
 	next, _, err := lifecycle.Transition(state, lifecycle.Event{
 		Kind:        lifecycle.EventRetry,
 		OperationID: newID,
@@ -448,7 +464,7 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 		return nil, err
 	}
 	queued := next.Operation
-	if queued.TargetRelease != "" && (op.Kind == lifecycle.OperationDeploy || op.Kind == lifecycle.OperationBuild || op.Kind == lifecycle.OperationScale) {
+	if queued.TargetRelease != "" && (op.Kind == lifecycle.OperationDeploy || op.Kind == lifecycle.OperationBuild || op.Kind == lifecycle.OperationScale || op.Kind == lifecycle.OperationConfigChange || op.Kind == lifecycle.OperationRestart || op.Kind == lifecycle.OperationRollback) {
 		if rel, rerr := c.st.GetRelease(ctx, store.ReleaseID(queued.TargetRelease)); rerr == nil {
 			if rel.Source == store.SourceGit && (op.Kind == lifecycle.OperationDeploy || op.Kind == lifecycle.OperationBuild) {
 				rel.Status = store.ReleaseBuilding
@@ -465,7 +481,7 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 	if err != nil {
 		return nil, err
 	}
-	if created.Kind == lifecycle.OperationDeploy || created.Kind == lifecycle.OperationBuild || created.Kind == lifecycle.OperationScale {
+	if created.Kind == lifecycle.OperationDeploy || created.Kind == lifecycle.OperationBuild || created.Kind == lifecycle.OperationScale || created.Kind == lifecycle.OperationConfigChange || created.Kind == lifecycle.OperationRestart || created.Kind == lifecycle.OperationRollback {
 		if err := c.st.SetDesiredRelease(ctx, sv, &store.Release{ID: created.TargetReleaseID}); err != nil {
 			c.Logf("set desired release %s failed: %v", created.TargetReleaseID, err)
 		}
@@ -793,6 +809,9 @@ func (c *Controller) performBuild(ctx context.Context, op *store.Operation) erro
 		return berr
 	}
 	rel.GitCommit = res.GitCommit
+	if res.ImageDigest != "" {
+		rel.ImageDigest = res.ImageDigest
+	}
 	rel.Status = store.ReleaseBuilt
 	if uerr := c.st.UpdateRelease(context.WithoutCancel(ctx), rel); uerr != nil {
 		c.buildLogs.Close(string(rel.ID))
@@ -807,57 +826,52 @@ func (c *Controller) performConverge(ctx context.Context, op *store.Operation) e
 	if err != nil {
 		return err
 	}
+	rel, rerr := c.st.GetRelease(ctx, op.TargetReleaseID)
+	if rerr != nil {
+		return rerr
+	}
 	switch op.Kind {
 	case lifecycle.OperationDeploy, lifecycle.OperationBuild:
-		rel, rerr := c.st.GetRelease(ctx, op.TargetReleaseID)
-		if rerr != nil {
-			return rerr
-		}
 		if rel.Status == store.ReleaseFailed {
 			return fmt.Errorf("release %s is not deployable", rel.ID)
 		}
-		snap, serr := c.sealedEnvSnapshot(ctx, sv.ID)
-		if serr != nil {
-			return serr
+		if rel.EnvSnapshot == "" {
+			if serr := c.captureReleaseSnapshot(ctx, sv, rel); serr != nil {
+				return serr
+			}
 		}
-		rel.EnvSnapshot = snap
 		if rel.Status != store.ReleaseBuilt {
 			rel.Status = store.ReleaseBuilt
 		}
 		if uerr := c.st.UpdateRelease(ctx, rel); uerr != nil {
 			return uerr
 		}
-		env, eerr := c.envMap(ctx, sv.ID)
-		if eerr != nil {
-			return eerr
-		}
-		_, cerr := c.convergeRelease(ctx, sv, rel, env)
-		return cerr
 	case lifecycle.OperationRollback:
-		rel, rerr := c.st.GetRelease(ctx, op.TargetReleaseID)
-		if rerr != nil {
-			return rerr
-		}
-		env, eerr := c.envFromSnapshot(rel.EnvSnapshot)
-		if eerr != nil {
-			return eerr
-		}
-		_, cerr := c.convergeRelease(ctx, sv, rel, env)
-		return cerr
 	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
-		rel, rerr := c.st.GetRelease(ctx, op.TargetReleaseID)
-		if rerr != nil {
-			return rerr
-		}
-		env, eerr := c.envMap(ctx, sv.ID)
-		if eerr != nil {
-			return eerr
-		}
-		_, cerr := c.convergeRelease(ctx, sv, rel, env)
-		return cerr
 	default:
 		return nil
 	}
+	env, eerr := c.envFromSnapshot(rel.EnvSnapshot)
+	if eerr != nil {
+		return eerr
+	}
+	if rel.EnvSnapshot == "" {
+		env, eerr = c.envMap(ctx, sv.ID)
+		if eerr != nil {
+			return eerr
+		}
+	}
+	state, cerr := c.convergeRelease(ctx, sv, rel, env)
+	if cerr != nil {
+		return cerr
+	}
+	if state.ImageDigest != "" && rel.ImageDigest == "" && rel.Status != store.ReleaseActive {
+		rel.ImageDigest = state.ImageDigest
+		if uerr := c.st.UpdateRelease(ctx, rel); uerr != nil {
+			return uerr
+		}
+	}
+	return nil
 }
 
 func (c *Controller) commitRouteSwap(ctx context.Context, op *store.Operation) error {
@@ -884,11 +898,7 @@ func (c *Controller) commitRouteSwap(ctx context.Context, op *store.Operation) e
 		if rerr != nil {
 			return rerr
 		}
-		vars, verr := c.envVarsFromSnapshot(ctx, sv.ID, rel.EnvSnapshot)
-		if verr != nil {
-			return verr
-		}
-		return c.st.CommitRollback(ctx, sv, rel, vars)
+		return c.commitReleaseSnapshot(ctx, sv, rel)
 	default:
 		return nil
 	}
@@ -909,9 +919,9 @@ func (c *Controller) commitBackend(ctx context.Context, op *store.Operation) err
 	if err != nil {
 		return err
 	}
-	relID := op.PreviousReleaseID
+	relID := op.TargetReleaseID
 	if relID == "" {
-		relID = op.TargetReleaseID
+		relID = op.PreviousReleaseID
 	}
 	rel, err := c.st.GetRelease(ctx, relID)
 	if err != nil {
@@ -922,11 +932,17 @@ func (c *Controller) commitBackend(ctx context.Context, op *store.Operation) err
 			return derr
 		}
 	}
-	env, err := c.envMap(ctx, sv.ID)
+	env, err := c.envFromSnapshot(rel.EnvSnapshot)
 	if err != nil {
 		return err
 	}
-	if err := c.applyAttachments(ctx, sv, env); err != nil {
+	if rel.EnvSnapshot == "" {
+		env, err = c.envMap(ctx, sv.ID)
+		if err != nil {
+			return err
+		}
+	}
+	if err := c.applySnapshotAttachments(ctx, sv, rel, env); err != nil {
 		return err
 	}
 	intent, err := c.buildIntent(ctx, sv, rel, env)
@@ -1029,22 +1045,48 @@ func (c *Controller) compensateFailedLocked(ctx context.Context, sv *store.Servi
 	case lifecycle.OperationRollback:
 		if committed && updated.PreviousReleaseID != "" {
 			if prev, perr := c.st.GetRelease(ctx, updated.PreviousReleaseID); perr == nil {
-				if vars, verr := c.envVarsFromSnapshot(ctx, sv.ID, prev.EnvSnapshot); verr == nil {
-					if cerr := c.st.CommitRollback(ctx, sv, prev, vars); cerr != nil {
-						c.logf("restore rollback release %s: %v", prev.ID, cerr)
-					}
+				if cerr := c.commitReleaseSnapshot(ctx, sv, prev); cerr != nil {
+					c.logf("restore rollback release %s: %v", prev.ID, cerr)
 				}
 			}
 		}
-	case lifecycle.OperationScale, lifecycle.OperationConfigChange, lifecycle.OperationRestart:
-		if committed {
-			c.restoreServiceReleaseLocked(ctx, sv, updated.PreviousReleaseID, updated.TargetReleaseID, false)
-		} else if updated.TargetReleaseID != "" {
-			if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
-				if _, merr := c.st.MarkReleaseFailed(ctx, rel); merr != nil {
-					c.logf("mark failed release %s: %v", rel.ID, merr)
+		if updated.TargetReleaseID != "" && updated.TargetReleaseID != updated.PreviousReleaseID {
+			if target, terr := c.st.GetRelease(ctx, updated.TargetReleaseID); terr == nil && target.Status != store.ReleaseActive {
+				target.Status = store.ReleaseFailed
+				target.Message = message
+				if uerr := c.st.UpdateRelease(ctx, target); uerr != nil {
+					c.logf("mark rollback target %s failed: %v", target.ID, uerr)
+				} else {
+					target.Status = store.ReleaseFailed
+					c.clearFailedRelease(ctx, sv, target)
 				}
 			}
+		}
+		if committed && updated.PreviousReleaseID != "" {
+			if prev, perr := c.st.GetRelease(ctx, updated.PreviousReleaseID); perr == nil && prev.Status != store.ReleaseActive {
+				prev.Status = store.ReleaseActive
+				prev.Message = ""
+				if uerr := c.st.UpdateRelease(ctx, prev); uerr != nil {
+					c.logf("restore previous release %s: %v", prev.ID, uerr)
+				}
+			}
+		}
+	case lifecycle.OperationScale:
+		if committed {
+			c.restoreServiceReleaseLocked(ctx, sv, updated.PreviousReleaseID, updated.TargetReleaseID, false)
+		}
+		if updated.TargetReleaseID != "" && updated.TargetReleaseID != updated.PreviousReleaseID {
+			c.markReleaseInactive(ctx, updated.TargetReleaseID, message)
+		}
+	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
+		if committed {
+			c.restoreServiceReleaseLocked(ctx, sv, updated.PreviousReleaseID, updated.TargetReleaseID, false)
+		}
+		if updated.TargetReleaseID != "" && updated.TargetReleaseID != updated.PreviousReleaseID {
+			c.markReleaseInactive(ctx, updated.TargetReleaseID, message)
+		}
+		if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
+			c.clearFailedRelease(ctx, sv, rel)
 		}
 	case lifecycle.OperationDestroy, lifecycle.OperationCancel, lifecycle.OperationRetry:
 	}

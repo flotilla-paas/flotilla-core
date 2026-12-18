@@ -23,9 +23,10 @@ type Request struct {
 }
 
 type Result struct {
-	Image     string
-	GitCommit string
-	Builder   string
+	Image       string
+	ImageDigest string
+	GitCommit   string
+	Builder     string
 }
 
 func (b *Builder) Build(ctx context.Context, req Request, logw io.Writer) (res *Result, err error) {
@@ -97,10 +98,24 @@ func (b *Builder) Build(ctx context.Context, req Request, logw io.Writer) (res *
 		}
 	}
 
+	digest, err := imageDigest(ctx, req.Image)
+	if err != nil {
+		if logErr := writeLog(logw, "==> Image digest unavailable: %v\n", err); logErr != nil {
+			return nil, logErr
+		}
+	}
 	if err := writeLog(logw, "==> Built image %s via %s\n", req.Image, builder); err != nil {
 		return nil, err
 	}
-	return &Result{Image: req.Image, GitCommit: commit, Builder: builder}, nil
+	return &Result{Image: req.Image, ImageDigest: digest, GitCommit: commit, Builder: builder}, nil
+}
+
+func imageDigest(ctx context.Context, image string) (string, error) {
+	out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func writeLog(logw io.Writer, format string, args ...any) error {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -334,56 +335,100 @@ func (s *SQLiteStore) DeleteService(ctx context.Context, id ServiceID) error {
 }
 
 func (s *SQLiteStore) CreateRelease(ctx context.Context, r *Release) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO releases (id,service_id,image,source,git_commit,status,message,env_snapshot,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.ServiceID, r.Image, r.Source, r.GitCommit, r.Status, r.Message, r.EnvSnapshot, r.CreatedAt)
+	attachments, err := jsonAttachments(r.Attachments)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO releases (id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.ServiceID, r.Image, r.ImageDigest, r.Source, r.GitCommit, r.Status, r.Message,
+		r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd, r.ContainerPort, r.HealthPath, r.Replicas,
+		r.Engine, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.CreatedAt)
 	return err
 }
 
-func (s *SQLiteStore) GetRelease(ctx context.Context, id ReleaseID) (*Release, error) {
+const releaseCols = `id,service_id,image,image_digest,source,git_commit,status,message,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,engine,attachments,env_snapshot,attachments_snapshot,rollback_of,created_at`
+
+func scanRelease(sc interface{ Scan(...any) error }) (*Release, error) {
 	var r Release
-	var commit, msg, env sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE id=?`, id).
-		Scan(&r.ID, &r.ServiceID, &r.Image, &r.Source, &commit, &r.Status, &msg, &env, &r.CreatedAt)
+	var digest, commit, msg, repo, ref, bpath, scmd, engine, attachments, env, attSnap, rollback sql.NullString
+	err := sc.Scan(&r.ID, &r.ServiceID, &r.Image, &digest, &r.Source, &commit, &r.Status, &msg,
+		&repo, &ref, &bpath, &scmd, &r.ContainerPort, &r.HealthPath, &r.Replicas, &engine,
+		&attachments, &env, &attSnap, &rollback, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	r.GitCommit, r.Message, r.EnvSnapshot = commit.String, msg.String, env.String
+	r.ImageDigest, r.GitCommit, r.Message = digest.String, commit.String, msg.String
+	r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd = repo.String, ref.String, bpath.String, scmd.String
+	r.Engine = EngineType(engine.String)
+	r.EnvSnapshot, r.AttachmentsSnapshot = env.String, attSnap.String
+	r.RollbackOf = ReleaseID(rollback.String)
+	if attachments.String != "" {
+		if err := json.Unmarshal([]byte(attachments.String), &r.Attachments); err != nil {
+			return nil, err
+		}
+	}
 	return &r, nil
+}
+
+func jsonAttachments(atts []ReleaseAttachment) (string, error) {
+	if atts == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(atts)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (s *SQLiteStore) GetRelease(ctx context.Context, id ReleaseID) (*Release, error) {
+	return scanRelease(s.db.QueryRowContext(ctx, `SELECT `+releaseCols+` FROM releases WHERE id=?`, id))
 }
 
 func (s *SQLiteStore) ListReleases(ctx context.Context, serviceID ServiceID) ([]*Release, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,image,source,git_commit,status,message,env_snapshot,created_at FROM releases WHERE service_id=? ORDER BY created_at DESC,id DESC`, serviceID)
+		`SELECT `+releaseCols+` FROM releases WHERE service_id=? ORDER BY created_at DESC,id DESC`, serviceID)
 	if err != nil {
 		return nil, err
 	}
 	defer closeRows(rows)
 	var out []*Release
 	for rows.Next() {
-		var r Release
-		var commit, msg, env sql.NullString
-		if err := rows.Scan(&r.ID, &r.ServiceID, &r.Image, &r.Source, &commit, &r.Status, &msg, &env, &r.CreatedAt); err != nil {
+		r, err := scanRelease(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.GitCommit, r.Message, r.EnvSnapshot = commit.String, msg.String, env.String
-		out = append(out, &r)
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
 func (s *SQLiteStore) UpdateRelease(ctx context.Context, r *Release) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE releases SET image=?,status=?,message=?,git_commit=?,env_snapshot=? WHERE id=?`,
-		r.Image, r.Status, r.Message, r.GitCommit, r.EnvSnapshot, r.ID)
+	attachments, err := jsonAttachments(r.Attachments)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE releases SET image=?,image_digest=?,source=?,status=?,message=?,git_commit=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,attachments=?,env_snapshot=?,attachments_snapshot=?,rollback_of=? WHERE id=?`,
+		r.Image, r.ImageDigest, r.Source, r.Status, r.Message, r.GitCommit, r.RepoURL, r.GitRef, r.BuildPath, r.StartCmd,
+		r.ContainerPort, r.HealthPath, r.Replicas, r.Engine, attachments, r.EnvSnapshot, r.AttachmentsSnapshot, r.RollbackOf, r.ID)
 	return err
 }
 
 func (s *SQLiteStore) CommitRollback(ctx context.Context, sv *Service, rel *Release, vars []*EnvVar) error {
+	return s.commitRollback(ctx, sv, rel, vars, nil, false)
+}
+
+func (s *SQLiteStore) CommitRollbackSnapshot(ctx context.Context, sv *Service, rel *Release, vars []*EnvVar, atts []*Attachment) error {
+	return s.commitRollback(ctx, sv, rel, vars, atts, true)
+}
+
+func (s *SQLiteStore) commitRollback(ctx context.Context, sv *Service, rel *Release, vars []*EnvVar, atts []*Attachment, replaceAttachments bool) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM env_vars WHERE service_id=?`, sv.ID); err != nil {
 			return err
@@ -395,8 +440,54 @@ func (s *SQLiteStore) CommitRollback(ctx context.Context, sv *Service, rel *Rele
 				return err
 			}
 		}
+		if replaceAttachments {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE service_id=?`, sv.ID); err != nil {
+				return err
+			}
+			for _, a := range atts {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO attachments (id,service_id,provider_id,env_key,created_at) VALUES (?,?,?,?,?)`,
+					a.ID, a.ServiceID, a.ProviderID, a.EnvKey, a.CreatedAt); err != nil {
+					return err
+				}
+			}
+		}
+		replicas := sv.Replicas
+		if rel.Replicas > 0 {
+			replicas = rel.Replicas
+		}
+		port := sv.ContainerPort
+		if rel.ContainerPort > 0 {
+			port = rel.ContainerPort
+		}
+		health := sv.HealthPath
+		if rel.HealthPath != "" {
+			health = rel.HealthPath
+		}
+		source := sv.Source
+		if rel.Source != "" {
+			source = rel.Source
+		}
+		engine := sv.Engine
+		if rel.Engine != "" {
+			engine = rel.Engine
+		}
+		repoURL, gitRef, buildPath, startCmd := sv.RepoURL, sv.GitRef, sv.BuildPath, sv.StartCmd
+		if rel.RepoURL != "" || rel.Source == SourceGit {
+			repoURL = rel.RepoURL
+		}
+		if rel.GitRef != "" || rel.Source == SourceGit {
+			gitRef = rel.GitRef
+		}
+		if rel.BuildPath != "" || rel.Source == SourceGit {
+			buildPath = rel.BuildPath
+		}
+		if rel.StartCmd != "" || rel.ContainerPort > 0 {
+			startCmd = rel.StartCmd
+		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE services SET desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
+			`UPDATE services SET source=?,image=?,repo_url=?,git_ref=?,build_path=?,start_cmd=?,container_port=?,health_path=?,replicas=?,engine=?,desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
+			source, rel.Image, repoURL, gitRef, buildPath, startCmd, port, health, replicas, engine,
 			rel.ID, rel.ID, time.Now().UTC(), sv.ID)
 		if err != nil {
 			return err

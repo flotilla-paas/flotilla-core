@@ -278,6 +278,12 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 	if err := d.ensureImage(ctx, in.Image); err != nil {
 		return ServiceState{}, fmt.Errorf("ensure image %s: %w", in.Image, err)
 	}
+	digest := in.ImageDigest
+	if digest == "" {
+		if got, err := d.ImageDigest(ctx, in.Image); err == nil {
+			digest = got
+		}
+	}
 	existing, err := d.listContainers(ctx, in.ServiceID, true)
 	if err != nil {
 		return ServiceState{}, err
@@ -315,7 +321,9 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 		if len(stale) > 0 {
 			d.drainAndRemove(ctx, stale)
 		}
-		return d.buildState(ctx, in.ServiceID, in.ReleaseID, healthyCurrent, keptUps, "already converged"), nil
+		st := d.buildState(ctx, in.ServiceID, in.ReleaseID, healthyCurrent, keptUps, "already converged")
+		st.ImageDigest = digest
+		return st, nil
 	}
 	usedIdx := map[int]bool{}
 	for _, c := range existing {
@@ -375,7 +383,20 @@ func (d *DockerBackend) reconcileLocked(ctx context.Context, in Intent) (Service
 	if err != nil {
 		return ServiceState{}, err
 	}
-	return d.buildState(ctx, in.ServiceID, in.ReleaseID, running, allUps, "rolling deploy complete"), nil
+	st := d.buildState(ctx, in.ServiceID, in.ReleaseID, running, allUps, "rolling deploy complete")
+	st.ImageDigest = digest
+	return st, nil
+}
+
+func (d *DockerBackend) ImageDigest(ctx context.Context, ref string) (string, error) {
+	insp, _, err := d.cli.ImageInspectWithRaw(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if len(insp.RepoDigests) > 0 && insp.RepoDigests[0] != "" {
+		return insp.RepoDigests[0], nil
+	}
+	return insp.ID, nil
 }
 
 func (d *DockerBackend) ensureImage(ctx context.Context, ref string) error {

@@ -120,6 +120,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/services/{id}/attachments", s.listAttachments)
 	m.HandleFunc("DELETE /api/v1/services/{id}/attach/{attachment_id}", s.detach)
 
+	m.HandleFunc("GET /api/v1/releases/{id}", s.getRelease)
 	m.HandleFunc("GET /api/v1/releases/{id}/buildlog", s.buildLog)
 
 	m.HandleFunc("GET /api/v1/operations", s.listOperations)
@@ -744,6 +745,15 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 	writePage(w, r, "releases", pageModels(rels, func(rel *store.Release) (string, time.Time) { return string(rel.ID), rel.CreatedAt }), true)
 }
 
+func (s *Server) getRelease(w http.ResponseWriter, r *http.Request) {
+	rel, err := s.ctrl.Store().GetRelease(r.Context(), store.ReleaseID(r.PathValue("id")))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rel)
+}
+
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	cursor, err := pageCursor(r)
 	if err != nil {
@@ -788,12 +798,11 @@ func (s *Server) listEnv(w http.ResponseWriter, r *http.Request) {
 	type envOut struct {
 		Key       string    `json:"key"`
 		Secret    bool      `json:"secret"`
-		Masked    string    `json:"value"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}
 	out := make([]envOut, 0, len(vars))
 	for _, v := range vars {
-		out = append(out, envOut{Key: v.Key, Secret: v.Secret, Masked: "••••••", UpdatedAt: v.UpdatedAt})
+		out = append(out, envOut{Key: v.Key, Secret: v.Secret, UpdatedAt: v.UpdatedAt})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"env": out})
 }
@@ -809,20 +818,26 @@ func (s *Server) setEnv(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "key and value required", nil)
 		return
 	}
-	if err := s.ctrl.SetEnv(r.Context(), store.ServiceID(r.PathValue("id")), body.Key, body.Value, body.Secret); err != nil {
+	sid := store.ServiceID(r.PathValue("id"))
+	if err := s.ctrl.SetEnvValues(r.Context(), sid, []reconciler.EnvValue{{Key: body.Key, Value: body.Value, Secret: body.Secret}}); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	resp := map[string]any{"status": "set", "key": body.Key}
 	if body.Restart {
-		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
-			s.ctrl.Logf("restart service %s after env set failed: %v", r.PathValue("id"), err)
-			resp["restart_error"] = "restart failed"
-		} else {
-			resp["restarted"] = true
-		}
+		resp["restarted"] = true
 	}
+	s.attachLatestOperation(r, sid, resp)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) attachLatestOperation(r *http.Request, sid store.ServiceID, resp map[string]any) {
+	op, err := s.ctrl.LatestOperation(r.Context(), sid)
+	if err != nil {
+		return
+	}
+	resp["operation_id"] = op.ID
+	resp["operation_status"] = op.Status
 }
 
 func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
@@ -835,7 +850,7 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	count := 0
+	entries := make([]reconciler.EnvValue, 0)
 	for _, line := range strings.Split(body.DotEnv, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -852,27 +867,28 @@ func (s *Server) importEnv(w http.ResponseWriter, r *http.Request) {
 		if key == "" {
 			continue
 		}
-		if err := s.ctrl.SetEnv(r.Context(), store.ServiceID(r.PathValue("id")), key, val, body.Secret); err != nil {
+		entries = append(entries, reconciler.EnvValue{Key: key, Value: val, Secret: body.Secret})
+	}
+	if len(entries) > 0 {
+		if err := s.ctrl.SetEnvValues(r.Context(), store.ServiceID(r.PathValue("id")), entries); err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		count++
 	}
-	resp := map[string]any{"status": "imported", "count": count}
-	if body.Restart && count > 0 {
-		if err := s.ctrl.RestartForConfig(r.Context(), store.ServiceID(r.PathValue("id"))); err != nil {
-			s.ctrl.Logf("restart service %s after env import failed: %v", r.PathValue("id"), err)
-			resp["restart_error"] = "restart failed"
-		} else {
-			resp["restarted"] = true
-		}
+	resp := map[string]any{"status": "imported", "count": len(entries)}
+	if body.Restart && len(entries) > 0 {
+		resp["restarted"] = true
+	}
+	if len(entries) > 0 {
+		s.attachLatestOperation(r, store.ServiceID(r.PathValue("id")), resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
 	restart := r.URL.Query().Get("restart") == "true"
-	if err := s.ctrl.DeleteEnv(r.Context(), store.ServiceID(r.PathValue("id")), r.PathValue("key"), restart); err != nil {
+	sid := store.ServiceID(r.PathValue("id"))
+	if err := s.ctrl.DeleteEnv(r.Context(), sid, r.PathValue("key"), restart); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -880,6 +896,7 @@ func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
 	if restart {
 		resp["restarted"] = true
 	}
+	s.attachLatestOperation(r, sid, resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 

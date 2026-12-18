@@ -112,16 +112,34 @@ type Service struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type ReleaseAttachment struct {
+	ID         AttachmentID `json:"id,omitempty"`
+	ProviderID ServiceID    `json:"provider_id"`
+	EnvKey     string       `json:"env_key"`
+}
+
 type Release struct {
-	ID          ReleaseID     `json:"id"`
-	ServiceID   ServiceID     `json:"service_id"`
-	Image       string        `json:"image"`
-	Source      SourceType    `json:"source"`
-	GitCommit   string        `json:"git_commit,omitempty"`
-	Status      ReleaseStatus `json:"status"`
-	Message     string        `json:"message,omitempty"`
-	EnvSnapshot string        `json:"-"`
-	CreatedAt   time.Time     `json:"created_at"`
+	ID                  ReleaseID           `json:"id"`
+	ServiceID           ServiceID           `json:"service_id"`
+	Image               string              `json:"image"`
+	ImageDigest         string              `json:"image_digest,omitempty"`
+	Source              SourceType          `json:"source"`
+	GitCommit           string              `json:"git_commit,omitempty"`
+	RepoURL             string              `json:"repo_url,omitempty"`
+	GitRef              string              `json:"git_ref,omitempty"`
+	BuildPath           string              `json:"build_path,omitempty"`
+	StartCmd            string              `json:"start_cmd,omitempty"`
+	ContainerPort       int                 `json:"container_port"`
+	HealthPath          string              `json:"health_path"`
+	Replicas            int                 `json:"replicas"`
+	Engine              EngineType          `json:"engine,omitempty"`
+	Status              ReleaseStatus       `json:"status"`
+	Message             string              `json:"message,omitempty"`
+	EnvSnapshot         string              `json:"-"`
+	AttachmentsSnapshot string              `json:"-"`
+	Attachments         []ReleaseAttachment `json:"attachments,omitempty"`
+	RollbackOf          ReleaseID           `json:"rollback_of,omitempty"`
+	CreatedAt           time.Time           `json:"created_at"`
 }
 
 type EnvVar struct {
@@ -232,6 +250,7 @@ type Operation struct {
 	Progress          lifecycle.Progress        `json:"progress"`
 	TargetReleaseID   ReleaseID                 `json:"target_release_id,omitempty"`
 	PreviousReleaseID ReleaseID                 `json:"previous_release_id,omitempty"`
+	RollbackOf        ReleaseID                 `json:"rollback_of,omitempty"`
 	PreviousHealthy   bool                      `json:"previous_healthy,omitempty"`
 	TargetReplicas    int                       `json:"target_replicas,omitempty"`
 	PurgeData         bool                      `json:"purge_data,omitempty"`

@@ -10,7 +10,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 )
 
-const operationCols = `id,service_id,project_id,environment_id,kind,status,stage,progress_stage,progress_current,progress_total,target_release_id,previous_release_id,previous_healthy,target_replicas,purge_data,failure_reason,error_code,message,request_metadata,created_at,updated_at,started_at,finished_at`
+const operationCols = `id,service_id,project_id,environment_id,kind,status,stage,progress_stage,progress_current,progress_total,target_release_id,previous_release_id,previous_healthy,target_replicas,purge_data,rollback_of,failure_reason,error_code,message,request_metadata,created_at,updated_at,started_at,finished_at`
 
 type operationScanner interface {
 	Scan(...any) error
@@ -18,10 +18,10 @@ type operationScanner interface {
 
 func (s *SQLiteStore) CreateOperation(ctx context.Context, op *Operation) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
 		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
-		op.TargetReplicas, boolToInt(op.PurgeData), op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
+		op.TargetReplicas, boolToInt(op.PurgeData), op.RollbackOf, op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
 		op.CreatedAt, op.UpdatedAt, op.StartedAt, op.FinishedAt)
 	return wrapConflict(err, "operation already exists")
 }
@@ -37,10 +37,10 @@ func (s *SQLiteStore) CreateOperationWithEvent(ctx context.Context, op *Operatio
 		}
 	}()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
 		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
-		op.TargetReplicas, boolToInt(op.PurgeData), op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
+		op.TargetReplicas, boolToInt(op.PurgeData), op.RollbackOf, op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
 		op.CreatedAt, op.UpdatedAt, op.StartedAt, op.FinishedAt); err != nil {
 		return wrapConflict(err, "operation already exists")
 	}
@@ -73,10 +73,10 @@ func (s *SQLiteStore) CreateOperationWithEvent(ctx context.Context, op *Operatio
 
 func (s *SQLiteStore) UpdateOperation(ctx context.Context, op *Operation) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE operations SET service_id=?,project_id=?,environment_id=?,kind=?,status=?,stage=?,progress_stage=?,progress_current=?,progress_total=?,target_release_id=?,previous_release_id=?,previous_healthy=?,target_replicas=?,purge_data=?,failure_reason=?,error_code=?,message=?,request_metadata=?,updated_at=?,started_at=?,finished_at=? WHERE id=?`,
+		`UPDATE operations SET service_id=?,project_id=?,environment_id=?,kind=?,status=?,stage=?,progress_stage=?,progress_current=?,progress_total=?,target_release_id=?,previous_release_id=?,previous_healthy=?,target_replicas=?,purge_data=?,rollback_of=?,failure_reason=?,error_code=?,message=?,request_metadata=?,updated_at=?,started_at=?,finished_at=? WHERE id=?`,
 		op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
 		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
-		op.TargetReplicas, boolToInt(op.PurgeData), op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
+		op.TargetReplicas, boolToInt(op.PurgeData), op.RollbackOf, op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
 		op.UpdatedAt, op.StartedAt, op.FinishedAt, op.ID)
 	if err != nil {
 		return err
@@ -94,11 +94,11 @@ func (s *SQLiteStore) UpdateOperation(ctx context.Context, op *Operation) error 
 func scanOperation(sc operationScanner) (*Operation, error) {
 	var op Operation
 	var prevHealthy, purge int
-	var targetRel, prevRel, failure, errCode, message, metadata, status, stage, progressStage sql.NullString
+	var targetRel, prevRel, rollbackOf, failure, errCode, message, metadata, status, stage, progressStage sql.NullString
 	var started, finished sql.NullTime
 	err := sc.Scan(&op.ID, &op.ServiceID, &op.ProjectID, &op.EnvironmentID, &op.Kind, &status, &stage,
 		&progressStage, &op.Progress.Current, &op.Progress.Total, &targetRel, &prevRel, &prevHealthy,
-		&op.TargetReplicas, &purge, &failure, &errCode, &message, &metadata, &op.CreatedAt, &op.UpdatedAt,
+		&op.TargetReplicas, &purge, &rollbackOf, &failure, &errCode, &message, &metadata, &op.CreatedAt, &op.UpdatedAt,
 		&started, &finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -115,6 +115,7 @@ func scanOperation(sc operationScanner) (*Operation, error) {
 	}
 	op.TargetReleaseID = ReleaseID(targetRel.String)
 	op.PreviousReleaseID = ReleaseID(prevRel.String)
+	op.RollbackOf = ReleaseID(rollbackOf.String)
 	op.PreviousHealthy = prevHealthy != 0
 	op.PurgeData = purge != 0
 	op.Failure = lifecycle.FailureReason(failure.String)

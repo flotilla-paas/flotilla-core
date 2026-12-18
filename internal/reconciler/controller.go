@@ -497,9 +497,9 @@ type UpdateSpecInput struct {
 
 func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.ServiceID, in UpdateSpecInput) (*store.Service, error) {
 	unlock := c.lockService(serviceID)
-	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if in.Image != nil {
@@ -524,11 +524,25 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 		sv.HealthPath = *in.HealthPath
 	}
 	if err := validateServiceFields(sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.ContainerPort, sv.HealthPath, sv.Replicas); err != nil {
+		unlock()
 		return nil, err
 	}
 	if err := c.st.UpdateService(ctx, sv); err != nil {
+		unlock()
 		return nil, err
 	}
+	if sv.ActiveReleaseID != "" {
+		op, oerr := c.startRestartLocked(ctx, sv)
+		unlock()
+		if oerr != nil {
+			return nil, oerr
+		}
+		if werr := c.waitConfigOperation(op); werr != nil {
+			return nil, werr
+		}
+		return c.st.GetService(ctx, serviceID)
+	}
+	unlock()
 	return sv, nil
 }
 
@@ -582,9 +596,34 @@ func (c *Controller) hostnames(ctx context.Context, serviceID store.ServiceID) (
 }
 
 func (c *Controller) SetEnv(ctx context.Context, serviceID store.ServiceID, key, value string, secret bool) error {
+	return c.SetEnvValues(ctx, serviceID, []EnvValue{{Key: key, Value: value, Secret: secret}})
+}
+
+type EnvValue struct {
+	Key    string
+	Value  string
+	Secret bool
+}
+
+func (c *Controller) SetEnvValues(ctx context.Context, serviceID store.ServiceID, entries []EnvValue) error {
 	unlock := c.lockService(serviceID)
-	defer unlock()
-	return c.setEnvLocked(ctx, serviceID, key, value, secret)
+	for _, entry := range entries {
+		if err := c.setEnvLocked(ctx, serviceID, entry.Key, entry.Value, entry.Secret); err != nil {
+			unlock()
+			return err
+		}
+	}
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
+		unlock()
+		return err
+	}
+	op, err := c.startRestartLocked(ctx, sv)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return c.waitConfigOperation(op)
 }
 
 func (c *Controller) setEnvLocked(ctx context.Context, sid store.ServiceID, key, value string, secret bool) error {
@@ -610,17 +649,25 @@ func (c *Controller) setEnvLocked(ctx context.Context, sid store.ServiceID, key,
 
 func (c *Controller) DeleteEnv(ctx context.Context, sid store.ServiceID, key string, restart bool) error {
 	unlock := c.lockService(sid)
-	defer unlock()
 	if _, err := c.st.GetService(ctx, sid); err != nil {
+		unlock()
 		return err
 	}
 	if err := c.st.DeleteEnvVar(ctx, sid, key); err != nil {
+		unlock()
 		return err
 	}
-	if restart {
-		return c.restartForConfigLocked(ctx, sid)
+	sv, err := c.st.GetService(ctx, sid)
+	if err != nil {
+		unlock()
+		return err
 	}
-	return nil
+	op, err := c.startRestartLocked(ctx, sv)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return c.waitConfigOperation(op)
 }
 
 func (c *Controller) envMap(ctx context.Context, serviceID store.ServiceID) (map[string]string, error) {
@@ -671,26 +718,229 @@ func (c *Controller) sealedEnvSnapshot(ctx context.Context, serviceID store.Serv
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(m)
+	return c.sealJSON(m)
+}
+
+func (c *Controller) sealJSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
 	return c.sealer.Seal(string(raw))
 }
 
+func (c *Controller) openJSON(snap string, v any) error {
+	if snap == "" {
+		return nil
+	}
+	pt, err := c.sealer.Open(snap)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(pt), v)
+}
+
 func (c *Controller) envFromSnapshot(snap string) (map[string]string, error) {
 	if snap == "" {
 		return map[string]string{}, nil
 	}
-	pt, err := c.sealer.Open(snap)
-	if err != nil {
-		return nil, err
-	}
 	m := map[string]string{}
-	if err := json.Unmarshal([]byte(pt), &m); err != nil {
+	if err := c.openJSON(snap, &m); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+type snapshotAttachment struct {
+	ID         store.AttachmentID `json:"id,omitempty"`
+	ProviderID store.ServiceID    `json:"provider_id"`
+	EnvKey     string             `json:"env_key"`
+	Value      string             `json:"value"`
+}
+
+func (c *Controller) snapshotAttachments(ctx context.Context, sv *store.Service) (string, []store.ReleaseAttachment, error) {
+	atts, err := c.st.ListAttachments(ctx, sv.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	snaps := make([]snapshotAttachment, 0, len(atts))
+	meta := make([]store.ReleaseAttachment, 0, len(atts))
+	for _, a := range atts {
+		provider, err := c.st.GetService(ctx, a.ProviderID)
+		if err != nil {
+			return "", nil, fmt.Errorf("attachment %s provider: %w", a.ID, err)
+		}
+		if provider.EnvironmentID != sv.EnvironmentID {
+			return "", nil, fmt.Errorf("%w: attachment %s crosses environments", ErrValidation, a.ID)
+		}
+		conn, err := c.connectionString(ctx, provider)
+		if err != nil {
+			return "", nil, fmt.Errorf("attachment %s connection string: %w", a.ID, err)
+		}
+		snaps = append(snaps, snapshotAttachment{ID: a.ID, ProviderID: a.ProviderID, EnvKey: a.EnvKey, Value: conn})
+		meta = append(meta, store.ReleaseAttachment{ID: a.ID, ProviderID: a.ProviderID, EnvKey: a.EnvKey})
+	}
+	sealed, err := c.sealJSON(snaps)
+	if err != nil {
+		return "", nil, err
+	}
+	return sealed, meta, nil
+}
+
+func (c *Controller) attachmentSnapshotList(rel *store.Release) ([]snapshotAttachment, error) {
+	var snaps []snapshotAttachment
+	if rel.AttachmentsSnapshot == "" {
+		return nil, nil
+	}
+	if err := c.openJSON(rel.AttachmentsSnapshot, &snaps); err != nil {
+		return nil, err
+	}
+	return snaps, nil
+}
+
+func (c *Controller) applySnapshotAttachments(ctx context.Context, sv *store.Service, rel *store.Release, env map[string]string) error {
+	if rel.AttachmentsSnapshot == "" {
+		return c.applyAttachments(ctx, sv, env)
+	}
+	snaps, err := c.attachmentSnapshotList(rel)
+	if err != nil {
+		return err
+	}
+	for _, a := range snaps {
+		env[a.EnvKey] = a.Value
+	}
+	return nil
+}
+
+func (c *Controller) resolveImageDigest(ctx context.Context, rel *store.Release) {
+	if rel.ImageDigest != "" || rel.Source != store.SourceImage || rel.Image == "" || c.be == nil {
+		return
+	}
+	type imageDigester interface {
+		ImageDigest(context.Context, string) (string, error)
+	}
+	if resolver, ok := c.be.(imageDigester); ok {
+		if digest, err := resolver.ImageDigest(ctx, rel.Image); err == nil {
+			rel.ImageDigest = digest
+		}
+	}
+}
+
+func (c *Controller) captureReleaseSnapshot(ctx context.Context, sv *store.Service, rel *store.Release) error {
+	rel.RepoURL = sv.RepoURL
+	rel.GitRef = sv.GitRef
+	rel.BuildPath = sv.BuildPath
+	rel.StartCmd = sv.StartCmd
+	rel.ContainerPort = sv.ContainerPort
+	rel.HealthPath = sv.HealthPath
+	rel.Replicas = sv.Replicas
+	rel.Engine = sv.Engine
+	if rel.Source == "" {
+		rel.Source = sv.Source
+	}
+	if rel.Image == "" {
+		rel.Image = sv.Image
+	}
+	sealedEnv, err := c.sealedEnvSnapshot(ctx, sv.ID)
+	if err != nil {
+		return err
+	}
+	sealedAtts, meta, err := c.snapshotAttachments(ctx, sv)
+	if err != nil {
+		return err
+	}
+	rel.EnvSnapshot = sealedEnv
+	rel.AttachmentsSnapshot = sealedAtts
+	rel.Attachments = meta
+	c.resolveImageDigest(ctx, rel)
+	return nil
+}
+
+func (c *Controller) copyRelease(base *store.Release) *store.Release {
+	next := *base
+	next.ID = store.ReleaseID(NewID("rel"))
+	next.Status = store.ReleaseBuilt
+	next.Message = ""
+	next.RollbackOf = ""
+	next.CreatedAt = time.Now().UTC()
+	if base.Attachments != nil {
+		next.Attachments = append([]store.ReleaseAttachment(nil), base.Attachments...)
+	}
+	return &next
+}
+
+func (c *Controller) prepareConfigRelease(ctx context.Context, sv *store.Service, base *store.Release) (*store.Release, error) {
+	rel := &store.Release{
+		ID:          store.ReleaseID(NewID("rel")),
+		ServiceID:   sv.ID,
+		Image:       base.Image,
+		ImageDigest: base.ImageDigest,
+		Source:      base.Source,
+		GitCommit:   base.GitCommit,
+		Status:      store.ReleaseBuilt,
+		CreatedAt:   time.Now().UTC(),
+	}
+	if sv.Source == store.SourceImage && sv.Image != "" {
+		if sv.Image != base.Image {
+			rel.ImageDigest = ""
+		}
+		rel.Image = sv.Image
+		rel.Source = store.SourceImage
+	}
+	if err := c.captureReleaseSnapshot(ctx, sv, rel); err != nil {
+		return nil, err
+	}
+	return rel, nil
+}
+
+func (c *Controller) startRestartLocked(ctx context.Context, sv *store.Service) (*store.Operation, error) {
+	if sv.ActiveReleaseID == "" {
+		return nil, nil
+	}
+	base, err := c.st.GetRelease(ctx, sv.ActiveReleaseID)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := c.prepareConfigRelease(ctx, sv, base)
+	if err != nil {
+		return nil, err
+	}
+	state, err := c.lifecycleState(ctx, sv, nil)
+	if err != nil {
+		return nil, err
+	}
+	opID := lifecycle.OperationID(NewID("op"))
+	event := lifecycle.Event{
+		Kind:        lifecycle.EventRestart,
+		OperationID: opID,
+		Stage:       lifecycle.StageQueued,
+		Release:     lifecycle.ReleaseID(rel.ID),
+		Replicas:    sv.Replicas,
+	}
+	next, _, err := lifecycle.Transition(state, event)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.st.CreateRelease(ctx, rel); err != nil {
+		return nil, err
+	}
+	op, err := c.createOperationFromState(ctx, sv, next.Operation, OperationOptions{}, lifecycle.EventRestart, "config change queued")
+	if err != nil {
+		return nil, err
+	}
+	if err := c.st.SetDesiredRelease(ctx, sv, rel); err != nil {
+		c.Logf("set desired release %s failed: %v", rel.ID, err)
+	}
+	go c.executeOperation(op.ID)
+	return op, nil
+}
+
+func (c *Controller) waitConfigOperation(op *store.Operation) error {
+	if op == nil {
+		return nil
+	}
+	_, err := c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *store.Release, env map[string]string) (backend.Intent, error) {
@@ -709,9 +959,29 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 	if err != nil {
 		return backend.Intent{}, err
 	}
+	startCmd := sv.StartCmd
+	if rel.StartCmd != "" || rel.ContainerPort > 0 {
+		startCmd = rel.StartCmd
+	}
+	port := sv.ContainerPort
+	if rel.ContainerPort > 0 {
+		port = rel.ContainerPort
+	}
+	healthPath := sv.HealthPath
+	if rel.HealthPath != "" {
+		healthPath = rel.HealthPath
+	}
+	replicas := sv.Replicas
+	if rel.Replicas > 0 {
+		replicas = rel.Replicas
+	}
+	image := rel.Image
+	if image == "" {
+		image = sv.Image
+	}
 	var cmd []string
-	if sv.StartCmd != "" && sv.Source == store.SourceImage {
-		cmd = []string{"sh", "-c", sv.StartCmd}
+	if startCmd != "" && rel.Source == store.SourceImage {
+		cmd = []string{"sh", "-c", startCmd}
 	}
 	return backend.Intent{
 		ServiceID:       sv.ID,
@@ -721,12 +991,13 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 		ProjectSlug:     p.Slug,
 		EnvironmentSlug: environment.Slug,
 		ReleaseID:       rel.ID,
-		Image:           rel.Image,
-		Replicas:        sv.Replicas,
+		Image:           image,
+		ImageDigest:     rel.ImageDigest,
+		Replicas:        replicas,
 		Env:             env,
 		Network:         environment.Network,
-		ContainerPort:   sv.ContainerPort,
-		HealthPath:      sv.HealthPath,
+		ContainerPort:   port,
+		HealthPath:      healthPath,
 		Command:         cmd,
 		Hostnames:       hosts,
 	}, nil
@@ -742,7 +1013,7 @@ func (c *Controller) convergeRelease(ctx context.Context, sv *store.Service, rel
 	for k, v := range env {
 		envCopy[k] = v
 	}
-	if err := c.applyAttachments(ctx, sv, envCopy); err != nil {
+	if err := c.applySnapshotAttachments(ctx, sv, rel, envCopy); err != nil {
 		return backend.ServiceState{}, err
 	}
 	intent, err := c.buildIntent(ctx, sv, rel, envCopy)
@@ -756,9 +1027,15 @@ func (c *Controller) reconcileService(ctx context.Context, sv *store.Service, re
 	if rel.Status == store.ReleaseFailed || rel.Status == store.ReleasePending || rel.Status == store.ReleaseBuilding {
 		return fmt.Errorf("%w: release %s is not deployable", ErrValidation, rel.ID)
 	}
-	env, err := c.envMap(ctx, sv.ID)
+	env, err := c.envFromSnapshot(rel.EnvSnapshot)
 	if err != nil {
 		return err
+	}
+	if rel.EnvSnapshot == "" {
+		env, err = c.envMap(ctx, sv.ID)
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := c.convergeRelease(ctx, sv, rel, env); err != nil {
 		return err
@@ -858,30 +1135,36 @@ func orDef(v, d string) string {
 
 func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, providerID store.ServiceID, envKey string) error {
 	unlock := c.lockService(serviceID)
-	defer unlock()
 	if serviceID == providerID {
+		unlock()
 		return fmt.Errorf("%w: service cannot attach to itself", ErrValidation)
 	}
 	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
+		unlock()
 		return fmt.Errorf("service: %w", err)
 	}
 	provider, err := c.st.GetService(ctx, providerID)
 	if err != nil {
+		unlock()
 		return fmt.Errorf("provider: %w", err)
 	}
 	if sv.EnvironmentID != provider.EnvironmentID {
+		unlock()
 		return fmt.Errorf("%w: attachment must stay within an environment", ErrValidation)
 	}
 	if strings.TrimSpace(envKey) == "" || strings.ContainsAny(envKey, "= \t\r\n") {
+		unlock()
 		return fmt.Errorf("%w: invalid env_key", ErrValidation)
 	}
 	existing, err := c.st.ListAttachments(ctx, serviceID)
 	if err != nil {
+		unlock()
 		return err
 	}
 	for _, a := range existing {
 		if a.ProviderID == providerID && a.EnvKey == envKey {
+			unlock()
 			return fmt.Errorf("%w: attachment already exists", ErrValidation)
 		}
 	}
@@ -892,19 +1175,27 @@ func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, prov
 		EnvKey:     envKey,
 		CreatedAt:  time.Now().UTC(),
 	}); err != nil {
+		unlock()
 		return err
 	}
-	return c.restartIfDeployedLocked(ctx, serviceID)
+	op, err := c.startRestartLocked(ctx, sv)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return c.waitConfigOperation(op)
 }
 
 func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.AttachmentID) error {
 	unlock := c.lockService(sid)
-	defer unlock()
-	if _, err := c.st.GetService(ctx, sid); err != nil {
+	sv, err := c.st.GetService(ctx, sid)
+	if err != nil {
+		unlock()
 		return err
 	}
 	atts, err := c.st.ListAttachments(ctx, sid)
 	if err != nil {
+		unlock()
 		return err
 	}
 	found := false
@@ -915,12 +1206,19 @@ func (c *Controller) Detach(ctx context.Context, sid store.ServiceID, aid store.
 		}
 	}
 	if !found {
+		unlock()
 		return store.ErrNotFound
 	}
 	if err := c.st.DeleteAttachment(ctx, aid); err != nil {
+		unlock()
 		return err
 	}
-	return c.restartIfDeployedLocked(ctx, sid)
+	op, err := c.startRestartLocked(ctx, sv)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return c.waitConfigOperation(op)
 }
 
 func (c *Controller) ListAttachments(ctx context.Context, sid store.ServiceID) ([]*store.Attachment, error) {
@@ -939,50 +1237,17 @@ func (c *Controller) ListAttachments(ctx context.Context, sid store.ServiceID) (
 
 func (c *Controller) RestartForConfig(ctx context.Context, serviceID store.ServiceID) error {
 	unlock := c.lockService(serviceID)
-	defer unlock()
-	return c.restartForConfigLocked(ctx, serviceID)
-}
-
-func (c *Controller) restartIfDeployedLocked(ctx context.Context, sid store.ServiceID) error {
-	sv, err := c.st.GetService(ctx, sid)
+	sv, err := c.st.GetService(ctx, serviceID)
+	if err != nil {
+		unlock()
+		return err
+	}
+	op, err := c.startRestartLocked(ctx, sv)
+	unlock()
 	if err != nil {
 		return err
 	}
-	if sv.DesiredReleaseID == "" && sv.ActiveReleaseID == "" {
-		return nil
-	}
-	return c.restartForConfigLocked(ctx, sid)
-}
-
-func (c *Controller) restartForConfigLocked(ctx context.Context, sid store.ServiceID) error {
-	sv, err := c.st.GetService(ctx, sid)
-	if err != nil {
-		return err
-	}
-	var rel *store.Release
-	for _, rid := range []store.ReleaseID{sv.DesiredReleaseID, sv.ActiveReleaseID} {
-		if rid == "" {
-			continue
-		}
-		candidate, rerr := c.st.GetRelease(ctx, rid)
-		if rerr != nil {
-			return rerr
-		}
-		if candidate.Status != store.ReleaseFailed && candidate.Status != store.ReleasePending && candidate.Status != store.ReleaseBuilding {
-			rel = candidate
-			break
-		}
-	}
-	if rel == nil {
-		return nil
-	}
-	c.event(ctx, sid, rel.ID, "restart", "started", "config change")
-	if err := c.reconcileService(ctx, sv, rel); err != nil {
-		c.event(ctx, sid, rel.ID, "restart", "failed", err.Error())
-		return err
-	}
-	c.event(ctx, sid, rel.ID, "restart", "succeeded", "config applied")
-	return nil
+	return c.waitConfigOperation(op)
 }
 
 func (c *Controller) Scale(ctx context.Context, serviceID store.ServiceID, replicas int) error {
@@ -1040,6 +1305,60 @@ func (c *Controller) envVarsFromSnapshot(ctx context.Context, sid store.ServiceI
 	return vars, nil
 }
 
+func (c *Controller) commitReleaseSnapshot(ctx context.Context, sv *store.Service, rel *store.Release) error {
+	vars, err := c.envVarsFromSnapshot(ctx, sv.ID, rel.EnvSnapshot)
+	if err != nil {
+		return err
+	}
+	if rel.AttachmentsSnapshot == "" {
+		return c.st.CommitRollback(ctx, sv, rel, vars)
+	}
+	snaps, err := c.attachmentSnapshotList(rel)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	atts := make([]*store.Attachment, 0, len(snaps))
+	for _, snap := range snaps {
+		attID := snap.ID
+		if attID == "" {
+			attID = store.AttachmentID(NewID("att"))
+		}
+		atts = append(atts, &store.Attachment{
+			ID:         attID,
+			ServiceID:  sv.ID,
+			ProviderID: snap.ProviderID,
+			EnvKey:     snap.EnvKey,
+			CreatedAt:  now,
+		})
+	}
+	type snapshotRollbackStore interface {
+		CommitRollbackSnapshot(context.Context, *store.Service, *store.Release, []*store.EnvVar, []*store.Attachment) error
+	}
+	if snapshotStore, ok := c.st.(snapshotRollbackStore); ok {
+		return snapshotStore.CommitRollbackSnapshot(ctx, sv, rel, vars, atts)
+	}
+	return c.st.CommitRollback(ctx, sv, rel, vars)
+}
+
+func (c *Controller) markReleaseInactive(ctx context.Context, id store.ReleaseID, message string) {
+	if id == "" {
+		return
+	}
+	rel, err := c.st.GetRelease(ctx, id)
+	if err != nil {
+		return
+	}
+	if rel.Status == store.ReleaseActive {
+		return
+	}
+	rel.Status = store.ReleaseInactive
+	rel.Message = message
+	if err := c.st.UpdateRelease(ctx, rel); err != nil {
+		c.logf("mark release %s inactive: %v", id, err)
+	}
+}
+
 func (c *Controller) ResolveIntent(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) (backend.Intent, error) {
 	sv, err := c.st.GetService(ctx, serviceID)
 	if err != nil {
@@ -1059,7 +1378,13 @@ func (c *Controller) ResolveIntent(ctx context.Context, serviceID store.ServiceI
 	if err != nil {
 		return backend.Intent{}, err
 	}
-	if err := c.applyAttachments(ctx, sv, env); err != nil {
+	if rel.EnvSnapshot == "" {
+		env, err = c.envMap(ctx, sv.ID)
+		if err != nil {
+			return backend.Intent{}, err
+		}
+	}
+	if err := c.applySnapshotAttachments(ctx, sv, rel, env); err != nil {
 		return backend.Intent{}, err
 	}
 	return c.buildIntent(ctx, sv, rel, env)
