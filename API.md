@@ -33,14 +33,15 @@ Conventions:
 ## Auth
 
 All `/api/v1` routes require authentication except `/health`, `/version`, `/auth/login`,
-first-run `/setup` while no admin exists, and future public `/webhooks/git/{service}` routes.
+and first-run `/setup` while no admin exists.
 Send either the `flotilla_session` cookie from login or `Authorization: Bearer <token>`. Cookie-authenticated
 mutations also require an allowlisted `Origin` plus `X-CSRF-Token` from the session endpoint;
 Bearer requests are exempt from CSRF.
 
-On first start, when no admin exists, `flotillad` prints a one-time setup token. It is stored
-hashed with an expiry and can be consumed once. After an admin exists, `/setup` is no longer
-public: unauthenticated requests return `401`, and authenticated calls return `409`.
+On first start, when no admin exists, `flotillad` prints a one-time setup token when attached
+to a terminal, or writes it to `$FLOTILLA_ROOT/data/setup-token` with mode `0600`. It is
+stored hashed with an expiry and can be consumed once. After an admin exists, `/setup` is no
+longer public: unauthenticated requests return `401`, and authenticated calls return `409`.
 
 | Method | Path | Body | Description |
 |---|---|---|---|
@@ -61,8 +62,8 @@ track last use.
 
 Sessions expire after 7 days idle and 30 days absolute. The cookie is
 `HttpOnly; Secure; SameSite=Lax`, scoped to the configured cookie domain. Local password
-reset is `flotillad reset-password <new-password>` (or `FLOTILLA_RESET_PASSWORD`) and revokes
-all sessions and tokens. Login, setup, and failed Bearer-token attempts are rate-limited; the
+reset is `flotillad reset-password` with the new password from `FLOTILLA_RESET_PASSWORD` or
+stdin, and revokes all sessions and tokens. Admin passwords must be at least 8 characters. Login, setup, and failed Bearer-token attempts are rate-limited; the
 limit returns `429` with the standard error envelope. Forwarded client-IP headers are used for
 rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`.
 

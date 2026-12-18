@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,7 +30,7 @@ func main() {
 			runResetPassword(os.Args[2:])
 			return
 		case "help", "--help", "-h":
-			log.Print("usage: flotillad [reset-password <new-password>]")
+			log.Print("usage: flotillad [reset-password] (read new password from FLOTILLA_RESET_PASSWORD or stdin)")
 			return
 		}
 	}
@@ -55,8 +58,10 @@ func main() {
 		if err != nil {
 			logger.Fatalf("create setup token: %v", err)
 		}
-		logf("no admin configured; one-time setup token: %s", token)
+		writeSetupToken(cfg.Root, token, logf)
 		logf("complete first-run setup with POST /api/v1/setup")
+	} else if err := os.Remove(filepath.Join(cfg.Root, "data", "setup-token")); err != nil && !os.IsNotExist(err) {
+		logf("remove stale setup token: %v", err)
 	}
 
 	sealer, err := crypto.LoadOrCreateSealer(cfg.KeyPath)
@@ -132,8 +137,29 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
 	ac.TrustedProxies = cfg.TrustedProxies
-	ac.SecureCookies = true
 	return ac
+}
+
+func writeSetupToken(root, token string, logf func(string, ...any)) {
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		logf("create state directory for setup token: %v", err)
+		return
+	}
+	path := filepath.Join(dir, "setup-token")
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		logf("write setup token: %v", err)
+		return
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		logf("chmod setup token: %v", err)
+		return
+	}
+	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		logf("no admin configured; one-time setup token: %s", token)
+		return
+	}
+	logf("no admin configured; one-time setup token written to %s (mode 0600)", path)
 }
 
 func runResetPassword(args []string) {
@@ -149,11 +175,17 @@ func runResetPassword(args []string) {
 		}
 	}()
 	password := os.Getenv("FLOTILLA_RESET_PASSWORD")
-	if len(args) > 0 && args[0] != "" {
-		password = args[0]
+	if password == "" {
+		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
+			data, rerr := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+			if rerr != nil {
+				logger.Fatalf("read password: %v", rerr)
+			}
+			password = strings.TrimSpace(string(data))
+		}
 	}
 	if password == "" {
-		logger.Fatal("usage: flotillad reset-password <new-password> (or set FLOTILLA_RESET_PASSWORD)")
+		logger.Fatal("usage: set FLOTILLA_RESET_PASSWORD or pipe the new password to flotillad reset-password on stdin")
 	}
 	svc := auth.New(st, makeAuthConfig(cfg))
 	if err := svc.ResetPassword(context.Background(), password); err != nil {

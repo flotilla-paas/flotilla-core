@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+func (s *SQLiteStore) execAffected(ctx context.Context, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *SQLiteStore) GetAdmin(ctx context.Context) (*Admin, error) {
 	var a Admin
 	err := s.db.QueryRowContext(ctx,
@@ -146,36 +161,13 @@ func (s *SQLiteStore) GetSessionByTokenHash(ctx context.Context, tokenHash strin
 }
 
 func (s *SQLiteStore) TouchSession(ctx context.Context, sessionID SessionID, lastSeen, idleExpires time.Time) error {
-	res, err := s.db.ExecContext(ctx,
+	return s.execAffected(ctx,
 		`UPDATE sessions SET last_seen_at=?,idle_expires_at=? WHERE id=? AND revoked_at IS NULL`,
 		lastSeen, idleExpires, sessionID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (s *SQLiteStore) RevokeSession(ctx context.Context, sessionID SessionID, now time.Time) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, sessionID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.execAffected(ctx, `UPDATE sessions SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, sessionID)
 }
 
 func (s *SQLiteStore) RevokeAllSessions(ctx context.Context, adminID AdminID, now time.Time) error {
@@ -252,33 +244,9 @@ func scanAPIToken(sc interface{ Scan(...any) error }) (*APIToken, error) {
 }
 
 func (s *SQLiteStore) TouchAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.execAffected(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
 }
 
 func (s *SQLiteStore) RevokeAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.execAffected(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
 }

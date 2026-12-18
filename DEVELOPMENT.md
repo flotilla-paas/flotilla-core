@@ -93,7 +93,7 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login redirect and CORS origin |
 | `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
 | `FLOTILLA_TRUSTED_PROXIES` | unset | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys |
-| `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`) |
+| `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`/`yes`/`on`; alias `FLOTILLA_LOCAL_TEST_MODE`) |
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
 key — **back this up; losing it makes sealed secrets unrecoverable**), `flotillad.log`.
@@ -292,9 +292,9 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
   and first-run setup while no admin exists. Once an admin exists, `/setup` is no longer
   public: unauthenticated calls receive `401` and authenticated calls return `409`. Future
   webhook routes must be added explicitly to the public route list when implemented. Use the
-  one-time setup token printed on first start, then
-  a session cookie or Bearer API token. The default listener still binds to localhost; put
-  TLS in front before exposing it publicly.
+  one-time setup token printed on a terminal or read from `$FLOTILLA_ROOT/data/setup-token`
+  on first start, then a session cookie or Bearer API token. The default listener still binds
+  to localhost; put TLS in front before exposing it publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.
 - `nginx` reload is global; concurrent deploys to many services serialize on the reload.
 - **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if

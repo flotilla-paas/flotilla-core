@@ -115,7 +115,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) reserveAttempt(key string) error {
-	if !s.auth.BeginAttempt(key) {
+	if !s.auth.ConsumeAttempt(key) {
 		return auth.ErrRateLimited
 	}
 	return nil
@@ -193,16 +193,20 @@ func csrfMatches(got, want string) bool {
 
 func (s *Server) clientKey(r *http.Request) string {
 	remote := hostOnly(r.RemoteAddr)
-	if !trustedProxy(remote, s.auth.Config().TrustedProxies) {
+	proxies := s.auth.Config().TrustedProxies
+	if !trustedProxy(remote, proxies) {
 		return remote
 	}
-	if host := clientIP(r.Header.Get("X-Real-IP")); host != "" {
+	chain := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(chain) - 1; i >= 0; i-- {
+		host := clientIP(chain[i])
+		if host == "" || trustedProxy(host, proxies) {
+			continue
+		}
 		return host
 	}
-	for _, raw := range strings.Split(r.Header.Get("X-Forwarded-For"), ",") {
-		if host := clientIP(raw); host != "" {
-			return host
-		}
+	if host := clientIP(r.Header.Get("X-Real-IP")); host != "" && !trustedProxy(host, proxies) {
+		return host
 	}
 	return remote
 }
@@ -294,7 +298,7 @@ func (s *Server) sessionCookie(value string, maxAge int, expires time.Time) *htt
 		Path:     "/",
 		Domain:   cfg.CookieDomain,
 		HttpOnly: true,
-		Secure:   cfg.SecureCookies,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 		Expires:  expires,
@@ -516,7 +520,7 @@ func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 		response := authErrorFor(err)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(response.status)
-		if _, writeErr := fmt.Fprintln(w, response.message); writeErr != nil {
+		if _, err := fmt.Fprintln(w, response.message); err != nil {
 			return
 		}
 		return

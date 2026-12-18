@@ -28,7 +28,6 @@ type Config struct {
 	ConsoleOrigin      string
 	AllowedOrigins     []string
 	TrustedProxies     []string
-	SecureCookies      bool
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
 	SetupTokenTTL      time.Duration
@@ -41,7 +40,6 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		CookieName:         "flotilla_session",
-		SecureCookies:      true,
 		SessionIdleTTL:     7 * 24 * time.Hour,
 		SessionAbsoluteTTL: 30 * 24 * time.Hour,
 		SetupTokenTTL:      24 * time.Hour,
@@ -90,7 +88,6 @@ func New(st store.Store, cfg Config) *Service {
 	if cfg.RateLimitMax == 0 {
 		cfg.RateLimitMax = 10
 	}
-	cfg.SecureCookies = true
 	if cfg.AdminUsername == "" {
 		cfg.AdminUsername = "admin"
 	}
@@ -105,11 +102,20 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
+const minPasswordLen = 8
+
+func validatePassword(password string) error {
+	if len(password) < minPasswordLen {
+		return ErrValidation
+	}
+	return nil
+}
+
 func (s *Service) Now() time.Time {
 	return s.now().UTC()
 }
 
-func (s *Service) BeginAttempt(key string) bool {
+func (s *Service) ConsumeAttempt(key string) bool {
 	return s.limiter.attempt(key)
 }
 
@@ -166,10 +172,10 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (*st
 	if exists {
 		return nil, ErrSetupComplete
 	}
-	if password == "" {
-		return nil, ErrValidation
+	if err := validatePassword(password); err != nil {
+		return nil, err
 	}
-	admin, err := s.newAdmin(username, password, s.Now())
+	admin, err := s.newAdmin(ctx, username, password, s.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +189,11 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (*st
 }
 
 func (s *Service) Setup(ctx context.Context, setupToken, username, password string) (*store.Admin, error) {
-	if setupToken == "" || password == "" {
+	if setupToken == "" {
 		return nil, ErrValidation
+	}
+	if err := validatePassword(password); err != nil {
+		return nil, err
 	}
 	now := s.Now()
 	tokenHash := hashToken(setupToken)
@@ -195,7 +204,7 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 	if !valid {
 		return nil, ErrUnauthenticated
 	}
-	admin, err := s.newAdmin(username, password, now)
+	admin, err := s.newAdmin(ctx, username, password, now)
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +217,11 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 	return admin, nil
 }
 
-func (s *Service) newAdmin(username, password string, now time.Time) (*store.Admin, error) {
+func (s *Service) newAdmin(ctx context.Context, username, password string, now time.Time) (*store.Admin, error) {
 	if strings.TrimSpace(username) == "" {
 		username = s.cfg.AdminUsername
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashPasswordContext(ctx, password)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +246,7 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 	if username != "" && !strings.EqualFold(username, admin.Username) {
 		return nil, ErrInvalidCredentials
 	}
-	ok, err := VerifyPassword(admin.PasswordHash, password)
+	ok, err := VerifyPasswordContext(ctx, admin.PasswordHash, password)
 	if err != nil || !ok {
 		return nil, ErrInvalidCredentials
 	}
@@ -280,26 +289,27 @@ func (s *Service) Authenticate(ctx context.Context, sessionToken, bearerToken st
 	return nil, ErrUnauthenticated
 }
 
+func authLookupError(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrUnauthenticated
+	}
+	return err
+}
+
 func (s *Service) AuthenticateSession(ctx context.Context, token string, now time.Time) (*Principal, error) {
 	if token == "" {
 		return nil, ErrUnauthenticated
 	}
 	session, err := s.st.GetSessionByTokenHash(ctx, hashToken(token))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnauthenticated
-	}
 	if err != nil {
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	if session.RevokedAt != nil || !now.Before(session.AbsoluteExpiresAt) || !now.Before(session.IdleExpiresAt) {
 		return nil, ErrUnauthenticated
 	}
 	admin, err := s.st.GetAdmin(ctx)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnauthenticated
-	}
 	if err != nil {
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	idle := now.Add(s.cfg.SessionIdleTTL)
 	if idle.After(session.AbsoluteExpiresAt) {
@@ -308,10 +318,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string, now tim
 	session.LastSeenAt = now
 	session.IdleExpiresAt = idle
 	if err := s.st.TouchSession(ctx, session.ID, now, idle); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, ErrUnauthenticated
-		}
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	return &Principal{Admin: admin, Session: session}, nil
 }
@@ -321,27 +328,18 @@ func (s *Service) authenticateAPIToken(ctx context.Context, token string, now ti
 		return nil, ErrUnauthenticated
 	}
 	apiToken, err := s.st.GetAPITokenByTokenHash(ctx, hashToken(token))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnauthenticated
-	}
 	if err != nil {
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	if apiToken.RevokedAt != nil || (apiToken.ExpiresAt != nil && !now.Before(*apiToken.ExpiresAt)) {
 		return nil, ErrUnauthenticated
 	}
 	admin, err := s.st.GetAdmin(ctx)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnauthenticated
-	}
 	if err != nil {
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	if err := s.st.TouchAPIToken(ctx, apiToken.ID, now); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, ErrUnauthenticated
-		}
-		return nil, err
+		return nil, authLookupError(err)
 	}
 	apiToken.LastUsedAt = &now
 	return &Principal{Admin: admin, APIToken: apiToken}, nil
@@ -366,14 +364,17 @@ func (s *Service) ChangePassword(ctx context.Context, principal *Principal, curr
 	if principal == nil || principal.Session == nil || principal.Admin == nil {
 		return ErrForbidden
 	}
-	if currentPassword == "" || newPassword == "" {
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
+	if currentPassword == "" {
 		return ErrValidation
 	}
-	ok, err := VerifyPassword(principal.Admin.PasswordHash, currentPassword)
+	ok, err := VerifyPasswordContext(ctx, principal.Admin.PasswordHash, currentPassword)
 	if err != nil || !ok {
 		return ErrInvalidCredentials
 	}
-	hash, err := HashPassword(newPassword)
+	hash, err := HashPasswordContext(ctx, newPassword)
 	if err != nil {
 		return err
 	}
@@ -381,14 +382,14 @@ func (s *Service) ChangePassword(ctx context.Context, principal *Principal, curr
 }
 
 func (s *Service) ResetPassword(ctx context.Context, newPassword string) error {
-	if newPassword == "" {
-		return ErrValidation
+	if err := validatePassword(newPassword); err != nil {
+		return err
 	}
 	admin, err := s.st.GetAdmin(ctx)
 	if err != nil {
 		return err
 	}
-	hash, err := HashPassword(newPassword)
+	hash, err := HashPasswordContext(ctx, newPassword)
 	if err != nil {
 		return err
 	}

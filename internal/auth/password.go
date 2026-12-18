@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -24,18 +25,31 @@ var ErrInvalidHash = errors.New("invalid password hash")
 
 var argonSlots = make(chan struct{}, 2)
 
-func deriveKey(password string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
-	argonSlots <- struct{}{}
-	defer func() { <-argonSlots }()
-	return argon2.IDKey([]byte(password), salt, time, memory, threads, keyLen)
+var ErrPasswordBusy = errors.New("password hashing busy")
+
+func deriveKey(ctx context.Context, password string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
+	select {
+	case argonSlots <- struct{}{}:
+		defer func() { <-argonSlots }()
+		return argon2.IDKey([]byte(password), salt, time, memory, threads, keyLen), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func HashPassword(password string) (string, error) {
+	return HashPasswordContext(context.Background(), password)
+}
+
+func HashPasswordContext(ctx context.Context, password string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := deriveKey(password, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key, err := deriveKey(ctx, password, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt),
@@ -43,6 +57,10 @@ func HashPassword(password string) (string, error) {
 }
 
 func VerifyPassword(encoded, password string) (bool, error) {
+	return VerifyPasswordContext(context.Background(), encoded, password)
+}
+
+func VerifyPasswordContext(ctx context.Context, encoded, password string) (bool, error) {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, ErrInvalidHash
@@ -78,7 +96,10 @@ func VerifyPassword(encoded, password string) (bool, error) {
 	if err != nil || len(want) == 0 {
 		return false, ErrInvalidHash
 	}
-	got := deriveKey(password, salt, uint32(iterations), uint32(memory), uint8(threads), uint32(len(want)))
+	got, err := deriveKey(ctx, password, salt, uint32(iterations), uint32(memory), uint8(threads), uint32(len(want)))
+	if err != nil {
+		return false, err
+	}
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 

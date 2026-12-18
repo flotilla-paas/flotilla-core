@@ -39,7 +39,7 @@ func Default() Config {
 	if localTest {
 		defaultDomain = "flotilla.test"
 	}
-	publicSuffix := envOr("FLOTILLA_PUBLIC_SUFFIX", envOr("FLOTILLA_PUBLIC_DOMAIN", defaultDomain))
+	publicSuffix := envOr("FLOTILLA_PUBLIC_SUFFIX", defaultDomain)
 	publicDomain := envOr("FLOTILLA_PUBLIC_DOMAIN", publicSuffix)
 	consoleOrigin := envOr("FLOTILLA_CONSOLE_ORIGIN", "https://console."+publicDomain)
 	return Config{
