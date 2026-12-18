@@ -24,6 +24,8 @@ const (
 	codeRateLimited        = "rate_limited"
 
 	maxTokenExpirySeconds = 10 * 365 * 24 * 60 * 60
+
+	proxySecretHeader = "X-Flotilla-Proxy-Secret"
 )
 
 type principalContextKey struct{}
@@ -217,6 +219,12 @@ func (s *Server) clientKey(r *http.Request) string {
 	proxies := s.auth.Config().TrustedProxies
 	if !trustedProxy(remote, proxies) {
 		return remote
+	}
+	if secret := s.auth.Config().TrustedProxySecret; secret != "" {
+		got := r.Header.Get(proxySecretHeader)
+		if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+			return remote
+		}
 	}
 	chain := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
 	for i := len(chain) - 1; i >= 0; i-- {

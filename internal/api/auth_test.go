@@ -352,6 +352,7 @@ func TestDocumentedNginxProxyDeploymentRateLimitsPerClient(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
+	cfg.TrustedProxySecret = "proxy-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
@@ -361,6 +362,7 @@ func TestDocumentedNginxProxyDeploymentRateLimitsPerClient(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.Header.Set("X-Flotilla-Proxy-Secret", "proxy-secret")
 		req.RemoteAddr = remote
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -384,6 +386,7 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
+	cfg.TrustedProxySecret = "proxy-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
@@ -393,6 +396,7 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.Header.Set("X-Flotilla-Proxy-Secret", "proxy-secret")
 		req.RemoteAddr = "127.0.0.1:1234"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -406,6 +410,39 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 	}
 	if code := attempt("198.51.100.10"); code != http.StatusUnauthorized {
 		t.Fatalf("spoof target client blocked status = %d", code)
+	}
+}
+
+func TestLocalClientsCannotBypassRateLimitsWithoutProxySecret(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
+	cfg.TrustedProxySecret = "proxy-secret"
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(forwardedFor, secret string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		if secret != "" {
+			req.Header.Set("X-Flotilla-Proxy-Secret", secret)
+		}
+		req.RemoteAddr = "127.0.0.1:4321"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("203.0.113.1", ""); code != http.StatusUnauthorized {
+		t.Fatalf("local first attempt status = %d", code)
+	}
+	if code := attempt("203.0.113.2", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("local rotated forwarded attempt status = %d", code)
+	}
+	if code := attempt("203.0.113.3", "wrong-secret"); code != http.StatusTooManyRequests {
+		t.Fatalf("local wrong secret attempt status = %d", code)
 	}
 }
 

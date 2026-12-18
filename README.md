@@ -116,7 +116,7 @@ To build and (re)start the control plane from source:
 export PATH=$PATH:/usr/local/go/bin
 cd /path/to/flotilla                      # or set FLOTILLA_ROOT
 go build -o bin/flotillad ./cmd/flotillad
-sudo ./deploy/install.sh                  # builds, installs systemd unit (trusts local nginx) + nginx map
+sudo ./deploy/install.sh                  # builds, installs systemd unit (secret-authenticated local nginx) + nginx map
 # or, if already installed:
 sudo systemctl restart flotillad
 curl -s http://127.0.0.1:8099/api/v1/health
