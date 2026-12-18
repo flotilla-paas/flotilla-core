@@ -2,8 +2,8 @@
 
 Base URL on the control plane: **`http://127.0.0.1:8099/api/v1`**. This document covers the
 v1 foundation (projects, environments, services, runtime operations, and persisted operation
-streaming), plus single-admin auth, sessions, and API tokens. Webhooks, domains, volumes, and
-observability follow in later tickets.
+streaming), plus single-admin auth, sessions, API tokens, and signed git webhooks. Domains,
+volumes, and observability follow in later tickets.
 
 All request/response bodies are JSON unless noted; SSE endpoints stream
 `text/event-stream` with `data: ` lines.
@@ -190,6 +190,21 @@ recorded but inactive, and can be retried through the operation retry endpoint.
 Connection-string formats by provider `engine`:
 `postgres://user:pass@<slug>:<port>/db?sslmode=disable`, `redis://<slug>:<port>`,
 `mysql://user:pass@<slug>:<port>/db`.
+
+## Webhooks
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| GET | `/services/{id}/webhook` | — | Webhook endpoint URL, configured ref, and metadata; secret is never returned |
+| POST | `/services/{id}/webhook/rotate` | `{"ref":"main"}` (optional) | Rotate the secret and optionally ref; returns the new secret once |
+| POST | `/webhooks/git/{service}` | provider payload | Public signature-authenticated git webhook; no session required |
+
+Webhook configuration is created per service (a secret is generated on creation and can be
+rotated). Supported signatures are GitHub `X-Hub-Signature-256`, GitLab `X-Gitlab-Token`, and
+generic `X-Flotilla-Signature` (`sha256=<hex>` HMAC over the raw body). Only pushes matching the
+configured ref/branch create deploy Operations (`202` with Operation ID); ping and ignored
+events return `200`. Deliveries are deduplicated by provider delivery ID/commit and the endpoint
+is rate-limited per service/IP.
 
 ## Streaming (SSE — `text/event-stream`)
 

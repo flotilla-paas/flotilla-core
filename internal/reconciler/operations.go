@@ -1534,7 +1534,14 @@ func (c *Controller) cleanupCancelled(ctx context.Context, opID lifecycle.Operat
 		unlock()
 		return
 	}
-	if len(ops) > 0 && ops[0].ID != opID {
+	for _, other := range ops {
+		if other.ID == opID || !operationStatusActive(other.Status) {
+			continue
+		}
+		deferred, derr := c.deferredWebhookOperation(ctx, other)
+		if derr == nil && deferred {
+			continue
+		}
 		unlock()
 		return
 	}

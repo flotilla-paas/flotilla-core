@@ -151,7 +151,14 @@ func (c *Controller) RotateWebhookSecret(ctx context.Context, serviceID store.Se
 	}
 	now := time.Now().UTC()
 	if ref != nil && strings.TrimSpace(*ref) != "" {
-		cfg.Ref = strings.TrimSpace(*ref)
+		nextRef := strings.TrimSpace(*ref)
+		cfg.Ref = nextRef
+		if sv.GitRef != nextRef {
+			sv.GitRef = nextRef
+			if uerr := c.st.UpdateService(ctx, sv); uerr != nil {
+				return nil, "", uerr
+			}
+		}
 	}
 	cfg.SecretSealed = sealed
 	cfg.UpdatedAt = now

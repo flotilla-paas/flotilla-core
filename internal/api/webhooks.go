@@ -197,12 +197,12 @@ func webhookDeliveryKey(r *http.Request) string {
 }
 
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
-	rateKey := "webhook:" + s.clientKey(r)
+	serviceID := store.ServiceID(r.PathValue("service"))
+	rateKey := "webhook:" + string(serviceID) + ":" + s.clientKey(r)
 	if err := s.reserveAttempt(rateKey); err != nil {
 		s.writeAuthError(w, r, err)
 		return
 	}
-	serviceID := store.ServiceID(r.PathValue("service"))
 	cfg, secret, err := s.ctrl.OpenWebhookConfig(r.Context(), serviceID)
 	if err != nil {
 		s.fail(w, r, err)
