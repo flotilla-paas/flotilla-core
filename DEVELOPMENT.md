@@ -92,6 +92,7 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_COOKIE_DOMAIN` | `.<public-domain>` | session cookie scope |
 | `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login redirect and CORS origin |
 | `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
+| `FLOTILLA_TRUSTED_PROXIES` | unset | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys |
 | `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`) |
 
 State under `FLOTILLA_ROOT/data`: `flotilla.db` (SQLite, WAL), `secret.key` (0600 master
@@ -288,9 +289,10 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
 - **Env list masks ALL values** (secret and non-secret) with `••••••` — deliberate, to avoid
   any plaintext leak. A detail/reveal endpoint could be added behind auth if needed.
 - **Single-admin auth is required** for every `/api/v1` route except health, version, login,
-  first-run setup while no admin exists, and future public `/webhooks/git/{service}` routes.
-  Once an admin exists, `/setup` is no longer public: unauthenticated calls receive `401` and
-  authenticated calls return `409`. Use the one-time setup token printed on first start, then
+  and first-run setup while no admin exists. Once an admin exists, `/setup` is no longer
+  public: unauthenticated calls receive `401` and authenticated calls return `409`. Future
+  webhook routes must be added explicitly to the public route list when implemented. Use the
+  one-time setup token printed on first start, then
   a session cookie or Bearer API token. The default listener still binds to localhost; put
   TLS in front before exposing it publicly.
 - **Health gate timeout is 60s** — a genuinely bad deploy takes ~60s to abort.

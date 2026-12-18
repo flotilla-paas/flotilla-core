@@ -224,10 +224,8 @@ func TestSetupRequiresToken(t *testing.T) {
 	}
 }
 
-func TestLocalTestLoginUsesInsecureCookie(t *testing.T) {
-	cfg := authTestConfig()
-	cfg.AllowInsecureCookies = true
-	srv, _ := newAuthTestServer(t, cfg)
+func TestLoginCookieAlwaysSecure(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
@@ -241,8 +239,8 @@ func TestLocalTestLoginUsesInsecureCookie(t *testing.T) {
 		t.Fatalf("local test login status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	cookie := findCookie(rec, "flotilla_session")
-	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || cookie.Secure {
-		t.Fatalf("local test cookie = %+v", cookie)
+	if cookie == nil || strings.TrimPrefix(cookie.Domain, ".") != "example.test" || !cookie.Secure {
+		t.Fatalf("login cookie = %+v", cookie)
 	}
 }
 
@@ -289,6 +287,32 @@ func TestLoginRateLimitIgnoresForwardedHeaders(t *testing.T) {
 	}
 	if code := attempt("198.51.100.2", "198.51.100.2"); code != http.StatusTooManyRequests {
 		t.Fatalf("spoofed forwarded attempt status = %d", code)
+	}
+}
+
+func TestLoginRateLimitUsesTrustedProxyHeaders(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	cfg.TrustedProxies = []string{"127.0.0.1"}
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(forwardedFor string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("198.51.100.1"); code != http.StatusUnauthorized {
+		t.Fatalf("first client status = %d", code)
+	}
+	if code := attempt("198.51.100.2"); code != http.StatusUnauthorized {
+		t.Fatalf("second client status = %d", code)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"html"
 	"net"
 	"net/http"
 	"strings"
@@ -64,7 +63,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
 		bearer := bearerToken(rawAuth)
 		if rawAuth != "" && bearer == "" {
-			key := "token:" + clientKey(r)
+			key := "token:" + s.clientKey(r)
 			if err := s.reserveAttempt(key); err != nil {
 				s.writeAuthError(w, r, err)
 				return
@@ -73,7 +72,11 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if bearer != "" {
-			key := "token:" + clientKey(r)
+			key := "token:" + s.clientKey(r)
+			if s.auth.AttemptBlocked(key) {
+				s.writeAuthError(w, r, auth.ErrRateLimited)
+				return
+			}
 			p, err := s.auth.Authenticate(r.Context(), "", bearer, s.auth.Now())
 			if err != nil {
 				if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrInvalidCredentials) {
@@ -85,7 +88,6 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 				s.writeAuthError(w, r, err)
 				return
 			}
-			s.auth.ResetAttempts(key)
 			next.ServeHTTP(w, withPrincipal(r, p))
 			return
 		}
@@ -162,7 +164,7 @@ func publicAPIPath(path string) bool {
 	case "/api/v1/health", "/api/v1/version", "/api/v1/auth/login":
 		return true
 	}
-	return strings.HasPrefix(path, "/api/v1/webhooks/git/")
+	return false
 }
 
 func mutation(method string) bool {
@@ -189,8 +191,53 @@ func csrfMatches(got, want string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func clientKey(r *http.Request) string {
-	return hostOnly(r.RemoteAddr)
+func (s *Server) clientKey(r *http.Request) string {
+	remote := hostOnly(r.RemoteAddr)
+	if !trustedProxy(remote, s.auth.Config().TrustedProxies) {
+		return remote
+	}
+	if host := clientIP(r.Header.Get("X-Real-IP")); host != "" {
+		return host
+	}
+	for _, raw := range strings.Split(r.Header.Get("X-Forwarded-For"), ",") {
+		if host := clientIP(raw); host != "" {
+			return host
+		}
+	}
+	return remote
+}
+
+func clientIP(raw string) string {
+	host := hostOnly(strings.TrimSpace(raw))
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
+}
+
+func trustedProxy(host string, proxies []string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	for _, raw := range proxies {
+		proxy := strings.TrimSpace(raw)
+		if proxy == "" {
+			continue
+		}
+		if strings.Contains(proxy, "/") {
+			_, network, err := net.ParseCIDR(proxy)
+			if err == nil && network.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if other := net.ParseIP(proxy); other != nil && other.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func hostOnly(addr string) string {
@@ -273,7 +320,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	key := "setup:" + clientKey(r)
+	key := "setup:" + s.clientKey(r)
 	if err := s.reserveAttempt(key); err != nil {
 		s.writeAuthError(w, r, err)
 		return
@@ -301,7 +348,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginAttempt(r *http.Request, username, password string) (*auth.LoginResult, error) {
-	key := "login:" + clientKey(r)
+	key := "login:" + s.clientKey(r)
 	if err := s.reserveAttempt(key); err != nil {
 		return nil, err
 	}
@@ -407,15 +454,13 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expiresAt := body.ExpiresAt
-	if body.ExpiresIn != nil {
+	if expiresAt == nil && body.ExpiresIn != nil {
 		if *body.ExpiresIn <= 0 || *body.ExpiresIn > maxTokenExpirySeconds {
 			writeErr(w, r, http.StatusBadRequest, codeValidation, "expires_in out of range", nil)
 			return
 		}
-		if expiresAt == nil {
-			t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
-			expiresAt = &t
-		}
+		t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
+		expiresAt = &t
 	}
 	token, raw, err := s.auth.CreateAPIToken(r.Context(), body.Name, expiresAt)
 	if err != nil {
@@ -450,13 +495,12 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	username := s.auth.Config().AdminUsername
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
-	if _, err := fmt.Fprint(w, strings.ReplaceAll(loginPageHTML, "{{username}}", html.EscapeString(username))); err != nil {
+	if _, err := fmt.Fprint(w, loginPageHTML); err != nil {
 		return
 	}
 }

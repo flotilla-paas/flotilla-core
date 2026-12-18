@@ -51,6 +51,19 @@ func (l *rateLimiter) attempt(key string) bool {
 	return true
 }
 
+func (l *rateLimiter) blocked(key string) bool {
+	if l.max <= 0 || l.window <= 0 {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry, ok := l.entries[key]
+	if !ok || !l.now().Before(entry.reset) {
+		return false
+	}
+	return entry.count >= l.max
+}
+
 func (l *rateLimiter) reset(key string) {
 	if l.max <= 0 || l.window <= 0 {
 		return

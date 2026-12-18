@@ -24,11 +24,12 @@ type Config struct {
 	InternalSuffix string
 	IngressMode    string
 
-	PublicDomain  string
-	CookieDomain  string
-	ConsoleOrigin string
-	CORSOrigins   []string
-	LocalTest     bool
+	PublicDomain   string
+	CookieDomain   string
+	ConsoleOrigin  string
+	CORSOrigins    []string
+	TrustedProxies []string
+	LocalTest      bool
 }
 
 func Default() Config {
@@ -55,6 +56,7 @@ func Default() Config {
 		CookieDomain:   envOr("FLOTILLA_COOKIE_DOMAIN", "."+publicDomain),
 		ConsoleOrigin:  consoleOrigin,
 		CORSOrigins:    envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
+		TrustedProxies: envList("FLOTILLA_TRUSTED_PROXIES", nil),
 		LocalTest:      localTest,
 	}
 }

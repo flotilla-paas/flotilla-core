@@ -131,8 +131,8 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	ac.CookieDomain = cfg.CookieDomain
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
+	ac.TrustedProxies = cfg.TrustedProxies
 	ac.SecureCookies = true
-	ac.AllowInsecureCookies = cfg.LocalTest
 	return ac
 }
 

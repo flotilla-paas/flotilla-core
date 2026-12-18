@@ -13,6 +13,7 @@ func clearAuthEnv(t *testing.T) {
 		"FLOTILLA_COOKIE_DOMAIN",
 		"FLOTILLA_CONSOLE_ORIGIN",
 		"FLOTILLA_CORS_ORIGINS",
+		"FLOTILLA_TRUSTED_PROXIES",
 		"FLOTILLA_LOCAL_TEST",
 		"FLOTILLA_LOCAL_TEST_MODE",
 	} {
@@ -36,6 +37,16 @@ func TestAuthConfigDefaultsFromPublicDomain(t *testing.T) {
 	want := []string{"https://example.com", "https://console.example.com"}
 	if !reflect.DeepEqual(cfg.CORSOrigins, want) {
 		t.Fatalf("cors origins = %v, want %v", cfg.CORSOrigins, want)
+	}
+}
+
+func TestTrustedProxiesParsing(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("FLOTILLA_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8")
+	cfg := Default()
+	want := []string{"127.0.0.1", "10.0.0.0/8"}
+	if !reflect.DeepEqual(cfg.TrustedProxies, want) {
+		t.Fatalf("trusted proxies = %v, want %v", cfg.TrustedProxies, want)
 	}
 }
 

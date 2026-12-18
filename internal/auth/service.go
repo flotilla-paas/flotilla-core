@@ -23,19 +23,19 @@ var (
 )
 
 type Config struct {
-	CookieName           string
-	CookieDomain         string
-	ConsoleOrigin        string
-	AllowedOrigins       []string
-	SecureCookies        bool
-	AllowInsecureCookies bool
-	SessionIdleTTL       time.Duration
-	SessionAbsoluteTTL   time.Duration
-	SetupTokenTTL        time.Duration
-	RateLimitWindow      time.Duration
-	RateLimitMax         int
-	AdminUsername        string
-	Now                  func() time.Time
+	CookieName         string
+	CookieDomain       string
+	ConsoleOrigin      string
+	AllowedOrigins     []string
+	TrustedProxies     []string
+	SecureCookies      bool
+	SessionIdleTTL     time.Duration
+	SessionAbsoluteTTL time.Duration
+	SetupTokenTTL      time.Duration
+	RateLimitWindow    time.Duration
+	RateLimitMax       int
+	AdminUsername      string
+	Now                func() time.Time
 }
 
 func DefaultConfig() Config {
@@ -90,11 +90,7 @@ func New(st store.Store, cfg Config) *Service {
 	if cfg.RateLimitMax == 0 {
 		cfg.RateLimitMax = 10
 	}
-	if cfg.AllowInsecureCookies {
-		cfg.SecureCookies = false
-	} else {
-		cfg.SecureCookies = true
-	}
+	cfg.SecureCookies = true
 	if cfg.AdminUsername == "" {
 		cfg.AdminUsername = "admin"
 	}
@@ -115,6 +111,10 @@ func (s *Service) Now() time.Time {
 
 func (s *Service) BeginAttempt(key string) bool {
 	return s.limiter.attempt(key)
+}
+
+func (s *Service) AttemptBlocked(key string) bool {
+	return s.limiter.blocked(key)
 }
 
 func (s *Service) ResetAttempts(key string) {

@@ -19,7 +19,7 @@ button{width:100%;padding:.7rem;border:0;border-radius:.5rem;background:#38bdf8;
 <main>
 <h1>Flotilla</h1>
 <form method="post" action="/login">
-<label>Username<input name="username" autocomplete="username" value="{{username}}" required></label>
+<label>Username<input name="username" autocomplete="username" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <button type="submit">Sign in</button>
 </form>

@@ -63,7 +63,8 @@ Sessions expire after 7 days idle and 30 days absolute. The cookie is
 `HttpOnly; Secure; SameSite=Lax`, scoped to the configured cookie domain. Local password
 reset is `flotillad reset-password <new-password>` (or `FLOTILLA_RESET_PASSWORD`) and revokes
 all sessions and tokens. Login, setup, and failed Bearer-token attempts are rate-limited; the
-limit returns `429` with the standard error envelope.
+limit returns `429` with the standard error envelope. Forwarded client-IP headers are used for
+rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`.
 
 The API listener also serves a minimal public `GET /login` page. It posts to `POST /login`,
 sets the session cookie, and redirects to the configured Console origin. CORS uses the exact
