@@ -126,11 +126,22 @@ Deploy a public image and get a routable hostname:
 
 ```bash
 API=http://127.0.0.1:8099/api/v1
-PID=$(curl -s -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
-SID=$(curl -s -XPOST $API/projects/$PID/services \
+# First run only: use the setup token printed by flotillad, then log in and mint an API token.
+# Set Origin to the configured Console origin (default shown).
+curl -s -XPOST $API/setup -d '{"token":"stp_...","password":"change-me"}'
+COOKIES=$(mktemp)
+curl -s -c "$COOKIES" -XPOST $API/auth/login -d '{"password":"change-me"}'
+CSRF=$(curl -s -b "$COOKIES" $API/auth/session | jq -r .csrf_token)
+TOKEN=$(curl -s -b "$COOKIES" -H "Origin: https://console.flotilla.local" -H "X-CSRF-Token: $CSRF" \
+  -XPOST $API/auth/tokens -d '{"name":"quickstart"}' | jq -r .token)
+AUTH=(-H "Authorization: Bearer $TOKEN")
+
+PID=$(curl -s "${AUTH[@]}" -XPOST $API/projects -d '{"name":"demo"}' | jq -r .id)
+EID=$(curl -s "${AUTH[@]}" $API/projects/$PID/environments | jq -r '.environments[0].id')
+SID=$(curl -s "${AUTH[@]}" -XPOST $API/environments/$EID/services \
   -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
-curl -s -XPOST $API/services/$SID/deploy
-curl -s $API/services/$SID/domains        # -> hostname; route it to nginx / your TLS edge
+curl -s "${AUTH[@]}" -XPOST $API/services/$SID/deploy
+curl -s "${AUTH[@]}" $API/services/$SID/domains        # -> hostname; route it to nginx / your TLS edge
 ```
 
 `deploy/install.sh` renders `deploy/flotillad.service` for the checkout path and the

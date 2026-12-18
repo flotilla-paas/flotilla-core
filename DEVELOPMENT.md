@@ -251,10 +251,14 @@ See [`API.md` §"End-to-end walkthrough"](./API.md) for the full scripted test. 
 
 ```bash
 API=http://127.0.0.1:8099/api/v1
-PID=$(curl -s -XPOST $API/projects -d '{"name":"smoke"}' | jq -r .id)
-SID=$(curl -s -XPOST $API/projects/$PID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
-curl -s -XPOST $API/services/$SID/deploy
-H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
+# Mint a bearer token through POST /auth/tokens after setup/login (see API.md).
+TOKEN=flt_...
+AUTH=(-H "Authorization: Bearer $TOKEN")
+PID=$(curl -s "${AUTH[@]}" -XPOST $API/projects -d '{"name":"smoke"}' | jq -r .id)
+EID=$(curl -s "${AUTH[@]}" $API/projects/$PID/environments | jq -r '.environments[0].id')
+SID=$(curl -s "${AUTH[@]}" -XPOST $API/environments/$EID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
+curl -s "${AUTH[@]}" -XPOST $API/services/$SID/deploy
+H=$(curl -s "${AUTH[@]}" $API/services/$SID/domains | jq -r '.domains[0].hostname')
 curl -s http://$H/     # route $H to nginx; terminate TLS at your edge for HTTPS
 ```
 

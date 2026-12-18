@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -132,7 +134,17 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
 	ac.SecureCookies = true
+	ac.AllowInsecureCookies = listenIsLoopback(cfg.ListenAddr)
 	return ac
+}
+
+func listenIsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 func runResetPassword(args []string) {

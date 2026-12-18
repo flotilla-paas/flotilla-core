@@ -39,8 +39,8 @@ mutations also require an allowlisted `Origin` plus `X-CSRF-Token` from the sess
 Bearer requests are exempt from CSRF.
 
 On first start, when no admin exists, `flotillad` prints a one-time setup token. It is stored
-hashed with an expiry and can be consumed once. From loopback, setup without the token is
-also accepted until an admin exists. After an admin exists, setup always returns `409`.
+hashed with an expiry and can be consumed once. After an admin exists, setup always returns
+`409`.
 
 | Method | Path | Body | Description |
 |---|---|---|---|
@@ -53,9 +53,8 @@ also accepted until an admin exists. After an admin exists, setup always returns
 | POST | `/auth/tokens` | `{"name":"cli","expires_at":"2026-01-01T00:00:00Z"}` | Create a named full-admin token; `expires_at` optional (or `expires_in` seconds). Raw token is returned once. → `201` |
 | GET | `/auth/tokens` | — | `{"tokens":[...]}` without token hashes or raw values |
 | DELETE | `/auth/tokens/{id}` | — | Revoke a token |
-| POST | `/auth/tokens/{id}/revoke` | — | Revoke a token |
 
-`/tokens` aliases the token collection. API token responses expose metadata (`id`, `name`,
+API token responses expose metadata (`id`, `name`,
 `scope`, `prefix`, `created_at`, optional `expires_at`, `last_used_at`) and the raw secret
 only in the create response. Tokens are stored hashed, revocable, optionally expiring, and
 track last use.

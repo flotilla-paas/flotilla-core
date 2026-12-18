@@ -20,6 +20,8 @@ const (
 	codeInvalidCredentials = "invalid_credentials"
 	codeForbidden          = "forbidden"
 	codeRateLimited        = "rate_limited"
+
+	maxTokenExpirySeconds = 10 * 365 * 24 * 60 * 60
 )
 
 type principalContextKey struct{}
@@ -47,28 +49,25 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		bearer := bearerToken(rawAuth)
 		if rawAuth != "" && bearer == "" {
 			key := "token:" + clientKey(r)
-			if !s.auth.AllowAttempt(key) {
-				writeErr(w, r, http.StatusTooManyRequests, codeRateLimited, "too many attempts", nil)
+			if err := s.reserveAttempt(key); err != nil {
+				s.failAuth(w, r, err)
 				return
 			}
-			s.auth.RecordFailure(key)
 			writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "authentication required", nil)
 			return
 		}
 		if bearer != "" {
 			key := "token:" + clientKey(r)
-			if !s.auth.AllowAttempt(key) {
-				writeErr(w, r, http.StatusTooManyRequests, codeRateLimited, "too many attempts", nil)
+			if err := s.reserveAttempt(key); err != nil {
+				s.failAuth(w, r, err)
 				return
 			}
 			p, err := s.auth.Authenticate(r.Context(), "", bearer, s.auth.Now())
 			if err != nil {
-				if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrInvalidCredentials) {
-					s.auth.RecordFailure(key)
-				}
 				s.failAuth(w, r, err)
 				return
 			}
+			s.auth.ResetAttempts(key)
 			next.ServeHTTP(w, withPrincipal(r, p))
 			return
 		}
@@ -93,6 +92,13 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, withPrincipal(r, p))
 	})
+}
+
+func (s *Server) reserveAttempt(key string) error {
+	if !s.auth.BeginAttempt(key) {
+		return auth.ErrRateLimited
+	}
+	return nil
 }
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
@@ -162,23 +168,43 @@ func csrfMatches(got, want string) bool {
 }
 
 func clientKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+	remote := hostOnly(r.RemoteAddr)
+	if !isLoopbackHost(remote) {
+		return remote
 	}
-	host = strings.TrimSpace(host)
+	for _, raw := range []string{r.Header.Get("X-Real-IP"), r.Header.Get("X-Forwarded-For")} {
+		if host := clientIP(raw); host != "" {
+			return host
+		}
+	}
+	return remote
+}
+
+func hostOnly(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if host == "" {
 		return "unknown"
 	}
 	return host
 }
 
-func isLoopback(remote string) bool {
-	host, _, err := net.SplitHostPort(remote)
-	if err != nil {
-		host = remote
+func clientIP(raw string) string {
+	parts := strings.Split(raw, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		host := strings.TrimSpace(parts[i])
+		if net.ParseIP(host) != nil {
+			return host
+		}
 	}
-	ip := net.ParseIP(strings.TrimSpace(host))
+	return ""
+}
+
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
 	return ip != nil && ip.IsLoopback()
 }
 
@@ -205,15 +231,29 @@ func (s *Server) failAuth(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+func (s *Server) cookieSettings(r *http.Request) (string, bool) {
 	cfg := s.auth.Config()
+	domain := cfg.CookieDomain
+	secure := cfg.SecureCookies
+	if isLoopbackHost(hostOnly(r.Host)) {
+		domain = ""
+		if cfg.AllowInsecureCookies {
+			secure = false
+		}
+	}
+	return domain, secure
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	cfg := s.auth.Config()
+	domain, secure := s.cookieSettings(r)
 	cookie := &http.Cookie{
 		Name:     cfg.CookieName,
 		Value:    token,
 		Path:     "/",
-		Domain:   cfg.CookieDomain,
+		Domain:   domain,
 		HttpOnly: true,
-		Secure:   cfg.SecureCookies,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(cfg.SessionAbsoluteTTL.Seconds()),
 		Expires:  s.auth.Now().Add(cfg.SessionAbsoluteTTL),
@@ -221,15 +261,16 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, cookie)
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	cfg := s.auth.Config()
+	domain, secure := s.cookieSettings(r)
 	cookie := &http.Cookie{
 		Name:     cfg.CookieName,
 		Value:    "",
 		Path:     "/",
-		Domain:   cfg.CookieDomain,
+		Domain:   domain,
 		HttpOnly: true,
-		Secure:   cfg.SecureCookies,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0).UTC(),
@@ -239,25 +280,17 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token      string `json:"token"`
-		SetupToken string `json:"setup_token"`
-		Password   string `json:"password"`
-		Username   string `json:"username"`
-		Email      string `json:"email"`
+		Token    string `json:"token"`
+		Password string `json:"password"`
+		Username string `json:"username"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	if body.Token == "" {
-		body.Token = body.SetupToken
-	}
-	if body.Username == "" {
-		body.Username = body.Email
-	}
 	key := "setup:" + clientKey(r)
-	if !s.auth.AllowAttempt(key) {
-		writeErr(w, r, http.StatusTooManyRequests, codeRateLimited, "too many attempts", nil)
+	if err := s.reserveAttempt(key); err != nil {
+		s.failAuth(w, r, err)
 		return
 	}
 	exists, err := s.auth.HasAdmin(r.Context())
@@ -269,21 +302,12 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusConflict, codeConflict, "setup already completed", nil)
 		return
 	}
-	if body.Token == "" && !isLoopback(r.RemoteAddr) {
-		s.auth.RecordFailure(key)
+	if body.Token == "" {
 		writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "valid setup token required", nil)
 		return
 	}
-	var admin *store.Admin
-	if body.Token == "" {
-		admin, err = s.auth.Bootstrap(r.Context(), body.Username, body.Password)
-	} else {
-		admin, err = s.auth.Setup(r.Context(), body.Token, body.Username, body.Password)
-	}
+	admin, err := s.auth.Setup(r.Context(), body.Token, body.Username, body.Password)
 	if err != nil {
-		if errors.Is(err, auth.ErrUnauthenticated) {
-			s.auth.RecordFailure(key)
-		}
 		s.failAuth(w, r, err)
 		return
 	}
@@ -293,14 +317,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) loginAttempt(r *http.Request, username, password string) (*auth.LoginResult, error) {
 	key := "login:" + clientKey(r)
-	if !s.auth.AllowAttempt(key) {
-		return nil, auth.ErrRateLimited
+	if err := s.reserveAttempt(key); err != nil {
+		return nil, err
 	}
 	result, err := s.auth.Login(r.Context(), username, password)
 	if err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) {
-			s.auth.RecordFailure(key)
-		}
 		return nil, err
 	}
 	s.auth.ResetAttempts(key)
@@ -310,22 +331,18 @@ func (s *Server) loginAttempt(r *http.Request, username, password string) (*auth
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
-		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := decode(r, &body); err != nil || body.Password == "" {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "password is required", nil)
 		return
 	}
-	if body.Username == "" {
-		body.Username = body.Email
-	}
 	result, err := s.loginAttempt(r, body.Username, body.Password)
 	if err != nil {
 		s.failAuth(w, r, err)
 		return
 	}
-	s.setSessionCookie(w, result.Token)
+	s.setSessionCookie(w, r, result.Token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"admin":      result.Admin,
 		"session":    result.Session,
@@ -349,7 +366,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		s.failAuth(w, r, err)
 		return
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
 }
 
@@ -363,7 +380,7 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request) {
 		s.failAuth(w, r, err)
 		return
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out_all"})
 }
 
@@ -384,49 +401,38 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		CurrentPassword string `json:"current_password"`
-		OldPassword     string `json:"old_password"`
 		NewPassword     string `json:"new_password"`
-		Password        string `json:"password"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
-	if body.CurrentPassword == "" {
-		body.CurrentPassword = body.OldPassword
-	}
-	if body.CurrentPassword == "" {
-		body.CurrentPassword = body.Password
-	}
 	if err := s.auth.ChangePassword(r.Context(), principalFrom(r), body.CurrentPassword, body.NewPassword); err != nil {
 		s.failAuth(w, r, err)
 		return
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_changed"})
 }
 
 func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name             string     `json:"name"`
-		ExpiresAt        *time.Time `json:"expires_at"`
-		ExpiresIn        *int       `json:"expires_in"`
-		ExpiresInSeconds *int       `json:"expires_in_seconds"`
+		Name      string     `json:"name"`
+		ExpiresAt *time.Time `json:"expires_at"`
+		ExpiresIn *int       `json:"expires_in"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
 		return
 	}
 	expiresAt := body.ExpiresAt
-	if expiresAt == nil {
-		seconds := body.ExpiresIn
-		if seconds == nil {
-			seconds = body.ExpiresInSeconds
+	if expiresAt == nil && body.ExpiresIn != nil && *body.ExpiresIn > 0 {
+		if *body.ExpiresIn > maxTokenExpirySeconds {
+			writeErr(w, r, http.StatusBadRequest, codeValidation, "expires_in out of range", nil)
+			return
 		}
-		if seconds != nil && *seconds > 0 {
-			t := s.auth.Now().Add(time.Duration(*seconds) * time.Second)
-			expiresAt = &t
-		}
+		t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
+		expiresAt = &t
 	}
 	token, raw, err := s.auth.CreateAPIToken(r.Context(), body.Name, expiresAt)
 	if err != nil {
@@ -466,34 +472,6 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "id": string(tokenID)})
 }
 
-const loginPageHTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flotilla Login</title>
-<style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif}
-main{width:min(22rem,90vw);padding:2rem;border:1px solid #334155;border-radius:1rem;background:#111827}
-h1{margin:0 0 1.5rem;font-size:1.5rem}
-label{display:block;margin-bottom:1rem;font-size:.875rem}
-input{box-sizing:border-box;width:100%;margin-top:.35rem;padding:.65rem;border:1px solid #475569;border-radius:.5rem;background:#0f172a;color:#e2e8f0}
-button{width:100%;padding:.7rem;border:0;border-radius:.5rem;background:#38bdf8;color:#082f49;font-weight:700;cursor:pointer}
-</style>
-</head>
-<body>
-<main>
-<h1>Flotilla</h1>
-<form method="post" action="/login">
-<label>Username<input name="username" autocomplete="username" value="{{username}}" required></label>
-<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-<button type="submit">Sign in</button>
-</form>
-</main>
-</body>
-</html>
-`
-
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	username := s.auth.Config().AdminUsername
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -507,6 +485,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := r.ParseForm(); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid form", nil)
 		return
@@ -526,7 +505,7 @@ func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.setSessionCookie(w, result.Token)
+	s.setSessionCookie(w, r, result.Token)
 	target := strings.TrimSpace(s.auth.Config().ConsoleOrigin)
 	if target == "" {
 		target = "/"

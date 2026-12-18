@@ -67,10 +67,6 @@ func New(ctrl *reconciler.Controller, authConfig ...auth.Config) *Server {
 	return s
 }
 
-func (s *Server) Auth() *auth.Service {
-	return s.auth
-}
-
 func (s *Server) Handler() http.Handler {
 	return requestIDMiddleware(s.corsMiddleware(s.authMiddleware(envelopeMiddleware(logMiddleware(s.mux)))))
 }
@@ -86,14 +82,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/logout-all", s.logoutAll)
 	m.HandleFunc("GET /api/v1/auth/session", s.sessionInfo)
 	m.HandleFunc("POST /api/v1/auth/password", s.changePassword)
-	m.HandleFunc("POST /api/v1/auth/change-password", s.changePassword)
 	m.HandleFunc("POST /api/v1/auth/tokens", s.createToken)
 	m.HandleFunc("GET /api/v1/auth/tokens", s.listTokens)
 	m.HandleFunc("DELETE /api/v1/auth/tokens/{id}", s.revokeToken)
-	m.HandleFunc("POST /api/v1/auth/tokens/{id}/revoke", s.revokeToken)
-	m.HandleFunc("POST /api/v1/tokens", s.createToken)
-	m.HandleFunc("GET /api/v1/tokens", s.listTokens)
-	m.HandleFunc("DELETE /api/v1/tokens/{id}", s.revokeToken)
 
 	m.HandleFunc("GET /login", s.loginPage)
 	m.HandleFunc("POST /login", s.loginForm)
@@ -172,6 +163,7 @@ func trimErr(err error, prefix string) string {
 }
 
 func decode(r *http.Request, v any) (err error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
 	defer func() {
 		if closeErr := r.Body.Close(); closeErr != nil && err == nil {
 			err = closeErr

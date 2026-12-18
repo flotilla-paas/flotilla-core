@@ -102,7 +102,7 @@ func TestSetupLoginSessionCookieAndCSRF(t *testing.T) {
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	ctx := context.Background()
-	token, err := srv.Auth().EnsureSetupToken(ctx)
+	token, err := srv.auth.EnsureSetupToken(ctx)
 	if err != nil {
 		t.Fatalf("ensure setup token: %v", err)
 	}
@@ -182,24 +182,30 @@ func TestSetupLoginSessionCookieAndCSRF(t *testing.T) {
 	}
 }
 
-func TestSetupRequiresTokenOutsideLoopback(t *testing.T) {
+func TestSetupRequiresToken(t *testing.T) {
 	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(`{"password":"password123"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "203.0.113.9:1234"
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("remote setup status = %d body = %s", rec.Code, rec.Body.String())
+	for _, remote := range []string{"203.0.113.9:1234", "127.0.0.1:1234"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(`{"password":"password123"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s setup status = %d body = %s", remote, rec.Code, rec.Body.String())
+		}
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(`{"password":"password123"}`))
+	token, err := srv.auth.EnsureSetupToken(context.Background())
+	if err != nil {
+		t.Fatalf("ensure setup token: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(`{"token":"`+token+`","password":"password123"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "127.0.0.1:1234"
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("loopback setup status = %d body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("token setup status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(`{"password":"password123"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -208,6 +214,56 @@ func TestSetupRequiresTokenOutsideLoopback(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("setup after admin status = %d body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLoopbackLoginUsesInsecureHostCookie(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.AllowInsecureCookies = true
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8099/api/v1/auth/login", strings.NewReader(`{"password":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("loopback login status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	cookie := findCookie(rec, "flotilla_session")
+	if cookie == nil || cookie.Domain != "" || cookie.Secure {
+		t.Fatalf("loopback cookie = %+v", cookie)
+	}
+}
+
+func TestLoginRateLimitUsesForwardedClient(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(ip string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Real-IP", ip)
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("198.51.100.1"); code != http.StatusUnauthorized {
+		t.Fatalf("first client status = %d", code)
+	}
+	if code := attempt("198.51.100.2"); code != http.StatusUnauthorized {
+		t.Fatalf("second client status = %d", code)
+	}
+	if code := attempt("198.51.100.1"); code != http.StatusTooManyRequests {
+		t.Fatalf("repeated client status = %d", code)
 	}
 }
 
@@ -243,7 +299,7 @@ func TestCORSAllowlistAndPreflight(t *testing.T) {
 func TestTokenEndpointsShowOnceHashAtRestAndRevoke(t *testing.T) {
 	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()
-	if _, err := srv.Auth().Bootstrap(context.Background(), "admin", "password123"); err != nil {
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	cookie, csrf := loginCookie(t, h)
@@ -265,6 +321,13 @@ func TestTokenEndpointsShowOnceHashAtRestAndRevoke(t *testing.T) {
 	tokenID, _ := token["id"].(string)
 	if !strings.HasPrefix(tokenID, "tok_") {
 		t.Fatalf("token id = %q", tokenID)
+	}
+
+	rr = requestJSON(t, h, http.MethodPost, "/api/v1/auth/tokens", `{"name":"huge","expires_in":18446744074}`, map[string]string{
+		"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+	}, cookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("overflowing expiry status = %d body = %s", rr.Code, rr.Body.String())
 	}
 
 	rr = requestJSON(t, h, http.MethodGet, "/api/v1/auth/tokens", "", map[string]string{"Authorization": "Bearer " + raw})
@@ -297,7 +360,7 @@ func TestTokenEndpointsShowOnceHashAtRestAndRevoke(t *testing.T) {
 func TestPasswordChangeRevokesSessionAndTokens(t *testing.T) {
 	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()
-	if _, err := srv.Auth().Bootstrap(context.Background(), "admin", "password123"); err != nil {
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	cookie, csrf := loginCookie(t, h)
@@ -386,7 +449,7 @@ func TestLoginRateLimitAndLoginForm(t *testing.T) {
 	cfg.RateLimitMax = 2
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
-	if _, err := srv.Auth().Bootstrap(context.Background(), "admin", "password123"); err != nil {
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	for i := 0; i < 2; i++ {
@@ -402,7 +465,7 @@ func TestLoginRateLimitAndLoginForm(t *testing.T) {
 
 	srv2, _ := newAuthTestServer(t, authTestConfig())
 	h2 := srv2.Handler()
-	if _, err := srv2.Auth().Bootstrap(context.Background(), "admin", "password123"); err != nil {
+	if _, err := srv2.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap second: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=admin&password=password123"))

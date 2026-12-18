@@ -68,10 +68,10 @@ func newTestServer(t *testing.T) (*Server, string) {
 	ctrl := reconciler.NewController(st, stubBackend{}, nil, sealer, nil, nil, func(string, ...any) {})
 	ctrl.SetPublicSuffix("example.com")
 	srv := New(ctrl)
-	if _, err := srv.Auth().Bootstrap(context.Background(), "admin", "test-password"); err != nil {
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "test-password"); err != nil {
 		t.Fatalf("bootstrap admin: %v", err)
 	}
-	_, raw, err := srv.Auth().CreateAPIToken(context.Background(), "test", nil)
+	_, raw, err := srv.auth.CreateAPIToken(context.Background(), "test", nil)
 	if err != nil {
 		t.Fatalf("create api token: %v", err)
 	}
