@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -16,7 +17,63 @@ type operationScanner interface {
 	Scan(...any) error
 }
 
+func validateOperationIdentity(op *Operation) error {
+	if op == nil {
+		return fmt.Errorf("%w: operation is required", ErrInvalidOperationID)
+	}
+	if !lifecycle.ValidOperationID(op.ID) {
+		return fmt.Errorf("%w: operation id must be a non-empty op_ value without whitespace", ErrInvalidOperationID)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) validateOperationReference(ctx context.Context, opID lifecycle.OperationID, label string) (*Operation, error) {
+	if !lifecycle.ValidOperationID(opID) {
+		return nil, fmt.Errorf("%w: %s must be a valid op_ value", ErrInvalidOperationID, label)
+	}
+	op, err := s.GetOperation(ctx, opID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("%w: %s must reference an existing operation", ErrInvalidOperationID, label)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
+}
+
+func validateRelatedOperationID(expected lifecycle.OperationID, actual lifecycle.OperationID, label string) error {
+	if actual != expected {
+		return fmt.Errorf("%w: %s must match operation id", ErrInvalidOperationID, label)
+	}
+	return nil
+}
+
+func validateOperationEvent(op *Operation, ev *OperationEvent) error {
+	if ev == nil {
+		return nil
+	}
+	return validateRelatedOperationID(op.ID, ev.OperationID, "event operation id")
+}
+
+func validateOperationDeliveries(op *Operation, deliveries []*WebhookDelivery) error {
+	for _, delivery := range deliveries {
+		if delivery == nil {
+			return fmt.Errorf("%w: delivery is required", ErrInvalidOperationID)
+		}
+		if err := validateRelatedOperationID(op.ID, delivery.OperationID, "delivery operation id"); err != nil {
+			return err
+		}
+		if delivery.ServiceID != op.ServiceID {
+			return fmt.Errorf("%w: delivery service must match operation service", ErrInvalidOperationID)
+		}
+	}
+	return nil
+}
+
 func (s *SQLiteStore) CreateOperation(ctx context.Context, op *Operation) error {
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
@@ -35,6 +92,20 @@ func (s *SQLiteStore) CreateOperationWithEventAndDeliveries(ctx context.Context,
 }
 
 func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord, deliveries []*WebhookDelivery) error {
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
+	if rec != nil {
+		if err := validateRelatedOperationID(op.ID, rec.OperationID, "idempotency operation id"); err != nil {
+			return err
+		}
+	}
+	if err := validateOperationDeliveries(op, deliveries); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -90,6 +161,16 @@ func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context,
 }
 
 func (s *SQLiteStore) UpdateOperation(ctx context.Context, op *Operation) error {
+	if op == nil {
+		return fmt.Errorf("%w: operation is required", ErrInvalidOperationID)
+	}
+	existing, err := s.GetOperation(ctx, op.ID)
+	if err != nil {
+		return err
+	}
+	if existing.ServiceID != op.ServiceID || existing.ProjectID != op.ProjectID || existing.EnvironmentID != op.EnvironmentID {
+		return fmt.Errorf("%w: operation resource references cannot change", ErrInvalidOperationID)
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE operations SET service_id=?,project_id=?,environment_id=?,kind=?,status=?,stage=?,progress_stage=?,progress_current=?,progress_total=?,target_release_id=?,previous_release_id=?,previous_healthy=?,target_replicas=?,purge_data=?,rollback_of=?,failure_reason=?,error_code=?,message=?,request_metadata=?,updated_at=?,started_at=?,finished_at=? WHERE id=?`,
 		op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
@@ -196,6 +277,16 @@ func (s *SQLiteStore) ListOperations(ctx context.Context, filter OperationFilter
 }
 
 func (s *SQLiteStore) AppendOperationEvent(ctx context.Context, ev *OperationEvent) error {
+	if ev == nil {
+		return fmt.Errorf("%w: operation event is required", ErrInvalidOperationID)
+	}
+	op, err := s.validateOperationReference(ctx, ev.OperationID, "event operation id")
+	if err != nil {
+		return err
+	}
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
 	}
@@ -256,6 +347,9 @@ func (s *SQLiteStore) GetIdempotencyRecord(ctx context.Context, key IdempotencyK
 }
 
 func (s *SQLiteStore) CreateIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error {
+	if _, err := s.validateOperationReference(ctx, rec.OperationID, "idempotency operation id"); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO idempotency_keys (key,fingerprint,operation_id,created_at,expires_at) VALUES (?,?,?,?,?)`,
 		rec.Key, rec.Fingerprint, rec.OperationID, rec.CreatedAt, rec.ExpiresAt)

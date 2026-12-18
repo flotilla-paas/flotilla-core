@@ -6,6 +6,24 @@ errors. `lifecycle.Transition(state, event) (State, []Effect, error)` is pure:
 it clones the operation before changing it, returns the input unchanged on an
 error, and emits idempotent effects for the controller to execute.
 
+Operation IDs are required, non-empty, typed `op_...` values generated through
+the store/API path. An operation ID must have the `op_` prefix, a non-empty
+suffix, and no whitespace; the lifecycle and store reject missing, malformed,
+or mismatched IDs. Every operation-creating transition must use an ID distinct
+from all persisted operations for the service, including terminal operations;
+the controller passes the full persisted operation history into `State`, with
+no bounded in-memory cap, and the store rejects duplicate persisted IDs and
+records whose operation IDs do not agree. New operations from deploy, build,
+config change, restart, scale, rollback, destroy, and retry are rejected with
+`illegal_transition` when their operation ID is missing, malformed, or already
+used.
+
+The only reuse of an existing persisted operation ID is promotion of a queued
+webhook placeholder. The promoted operation must belong to the same service,
+remain pending with no target release, and keep its own ID; its placeholder
+row is excluded from the distinct-history check while all other persisted
+operation IDs remain protected.
+
 ## Model
 
 Operation statuses are `pending`, `running`, `succeeded`, `failed`, and
@@ -56,7 +74,9 @@ and emits partial cleanup.
 `EventRecover` transitions a persisted `pending` or `running` operation to
 `failed` with `interrupted`, emits partial cleanup and active-release
 reconciliation, and never promotes an uncommitted candidate release. Recovery
-on idle or terminal states is a no-op.
+with a matching operation ID on terminal states is a no-op. Recovery on an
+idle state with no operation is rejected as stale, as are missing, malformed,
+or mismatched recovery IDs.
 
 ## Commit points and cancellation
 
@@ -90,9 +110,11 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
 
 - `ErrIllegalTransition` (`illegal_transition`): unknown event, out-of-order or
   repeated stage, missing operation on terminal advancement/failure/success,
-  health event during an active operation, health event without an active
-  release, a config change, restart, or scale without an active release, or a
-  deploy, build, or rollback without a target release.
+  missing, malformed, or reused operation ID when starting or retrying an
+  operation, health
+  event during an active operation, health event without an active release, a
+  config change, restart, or scale without an active release, or a deploy,
+  build, or rollback without a target release.
 - `ErrCancellationRejected` / `ErrConflict` (`cancellation_rejected`):
   cancellation at or after the commit point.
 - `ErrOperationInProgress` (`operation_in_progress`): starting an action while
@@ -109,8 +131,9 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
 - `ErrIncompleteOperation` (`incomplete_operation`): success before the final
   stage.
 - `ErrStaleOperation` (`stale_operation`): stage, success, failure,
-  cancellation, or recovery event whose operation ID does not match the
-  persisted operation, including terminal operations for recovery.
+  cancellation, or recovery event with a missing or mismatched operation ID,
+  including events targeting a terminal operation. Empty IDs are never treated
+  as wildcards.
 
 ## Projection
 

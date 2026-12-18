@@ -117,10 +117,10 @@ func (c *Controller) lifecycleState(ctx context.Context, sv *store.Service, curr
 		if derr != nil {
 			return lifecycle.State{}, derr
 		}
+		state.UsedOperationIDs = append(state.UsedOperationIDs, op.ID)
 		if deferred {
 			continue
 		}
-		state.UsedOperationIDs = append(state.UsedOperationIDs, op.ID)
 		if latest == nil {
 			latest = op
 		}
@@ -294,6 +294,16 @@ func (c *Controller) startDeployLocked(ctx context.Context, sv *store.Service, o
 	return c.startDeployWithOperationLocked(ctx, sv, options, opID, nil)
 }
 
+func promotionHistory(used []lifecycle.OperationID, promoted lifecycle.OperationID) []lifecycle.OperationID {
+	out := make([]lifecycle.OperationID, 0, len(used))
+	for _, opID := range used {
+		if opID != promoted {
+			out = append(out, opID)
+		}
+	}
+	return out
+}
+
 func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *store.Service, options OperationOptions, opID lifecycle.OperationID, queued *store.Operation) (*store.Operation, *store.Release, error) {
 	relID := store.ReleaseID(NewID("rel"))
 	rel := &store.Release{
@@ -319,6 +329,12 @@ func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *sto
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, rel, err
+	}
+	if queued != nil {
+		if queued.ID != opID || queued.ServiceID != sv.ID || queued.Status != lifecycle.OperationPending || queued.TargetReleaseID != "" {
+			return nil, rel, fmt.Errorf("%w: queued operation cannot be promoted", store.ErrInvalidOperationID)
+		}
+		state.UsedOperationIDs = promotionHistory(state.UsedOperationIDs, opID)
 	}
 	event := lifecycle.Event{
 		Kind:        lifecycle.EventDeploy,
@@ -378,6 +394,9 @@ func pendingWebhookOperation(sv *store.Service, pending *store.PendingWebhookDep
 func (c *Controller) operationForDelivery(ctx context.Context, sv *store.Service, record *store.WebhookDelivery) (*store.Operation, error) {
 	op, err := c.st.GetOperation(ctx, record.OperationID)
 	if err == nil {
+		if op.ServiceID != sv.ID {
+			return nil, store.ErrNotFound
+		}
 		return op, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -202,6 +203,7 @@ func TestLegalOperationFlows(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			start := liveState("rel_old")
+			tc.event.OperationID = OperationID("op_" + string(tc.action))
 			next, effects, err := Transition(start, tc.event)
 			if err != nil {
 				t.Fatalf("start: %v", err)
@@ -220,7 +222,7 @@ func TestLegalOperationFlows(t *testing.T) {
 			pointIndex, _ := stageIndex(plan, point)
 			var stageEffects []Effect
 			for i, stage := range plan[1:] {
-				next, effects, err = Transition(next, Event{Kind: EventStage, Stage: stage})
+				next, effects, err = Transition(next, Event{Kind: EventStage, OperationID: next.Operation.ID, Stage: stage})
 				if err != nil {
 					t.Fatalf("stage %s: %v", stage, err)
 				}
@@ -239,7 +241,7 @@ func TestLegalOperationFlows(t *testing.T) {
 					t.Fatalf("stage effects at %s = %v", stage, effects)
 				}
 			}
-			next, finishEffects, err := Transition(next, Event{Kind: EventSucceed})
+			next, finishEffects, err := Transition(next, Event{Kind: EventSucceed, OperationID: next.Operation.ID})
 			if err != nil {
 				t.Fatalf("succeed: %v", err)
 			}
@@ -272,11 +274,11 @@ func TestLegalOperationFlows(t *testing.T) {
 }
 
 func TestDestroyPurgeEffect(t *testing.T) {
-	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDestroy, PurgeData: true})
+	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDestroy, OperationID: "op_destroy", PurgeData: true})
 	if err != nil {
 		t.Fatalf("destroy start: %v", err)
 	}
-	state, effects, err := Transition(state, Event{Kind: EventStage, Stage: StageDestroy})
+	state, effects, err := Transition(state, Event{Kind: EventStage, OperationID: "op_destroy", Stage: StageDestroy})
 	if err != nil {
 		t.Fatalf("destroy stage: %v", err)
 	}
@@ -310,6 +312,7 @@ func TestCancellationBeforeCommit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.event.OperationID = "op_cancel"
 			state, _, err := Transition(liveState("rel_old"), tc.event)
 			if err != nil {
 				t.Fatalf("start: %v", err)
@@ -320,7 +323,7 @@ func TestCancellationBeforeCommit(t *testing.T) {
 			if Committed(*state.Operation) {
 				t.Fatalf("operation unexpectedly committed at %s", state.Operation.Progress.Stage)
 			}
-			next, effects, err := Transition(state, Event{Kind: EventCancel})
+			next, effects, err := Transition(state, Event{Kind: EventCancel, OperationID: state.Operation.ID})
 			if err != nil {
 				t.Fatalf("cancel: %v", err)
 			}
@@ -339,15 +342,15 @@ func TestCancellationBeforeCommit(t *testing.T) {
 
 func TestCancellationBeforeFirstCommitLeavesNoActiveRelease(t *testing.T) {
 	state := State{ServiceID: "svc_1", Replicas: 1}
-	state, _, err := Transition(state, Event{Kind: EventDeploy, Release: "rel_new"})
+	state, _, err := Transition(state, Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	state, _, err = Transition(state, Event{Kind: EventStage, Stage: StageBuild})
+	state, _, err = Transition(state, Event{Kind: EventStage, OperationID: "op_deploy", Stage: StageBuild})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	next, effects, err := Transition(state, Event{Kind: EventCancel})
+	next, effects, err := Transition(state, Event{Kind: EventCancel, OperationID: "op_deploy"})
 	if err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
@@ -379,6 +382,7 @@ func TestCancellationAfterCommitRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.event.OperationID = "op_cancel"
 			state, _, err := Transition(liveState("rel_old"), tc.event)
 			if err != nil {
 				t.Fatalf("start: %v", err)
@@ -387,7 +391,7 @@ func TestCancellationAfterCommitRejected(t *testing.T) {
 			if !Committed(*state.Operation) {
 				t.Fatalf("operation should be committed at %s", state.Operation.Progress.Stage)
 			}
-			next, effects, err := Transition(state, Event{Kind: EventCancel})
+			next, effects, err := Transition(state, Event{Kind: EventCancel, OperationID: state.Operation.ID})
 			if !errors.Is(err, ErrCancellationRejected) || !errors.Is(err, ErrConflict) {
 				t.Fatalf("cancel error = %v, want cancellation rejected conflict", err)
 			}
@@ -502,12 +506,13 @@ func TestFailureAndRetry(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.event.OperationID = "op_fail"
 			state, _, err := Transition(liveState("rel_old"), tc.event)
 			if err != nil {
 				t.Fatalf("start: %v", err)
 			}
 			state, _ = advanceTo(t, state, stageSequence(tc.action, tc.to))
-			next, effects, err := Transition(state, Event{Kind: EventFail, Failure: tc.failure, Message: "boom"})
+			next, effects, err := Transition(state, Event{Kind: EventFail, OperationID: state.Operation.ID, Failure: tc.failure, Message: "boom"})
 			if err != nil {
 				t.Fatalf("fail: %v", err)
 			}
@@ -554,24 +559,24 @@ func TestFailureAndRetry(t *testing.T) {
 }
 
 func TestDeleteThenRetryRejected(t *testing.T) {
-	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDestroy})
+	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDestroy, OperationID: "op_destroy"})
 	if err != nil {
 		t.Fatalf("start destroy: %v", err)
 	}
 	state, _ = advanceTo(t, state, []Stage{StageDestroy, StageCleanup})
-	state, _, err = Transition(state, Event{Kind: EventSucceed})
+	state, _, err = Transition(state, Event{Kind: EventSucceed, OperationID: "op_destroy"})
 	if err != nil {
 		t.Fatalf("succeed destroy: %v", err)
 	}
 	for _, event := range []Event{
-		{Kind: EventDeploy, Release: "rel_new"},
-		{Kind: EventBuild, Release: "rel_new"},
-		{Kind: EventConfigChange, Release: "rel_new"},
-		{Kind: EventRestart, Release: "rel_new"},
-		{Kind: EventScale, Release: "rel_new", Replicas: 2},
-		{Kind: EventRollback, Release: "rel_old"},
-		{Kind: EventDestroy},
-		{Kind: EventRetry},
+		{Kind: EventDeploy, OperationID: "op_new_deploy", Release: "rel_new"},
+		{Kind: EventBuild, OperationID: "op_new_build", Release: "rel_new"},
+		{Kind: EventConfigChange, OperationID: "op_new_config", Release: "rel_new"},
+		{Kind: EventRestart, OperationID: "op_new_restart", Release: "rel_new"},
+		{Kind: EventScale, OperationID: "op_new_scale", Release: "rel_new", Replicas: 2},
+		{Kind: EventRollback, OperationID: "op_new_rollback", Release: "rel_old"},
+		{Kind: EventDestroy, OperationID: "op_new_destroy"},
+		{Kind: EventRetry, OperationID: "op_new_retry"},
 		{Kind: EventHealthy},
 		{Kind: EventUnhealthy},
 	} {
@@ -606,6 +611,7 @@ func TestRecoverInterrupted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.event.OperationID = "op_recover"
 			state, _, err := Transition(liveState("rel_old"), tc.event)
 			if err != nil {
 				t.Fatalf("start: %v", err)
@@ -613,7 +619,7 @@ func TestRecoverInterrupted(t *testing.T) {
 			if tc.to != "" {
 				state, _ = advanceTo(t, state, stageSequence(tc.action, tc.to))
 			}
-			next, effects, err := Transition(state, Event{Kind: EventRecover})
+			next, effects, err := Transition(state, Event{Kind: EventRecover, OperationID: state.Operation.ID})
 			if err != nil {
 				t.Fatalf("recover: %v", err)
 			}
@@ -641,12 +647,12 @@ func TestRecoverInterrupted(t *testing.T) {
 
 func TestRecoveryLeavesUncommittedReleaseInactive(t *testing.T) {
 	state := State{ServiceID: "svc_1", Replicas: 1}
-	state, _, err := Transition(state, Event{Kind: EventDeploy, Release: "rel_new"})
+	state, _, err := Transition(state, Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	state, _ = advanceTo(t, state, []Stage{StageBuild, StageStartup, StageHealthGate})
-	next, effects, err := Transition(state, Event{Kind: EventRecover})
+	next, effects, err := Transition(state, Event{Kind: EventRecover, OperationID: "op_deploy"})
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -658,25 +664,26 @@ func TestRecoveryLeavesUncommittedReleaseInactive(t *testing.T) {
 	}
 }
 
-func TestRecoveryNoOpForIdleAndTerminal(t *testing.T) {
+func TestRecoveryRejectsIdleAndNoOpForTerminal(t *testing.T) {
 	state := liveState("rel_old")
-	next, effects, err := Transition(state, Event{Kind: EventRecover})
-	if err != nil {
-		t.Fatalf("idle recover: %v", err)
+	for _, event := range []Event{
+		{Kind: EventRecover},
+		{Kind: EventRecover, OperationID: "op_stale"},
+		{Kind: EventRecover, OperationID: " "},
+	} {
+		assertStaleOperation(t, state, event)
 	}
-	if len(effects) != 0 || next.Operation != nil || next.Service != ServiceLive {
-		t.Fatalf("idle recover = %+v effects=%v", next, effects)
-	}
-	state, _, err = Transition(state, Event{Kind: EventRestart, Release: "rel_new"})
+	var err error
+	state, _, err = Transition(state, Event{Kind: EventRestart, OperationID: "op_restart", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start restart: %v", err)
 	}
 	state, _ = advanceTo(t, state, []Stage{StageStartup, StageHealthGate, StageBackendCommit, StageDrain, StageCleanup})
-	state, _, err = Transition(state, Event{Kind: EventSucceed})
+	state, _, err = Transition(state, Event{Kind: EventSucceed, OperationID: "op_restart"})
 	if err != nil {
 		t.Fatalf("succeed: %v", err)
 	}
-	next, effects, err = Transition(state, Event{Kind: EventRecover})
+	next, effects, err := Transition(state, Event{Kind: EventRecover, OperationID: "op_restart"})
 	if err != nil {
 		t.Fatalf("terminal recover: %v", err)
 	}
@@ -704,7 +711,7 @@ func TestHealthTransitions(t *testing.T) {
 }
 
 func TestIllegalTransitions(t *testing.T) {
-	activeDeploy, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, Release: "rel_new"})
+	activeDeploy, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, OperationID: "op_active", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("seed active deploy: %v", err)
 	}
@@ -721,31 +728,31 @@ func TestIllegalTransitions(t *testing.T) {
 		code     ErrorCode
 	}{
 		{name: "unknown event", state: liveState("rel_old"), event: Event{}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "start while active", state: activeDeploy, event: Event{Kind: EventRestart, Release: "rel_x"}, sentinel: ErrOperationInProgress, code: ErrorOperationInProgress},
-		{name: "scale zero", state: liveState("rel_old"), event: Event{Kind: EventScale, Replicas: 0}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
-		{name: "config without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventConfigChange, Release: "rel_new"}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "restart without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventRestart, Release: "rel_new"}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "scale without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventScale, Release: "rel_new", Replicas: 2}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "deploy zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventDeploy, Release: "rel_new"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
-		{name: "build zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventBuild, Release: "rel_new"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
-		{name: "rollback zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventRollback, Release: "rel_old"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
-		{name: "scale negative", state: liveState("rel_old"), event: Event{Kind: EventScale, Replicas: -1}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
-		{name: "rollback without target", state: liveState("rel_old"), event: Event{Kind: EventRollback}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "stage without operation", state: liveState("rel_old"), event: Event{Kind: EventStage, Stage: StageBuild}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
-		{name: "stage after terminal", state: succeededOp, event: Event{Kind: EventStage, Stage: StageDrain}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "stage skip", state: activeDeploy, event: Event{Kind: EventStage, Stage: StageStartup}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "stage same", state: activeDeploy, event: Event{Kind: EventStage, Stage: StageQueued}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "stage repeat", state: afterCommit, event: Event{Kind: EventStage, Stage: StageRouteSwap}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "succeed early", state: activeDeploy, event: Event{Kind: EventSucceed}, sentinel: ErrIncompleteOperation, code: ErrorIncompleteOperation},
-		{name: "succeed without operation", state: liveState("rel_old"), event: Event{Kind: EventSucceed}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
-		{name: "fail without operation", state: liveState("rel_old"), event: Event{Kind: EventFail}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
-		{name: "cancel without operation", state: liveState("rel_old"), event: Event{Kind: EventCancel}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
-		{name: "cancel failed operation", state: failedOp, event: Event{Kind: EventCancel}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
-		{name: "retry without failure", state: activeDeploy, event: Event{Kind: EventRetry}, sentinel: ErrNoRetryableOperation, code: ErrorNoRetryableOperation},
-		{name: "retry after success", state: succeededOp, event: Event{Kind: EventRetry}, sentinel: ErrNoRetryableOperation, code: ErrorNoRetryableOperation},
+		{name: "start while active", state: activeDeploy, event: Event{Kind: EventRestart, OperationID: "op_new", Release: "rel_x"}, sentinel: ErrOperationInProgress, code: ErrorOperationInProgress},
+		{name: "scale zero", state: liveState("rel_old"), event: Event{Kind: EventScale, OperationID: "op_scale", Replicas: 0}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
+		{name: "config without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventConfigChange, OperationID: "op_config", Release: "rel_new"}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "restart without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventRestart, OperationID: "op_restart", Release: "rel_new"}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "scale without active release", state: State{ServiceID: "svc_1", Replicas: 1}, event: Event{Kind: EventScale, OperationID: "op_scale", Release: "rel_new", Replicas: 2}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "deploy zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
+		{name: "build zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventBuild, OperationID: "op_build", Release: "rel_new"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
+		{name: "rollback zero replicas", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventRollback, OperationID: "op_rollback", Release: "rel_old"}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
+		{name: "scale negative", state: liveState("rel_old"), event: Event{Kind: EventScale, OperationID: "op_scale", Replicas: -1}, sentinel: ErrInvalidScale, code: ErrorInvalidScale},
+		{name: "rollback without target", state: liveState("rel_old"), event: Event{Kind: EventRollback, OperationID: "op_rollback"}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "stage without operation", state: liveState("rel_old"), event: Event{Kind: EventStage, OperationID: "op_none", Stage: StageBuild}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
+		{name: "stage after terminal", state: succeededOp, event: Event{Kind: EventStage, OperationID: "op_done", Stage: StageDrain}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "stage skip", state: activeDeploy, event: Event{Kind: EventStage, OperationID: "op_active", Stage: StageStartup}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "stage same", state: activeDeploy, event: Event{Kind: EventStage, OperationID: "op_active", Stage: StageQueued}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "stage repeat", state: afterCommit, event: Event{Kind: EventStage, OperationID: "op_active", Stage: StageRouteSwap}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "succeed early", state: activeDeploy, event: Event{Kind: EventSucceed, OperationID: "op_active"}, sentinel: ErrIncompleteOperation, code: ErrorIncompleteOperation},
+		{name: "succeed without operation", state: liveState("rel_old"), event: Event{Kind: EventSucceed, OperationID: "op_none"}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
+		{name: "fail without operation", state: liveState("rel_old"), event: Event{Kind: EventFail, OperationID: "op_none"}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
+		{name: "cancel without operation", state: liveState("rel_old"), event: Event{Kind: EventCancel, OperationID: "op_none"}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
+		{name: "cancel failed operation", state: failedOp, event: Event{Kind: EventCancel, OperationID: "op_fail"}, sentinel: ErrOperationNotActive, code: ErrorOperationNotActive},
+		{name: "retry without failure", state: activeDeploy, event: Event{Kind: EventRetry, OperationID: "op_retry"}, sentinel: ErrNoRetryableOperation, code: ErrorNoRetryableOperation},
+		{name: "retry after success", state: succeededOp, event: Event{Kind: EventRetry, OperationID: "op_retry"}, sentinel: ErrNoRetryableOperation, code: ErrorNoRetryableOperation},
 		{name: "health during operation", state: activeDeploy, event: Event{Kind: EventUnhealthy}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
 		{name: "health without release", state: State{ServiceID: "svc_1"}, event: Event{Kind: EventHealthy}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
-		{name: "fail terminal operation", state: succeededOp, event: Event{Kind: EventFail, Failure: FailureBuild}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
+		{name: "fail terminal operation", state: succeededOp, event: Event{Kind: EventFail, OperationID: "op_done", Failure: FailureBuild}, sentinel: ErrIllegalTransition, code: ErrorIllegalTransition},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -768,13 +775,64 @@ func TestIllegalTransitions(t *testing.T) {
 	}
 }
 
+func TestMissingOperationIDsRejectedAtCreation(t *testing.T) {
+	cases := []struct {
+		name  string
+		event Event
+	}{
+		{name: "deploy", event: Event{Kind: EventDeploy, Release: "rel_new"}},
+		{name: "build", event: Event{Kind: EventBuild, Release: "rel_new"}},
+		{name: "config change", event: Event{Kind: EventConfigChange, Release: "rel_new"}},
+		{name: "restart", event: Event{Kind: EventRestart, Release: "rel_new"}},
+		{name: "scale", event: Event{Kind: EventScale, Release: "rel_new", Replicas: 2}},
+		{name: "rollback", event: Event{Kind: EventRollback, Release: "rel_old"}},
+		{name: "destroy", event: Event{Kind: EventDestroy}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := liveState("rel_old")
+			next, effects, err := Transition(start, tc.event)
+			if !errors.Is(err, ErrIllegalTransition) {
+				t.Fatalf("error = %v, want illegal transition", err)
+			}
+			if len(effects) != 0 || !statesEqual(next, start) {
+				t.Fatalf("missing id changed state=%+v effects=%v", next, effects)
+			}
+		})
+	}
+}
+
+func TestMalformedOperationIDsRejectedAtCreation(t *testing.T) {
+	for _, opID := range []OperationID{" ", "not-an-op", "op_", "op_bad id", "op_a\v", "op_a\f", "op_a\u00a0"} {
+		start := liveState("rel_old")
+		next, effects, err := Transition(start, Event{Kind: EventDeploy, OperationID: opID, Release: "rel_new"})
+		if !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("deploy id %q error = %v, want illegal transition", opID, err)
+		}
+		if len(effects) != 0 || !statesEqual(next, start) {
+			t.Fatalf("malformed id %q changed state=%+v effects=%v", opID, next, effects)
+		}
+		failed, _, ferr := Transition(start, Event{Kind: EventDeploy, OperationID: "op_failed", Release: "rel_new"})
+		if ferr != nil {
+			t.Fatalf("start failed op: %v", ferr)
+		}
+		failed, _, ferr = Transition(failed, Event{Kind: EventFail, OperationID: "op_failed"})
+		if ferr != nil {
+			t.Fatalf("fail op: %v", ferr)
+		}
+		if _, _, err := Transition(failed, Event{Kind: EventRetry, OperationID: opID}); !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("retry id %q error = %v, want illegal transition", opID, err)
+		}
+	}
+}
+
 func TestTransitionDoesNotMutateInput(t *testing.T) {
-	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, Release: "rel_new"})
+	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	before := cloneState(state)
-	next, effects, err := Transition(state, Event{Kind: EventStage, Stage: StageBuild})
+	next, effects, err := Transition(state, Event{Kind: EventStage, OperationID: "op_deploy", Stage: StageBuild})
 	if err != nil {
 		t.Fatalf("stage: %v", err)
 	}
@@ -811,25 +869,20 @@ func TestStaleOperationEventsRejected(t *testing.T) {
 		name  string
 		event Event
 	}{
-		{name: "stage", event: Event{Kind: EventStage, OperationID: "op_old", Stage: StageBuild}},
-		{name: "succeed", event: Event{Kind: EventSucceed, OperationID: "op_old"}},
-		{name: "fail", event: Event{Kind: EventFail, OperationID: "op_old", Failure: FailureBuild}},
-		{name: "cancel", event: Event{Kind: EventCancel, OperationID: "op_old"}},
-		{name: "recover", event: Event{Kind: EventRecover, OperationID: "op_old"}},
+		{name: "stage mismatched", event: Event{Kind: EventStage, OperationID: "op_old", Stage: StageBuild}},
+		{name: "stage missing", event: Event{Kind: EventStage, Stage: StageBuild}},
+		{name: "succeed mismatched", event: Event{Kind: EventSucceed, OperationID: "op_old"}},
+		{name: "succeed missing", event: Event{Kind: EventSucceed}},
+		{name: "fail mismatched", event: Event{Kind: EventFail, OperationID: "op_old", Failure: FailureBuild}},
+		{name: "fail missing", event: Event{Kind: EventFail, Failure: FailureBuild}},
+		{name: "cancel mismatched", event: Event{Kind: EventCancel, OperationID: "op_old"}},
+		{name: "cancel missing", event: Event{Kind: EventCancel}},
+		{name: "recover mismatched", event: Event{Kind: EventRecover, OperationID: "op_old"}},
+		{name: "recover missing", event: Event{Kind: EventRecover}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			next, effects, err := Transition(state, tc.event)
-			if !errors.Is(err, ErrStaleOperation) {
-				t.Fatalf("error = %v, want stale operation", err)
-			}
-			var typed *TransitionError
-			if !errors.As(err, &typed) || typed.Code != ErrorStaleOperation {
-				t.Fatalf("typed error = %#v, want code %q", err, ErrorStaleOperation)
-			}
-			if len(effects) != 0 || !statesEqual(next, state) {
-				t.Fatalf("stale event changed state=%+v effects=%v", next, effects)
-			}
+			assertStaleOperation(t, state, tc.event)
 		})
 	}
 	terminal, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, OperationID: "op_done", Release: "rel_new"})
@@ -841,16 +894,25 @@ func TestStaleOperationEventsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("succeed terminal op: %v", err)
 	}
-	staleNext, staleEffects, err := Transition(terminal, Event{Kind: EventRecover, OperationID: "stale"})
-	if !errors.Is(err, ErrStaleOperation) {
-		t.Fatalf("terminal recover error = %v, want stale operation", err)
+	terminalCases := []struct {
+		name  string
+		event Event
+	}{
+		{name: "terminal stage stale", event: Event{Kind: EventStage, OperationID: "stale", Stage: StageDrain}},
+		{name: "terminal stage missing", event: Event{Kind: EventStage, Stage: StageDrain}},
+		{name: "terminal succeed stale", event: Event{Kind: EventSucceed, OperationID: "stale"}},
+		{name: "terminal succeed missing", event: Event{Kind: EventSucceed}},
+		{name: "terminal fail stale", event: Event{Kind: EventFail, OperationID: "stale", Failure: FailureBuild}},
+		{name: "terminal fail missing", event: Event{Kind: EventFail, Failure: FailureBuild}},
+		{name: "terminal cancel stale", event: Event{Kind: EventCancel, OperationID: "stale"}},
+		{name: "terminal cancel missing", event: Event{Kind: EventCancel}},
+		{name: "terminal recover stale", event: Event{Kind: EventRecover, OperationID: "stale"}},
+		{name: "terminal recover missing", event: Event{Kind: EventRecover}},
 	}
-	var staleTyped *TransitionError
-	if !errors.As(err, &staleTyped) || staleTyped.Code != ErrorStaleOperation {
-		t.Fatalf("terminal recover typed error = %#v", err)
-	}
-	if len(staleEffects) != 0 || !statesEqual(staleNext, terminal) {
-		t.Fatalf("terminal stale recover changed state=%+v effects=%v", staleNext, staleEffects)
+	for _, tc := range terminalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertStaleOperation(t, terminal, tc.event)
+		})
 	}
 	advanced, effects, err := Transition(state, Event{Kind: EventStage, OperationID: "op_retry", Stage: StageBuild})
 	if err != nil {
@@ -861,13 +923,62 @@ func TestStaleOperationEventsRejected(t *testing.T) {
 	}
 }
 
+func assertStaleOperation(t *testing.T, state State, event Event) {
+	t.Helper()
+	next, effects, err := Transition(state, event)
+	if !errors.Is(err, ErrStaleOperation) {
+		t.Fatalf("error = %v, want stale operation", err)
+	}
+	var typed *TransitionError
+	if !errors.As(err, &typed) || typed.Code != ErrorStaleOperation {
+		t.Fatalf("typed error = %#v, want code %q", err, ErrorStaleOperation)
+	}
+	if len(effects) != 0 || !statesEqual(next, state) {
+		t.Fatalf("stale event changed state=%+v effects=%v", next, effects)
+	}
+}
+
+func TestOperationIDReuseAgainstPersistedHistory(t *testing.T) {
+	state := liveState("rel_old")
+	for i := 0; i < 100; i++ {
+		state.UsedOperationIDs = append(state.UsedOperationIDs, OperationID(fmt.Sprintf("op_persisted_%d", i)))
+	}
+	next, effects, err := Transition(state, Event{Kind: EventDeploy, OperationID: "op_persisted_0", Release: "rel_new"})
+	if !errors.Is(err, ErrIllegalTransition) {
+		t.Fatalf("persisted reuse error = %v, want illegal transition", err)
+	}
+	if len(effects) != 0 || !statesEqual(next, state) {
+		t.Fatalf("persisted reuse changed state=%+v effects=%v", next, effects)
+	}
+}
+
+func TestOperationIDHistoryNotBounded(t *testing.T) {
+	state := liveState("rel_old")
+	for i := 0; i < 100; i++ {
+		opID := OperationID(fmt.Sprintf("op_run_%d", i))
+		var err error
+		state, _, err = Transition(state, Event{Kind: EventDeploy, OperationID: opID, Release: "rel_new"})
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		state, _, err = Transition(state, Event{Kind: EventFail, OperationID: opID, Failure: FailureBuild})
+		if err != nil {
+			t.Fatalf("fail %d: %v", i, err)
+		}
+	}
+	_, _, err := Transition(state, Event{Kind: EventDeploy, OperationID: "op_run_0", Release: "rel_new"})
+	if !errors.Is(err, ErrIllegalTransition) {
+		t.Fatalf("old id reuse error = %v, want illegal transition", err)
+	}
+}
+
 func TestDeployAndBuildRequireTargetRelease(t *testing.T) {
 	cases := []struct {
 		name  string
 		event Event
 	}{
-		{name: "deploy", event: Event{Kind: EventDeploy}},
-		{name: "build", event: Event{Kind: EventBuild}},
+		{name: "deploy", event: Event{Kind: EventDeploy, OperationID: "op_deploy"}},
+		{name: "build", event: Event{Kind: EventBuild, OperationID: "op_build"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -891,12 +1002,12 @@ func TestPostCommitFailureRestoresPreviousHealth(t *testing.T) {
 	start := liveState("rel_old")
 	start.Healthy = false
 	start.Service = ServiceDegraded
-	state, _, err := Transition(start, Event{Kind: EventDeploy, Release: "rel_new"})
+	state, _, err := Transition(start, Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new"})
 	if err != nil {
 		t.Fatalf("start deploy: %v", err)
 	}
 	state, _ = advanceTo(t, state, []Stage{StageBuild, StageStartup, StageHealthGate, StageRouteSwap})
-	state, _, err = Transition(state, Event{Kind: EventFail})
+	state, _, err = Transition(state, Event{Kind: EventFail, OperationID: "op_deploy"})
 	if err != nil {
 		t.Fatalf("fail: %v", err)
 	}
@@ -906,15 +1017,15 @@ func TestPostCommitFailureRestoresPreviousHealth(t *testing.T) {
 }
 
 func TestPurgeOnlyAllowedForDestroy(t *testing.T) {
-	state, effects, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, Release: "rel_new", PurgeData: true})
+	state, effects, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, OperationID: "op_deploy", Release: "rel_new", PurgeData: true})
 	if !errors.Is(err, ErrIllegalTransition) || len(effects) != 0 || !statesEqual(state, liveState("rel_old")) {
 		t.Fatalf("deploy purge error=%v state=%+v effects=%v", err, state, effects)
 	}
-	_, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, Release: "rel_other"})
+	_, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, OperationID: "op_destroy_bad", Release: "rel_other"})
 	if !errors.Is(err, ErrIllegalTransition) {
 		t.Fatalf("destroy mismatched release error=%v", err)
 	}
-	state, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, PurgeData: true})
+	state, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, OperationID: "op_destroy", PurgeData: true})
 	if err != nil {
 		t.Fatalf("destroy: %v", err)
 	}
@@ -950,6 +1061,14 @@ func statesEqual(a, b State) bool {
 	}
 	if a.Operation != nil && *a.Operation != *b.Operation {
 		return false
+	}
+	if len(a.UsedOperationIDs) != len(b.UsedOperationIDs) {
+		return false
+	}
+	for i := range a.UsedOperationIDs {
+		if a.UsedOperationIDs[i] != b.UsedOperationIDs[i] {
+			return false
+		}
 	}
 	return true
 }

@@ -12,6 +12,7 @@ var (
 	ErrNotFound            = errors.New("not found")
 	ErrConflict            = errors.New("conflict")
 	ErrEnvironmentMismatch = errors.New("environment mismatch")
+	ErrInvalidOperationID  = errors.New("invalid operation id")
 )
 
 type Store interface {

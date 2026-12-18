@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
@@ -67,16 +68,41 @@ func (s *SQLiteStore) GetWebhookDelivery(ctx context.Context, serviceID ServiceI
 }
 
 func (s *SQLiteStore) CreateWebhookDelivery(ctx context.Context, d *WebhookDelivery) error {
+	op, err := s.validateOperationReference(ctx, d.OperationID, "delivery operation id")
+	if err != nil {
+		return err
+	}
+	if op.ServiceID != d.ServiceID {
+		return fmt.Errorf("%w: delivery service must match operation service", ErrInvalidOperationID)
+	}
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO webhook_deliveries (service_id,dedupe_key,operation_id,created_at) VALUES (?,?,?,?)`,
 		d.ServiceID, d.DedupeKey, d.OperationID, d.CreatedAt)
 	return wrapConflict(err, "webhook delivery already exists")
 }
 
 func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operation, ev *OperationEvent, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
+	if p == nil {
+		return fmt.Errorf("%w: pending webhook deploy is required", ErrInvalidOperationID)
+	}
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
+	if err := validateRelatedOperationID(op.ID, p.OperationID, "pending webhook operation id"); err != nil {
+		return err
+	}
+	if p.ServiceID != op.ServiceID {
+		return fmt.Errorf("%w: pending webhook service must match operation service", ErrInvalidOperationID)
+	}
+	if err := validateOperationDeliveries(op, deliveries); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
