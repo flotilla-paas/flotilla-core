@@ -1275,28 +1275,7 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !operationStatusActive(current.Status) {
 		return errOperationStopped
 	}
-	sv, err := c.st.GetService(ctx, op.ServiceID)
-	if err != nil {
-		return err
-	}
-	if err := c.be.Destroy(ctx, op.ServiceID); err != nil {
-		return err
-	}
-	deleteVolume := op.PurgeData
-	if !deleteVolume {
-		if _, err := c.backupSpec(ctx, sv); err == nil {
-			deleteVolume = true
-		} else if !errors.Is(err, ErrValidation) {
-			return err
-		}
-	}
-	if !deleteVolume {
-		return nil
-	}
-	return c.be.DeleteVolume(ctx, backend.VolumeSpec{
-		ServiceID: op.ServiceID,
-		Name:      persistence.VolumeName(op.ServiceID),
-	})
+	return c.be.Destroy(ctx, op.ServiceID)
 }
 
 func (c *Controller) failOperation(ctx context.Context, opID lifecycle.OperationID, reason lifecycle.FailureReason, message string) {
@@ -1311,14 +1290,29 @@ func (c *Controller) failOperation(ctx context.Context, opID lifecycle.Operation
 		return
 	}
 	sv, err := c.st.GetService(ctx, op.ServiceID)
+	var state lifecycle.State
 	if err != nil {
-		unlock()
-		return
-	}
-	state, err := c.lifecycleState(ctx, sv, op)
-	if err != nil {
-		unlock()
-		return
+		if !errors.Is(err, store.ErrNotFound) {
+			unlock()
+			return
+		}
+		used, uerr := c.st.ListOperations(ctx, store.OperationFilter{ServiceID: op.ServiceID})
+		if uerr != nil {
+			unlock()
+			return
+		}
+		state = lifecycle.State{
+			ServiceID:        lifecycle.ServiceID(op.ServiceID),
+			Replicas:         op.TargetReplicas,
+			Operation:        toLifecycleOperation(op),
+			UsedOperationIDs: operationIDs(used),
+		}
+	} else {
+		state, err = c.lifecycleState(ctx, sv, op)
+		if err != nil {
+			unlock()
+			return
+		}
 	}
 	committed := lifecycle.Committed(*toLifecycleOperation(op))
 	next, _, err := lifecycle.Transition(state, lifecycle.Event{
@@ -1333,7 +1327,9 @@ func (c *Controller) failOperation(ctx context.Context, opID lifecycle.Operation
 	}
 	now := time.Now().UTC()
 	updated := c.persistOperation(op, next.Operation, now)
-	c.compensateFailedLocked(ctx, sv, updated, committed, message)
+	if sv != nil {
+		c.compensateFailedLocked(ctx, sv, updated, committed, message)
+	}
 	if err := c.appendOperationEvent(ctx, updated, lifecycle.EventFail, message); err != nil {
 		c.logf("append fail event %s: %v", opID, err)
 	}
@@ -1341,7 +1337,7 @@ func (c *Controller) failOperation(ctx context.Context, opID lifecycle.Operation
 		c.logf("persist failed operation %s: %v", opID, err)
 	}
 	c.recordOperationLifecycle(ctx, updated, store.EventFailed, message)
-	if committed && updated.PreviousReleaseID != "" {
+	if sv != nil && committed && updated.PreviousReleaseID != "" {
 		c.reconcileActiveRelease(ctx, updated.ServiceID, updated.PreviousReleaseID)
 	}
 	unlock()
@@ -1518,8 +1514,24 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 	case lifecycle.OperationScale:
 		return c.finalizeScaleLocked(ctx, sv, updated)
 	case lifecycle.OperationDestroy:
+		deleteVolume := updated.PurgeData
+		if !deleteVolume {
+			if _, err := c.backupSpec(ctx, sv); err == nil {
+				deleteVolume = true
+			} else if !errors.Is(err, ErrValidation) {
+				return err
+			}
+		}
 		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
 			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
+		}
+		if deleteVolume {
+			if err := c.be.DeleteVolume(ctx, backend.VolumeSpec{
+				ServiceID: updated.ServiceID,
+				Name:      persistence.VolumeName(updated.ServiceID),
+			}); err != nil {
+				return fmt.Errorf("delete destroyed service volume %s: %w", updated.ServiceID, err)
+			}
 		}
 	case lifecycle.OperationRestore:
 	case lifecycle.OperationRollback, lifecycle.OperationConfigChange, lifecycle.OperationRestart:

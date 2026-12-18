@@ -68,6 +68,56 @@ func (c *Controller) backupSpec(ctx context.Context, sv *store.Service) (backend
 	}, nil
 }
 
+func (c *Controller) archiveVolumeToTemp(ctx context.Context, dir, pattern string, serviceID store.ServiceID, spec backend.VolumeSpec, restartOnError func() error) (string, int64, error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", 0, fmt.Errorf("create archive: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			if err := os.Remove(tmpName); err != nil && !os.IsNotExist(err) {
+				c.logf("remove temporary archive %s: %v", tmpName, err)
+			}
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		closeErr := tmp.Close()
+		return "", 0, errors.Join(fmt.Errorf("secure archive: %w", err), closeErr)
+	}
+	if err := c.be.Destroy(ctx, serviceID); err != nil {
+		closeErr := tmp.Close()
+		return "", 0, errors.Join(fmt.Errorf("stop service: %w", err), closeErr)
+	}
+	var archiveErr error
+	if err := c.be.ArchiveVolume(ctx, spec, tmp); err != nil {
+		archiveErr = fmt.Errorf("archive volume: %w", err)
+		if closeErr := tmp.Close(); closeErr != nil {
+			archiveErr = errors.Join(archiveErr, closeErr)
+		}
+	} else if err := tmp.Sync(); err != nil {
+		archiveErr = fmt.Errorf("sync archive: %w", err)
+		if closeErr := tmp.Close(); closeErr != nil {
+			archiveErr = errors.Join(archiveErr, closeErr)
+		}
+	} else if err := tmp.Close(); err != nil {
+		archiveErr = fmt.Errorf("close archive: %w", err)
+	}
+	if archiveErr != nil {
+		if restartErr := restartOnError(); restartErr != nil {
+			return "", 0, errors.Join(archiveErr, fmt.Errorf("restart service: %w", restartErr))
+		}
+		return "", 0, archiveErr
+	}
+	info, err := os.Stat(tmpName)
+	if err != nil {
+		return "", 0, fmt.Errorf("stat archive: %w", err)
+	}
+	cleanup = false
+	return tmpName, info.Size(), nil
+}
+
 func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID) (*store.Backup, error) {
 	unlock := c.lockService(serviceID)
 	defer unlock()
@@ -98,63 +148,28 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp(dir, ".backup-*")
+	opCtx := context.WithoutCancel(ctx)
+	tmpName, size, err := c.archiveVolumeToTemp(opCtx, dir, ".backup-*", serviceID, spec, func() error {
+		return c.restartOnRelease(opCtx, sv, sv.ActiveReleaseID)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("create backup archive: %w", err)
+		return nil, err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
+	installed := false
 	defer func() {
-		if cleanup {
+		if !installed {
 			if err := os.Remove(tmpName); err != nil && !os.IsNotExist(err) {
 				c.logf("remove temporary backup %s: %v", tmpName, err)
 			}
 		}
 	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		if closeErr := tmp.Close(); closeErr != nil {
-			return nil, errors.Join(fmt.Errorf("secure backup archive: %w", err), closeErr)
-		}
-		return nil, fmt.Errorf("secure backup archive: %w", err)
-	}
-	opCtx := context.WithoutCancel(ctx)
-	if err := c.be.Destroy(opCtx, serviceID); err != nil {
-		if closeErr := tmp.Close(); closeErr != nil {
-			return nil, errors.Join(fmt.Errorf("stop service for backup: %w", err), closeErr)
-		}
-		return nil, fmt.Errorf("stop service for backup: %w", err)
-	}
-	var backupErr error
-	if err := c.be.ArchiveVolume(opCtx, spec, tmp); err != nil {
-		backupErr = fmt.Errorf("archive volume: %w", err)
-		if closeErr := tmp.Close(); closeErr != nil {
-			backupErr = errors.Join(backupErr, closeErr)
-		}
-	} else if err := tmp.Sync(); err != nil {
-		backupErr = fmt.Errorf("sync backup archive: %w", err)
-		if closeErr := tmp.Close(); closeErr != nil {
-			backupErr = errors.Join(backupErr, closeErr)
-		}
-	} else if err := tmp.Close(); err != nil {
-		backupErr = fmt.Errorf("close backup archive: %w", err)
-	}
-	if backupErr != nil {
-		if restartErr := c.restoreRelease(opCtx, sv, sv.ActiveReleaseID); restartErr != nil {
-			return nil, errors.Join(backupErr, fmt.Errorf("restart service after backup: %w", restartErr))
-		}
-		return nil, backupErr
-	}
-	if err := c.restoreRelease(opCtx, sv, sv.ActiveReleaseID); err != nil {
+	if err := c.restartOnRelease(opCtx, sv, sv.ActiveReleaseID); err != nil {
 		return nil, fmt.Errorf("restart service after backup: %w", err)
-	}
-	info, err := os.Stat(tmpName)
-	if err != nil {
-		return nil, fmt.Errorf("stat backup archive: %w", err)
 	}
 	if err := os.Rename(tmpName, finalPath); err != nil {
 		return nil, fmt.Errorf("install backup archive: %w", err)
 	}
-	cleanup = false
+	installed = true
 	if err := os.Chmod(finalPath, 0o600); err != nil {
 		if removeErr := os.Remove(finalPath); removeErr != nil {
 			return nil, errors.Join(fmt.Errorf("secure backup archive: %w", err), removeErr)
@@ -165,7 +180,7 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 		ID:        backupID,
 		ServiceID: sv.ID,
 		Filename:  filename,
-		SizeBytes: info.Size(),
+		SizeBytes: size,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := c.st.CreateBackup(opCtx, record); err != nil {
@@ -320,7 +335,7 @@ func (c *Controller) StartRestore(ctx context.Context, backupID store.BackupID, 
 	return op, nil
 }
 
-func (c *Controller) restoreRelease(ctx context.Context, sv *store.Service, releaseID store.ReleaseID) error {
+func (c *Controller) restartOnRelease(ctx context.Context, sv *store.Service, releaseID store.ReleaseID) error {
 	rel, err := c.st.GetRelease(ctx, releaseID)
 	if err != nil {
 		return err
@@ -408,94 +423,58 @@ func (c *Controller) performRestore(ctx context.Context, op *store.Operation) er
 	if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove stale restore safety archive: %w", err)
 	}
-	safety, err := os.CreateTemp(dir, ".restore-*")
+	tmpPath, _, err := c.archiveVolumeToTemp(ctx, dir, ".restore-*", op.ServiceID, spec, func() error {
+		return c.restartOnRelease(ctx, sv, op.TargetReleaseID)
+	})
 	if err != nil {
-		return fmt.Errorf("create restore safety archive: %w", err)
-	}
-	tmpPath := safety.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
-				c.logf("remove temporary restore safety archive: %v", err)
-			}
-		}
-	}()
-	if err := safety.Chmod(0o600); err != nil {
-		if closeErr := safety.Close(); closeErr != nil {
-			return errors.Join(fmt.Errorf("secure restore safety archive: %w", err), closeErr)
-		}
-		return fmt.Errorf("secure restore safety archive: %w", err)
-	}
-	if err := c.be.Destroy(ctx, op.ServiceID); err != nil {
-		if closeErr := safety.Close(); closeErr != nil {
-			return errors.Join(fmt.Errorf("stop service for restore: %w", err), closeErr)
-		}
-		return fmt.Errorf("stop service for restore: %w", err)
-	}
-	if err := c.be.ArchiveVolume(ctx, spec, safety); err != nil {
-		archiveErr := fmt.Errorf("archive current volume: %w", err)
-		if closeErr := safety.Close(); closeErr != nil {
-			archiveErr = errors.Join(archiveErr, closeErr)
-		}
-		if restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
-			return errors.Join(archiveErr, fmt.Errorf("restart service: %w", restartErr))
-		}
-		return archiveErr
-	}
-	var safetyErr error
-	if err := safety.Sync(); err != nil {
-		safetyErr = fmt.Errorf("sync restore safety archive: %w", err)
-		if closeErr := safety.Close(); closeErr != nil {
-			safetyErr = errors.Join(safetyErr, closeErr)
-		}
-	} else if err := safety.Close(); err != nil {
-		safetyErr = fmt.Errorf("close restore safety archive: %w", err)
-	}
-	if safetyErr != nil {
-		if restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
-			return errors.Join(safetyErr, fmt.Errorf("restart service: %w", restartErr))
-		}
-		return safetyErr
+		return err
 	}
 	if err := os.Rename(tmpPath, safetyPath); err != nil {
+		if removeErr := os.Remove(tmpPath); removeErr != nil && !os.IsNotExist(removeErr) {
+			c.logf("remove temporary restore safety archive: %v", removeErr)
+		}
 		installErr := fmt.Errorf("install restore safety archive: %w", err)
-		if restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
+		if restartErr := c.restartOnRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
 			return errors.Join(installErr, fmt.Errorf("restart service: %w", restartErr))
 		}
 		return installErr
 	}
-	cleanupTmp = false
-	defer func() {
-		if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
-			c.logf("remove restore safety archive: %v", err)
-		}
-	}()
 	if err := c.be.RestoreVolume(ctx, spec, archive); err != nil {
 		restoreErr := fmt.Errorf("restore volume: %w", err)
 		safetyErr := c.reopenSafety(ctx, spec, safetyPath)
 		if safetyErr != nil {
 			safetyErr = fmt.Errorf("restore safety archive for service %s: %w", sv.ID, safetyErr)
+		} else {
+			c.removeSafetyArchive(safetyPath)
 		}
-		restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID)
+		restartErr := c.restartOnRelease(ctx, sv, op.TargetReleaseID)
 		if restartErr != nil {
 			restartErr = fmt.Errorf("restart service after restore failure: %w", restartErr)
 		}
 		return errors.Join(restoreErr, safetyErr, restartErr)
 	}
-	if err := c.restoreRelease(ctx, sv, op.TargetReleaseID); err != nil {
+	if err := c.restartOnRelease(ctx, sv, op.TargetReleaseID); err != nil {
 		restartErr := fmt.Errorf("restart service: %w", err)
 		safetyErr := c.reopenSafety(ctx, spec, safetyPath)
 		if safetyErr != nil {
 			safetyErr = fmt.Errorf("restore safety archive for service %s: %w", sv.ID, safetyErr)
+		} else {
+			c.removeSafetyArchive(safetyPath)
 		}
-		recoveryErr := c.restoreRelease(ctx, sv, op.TargetReleaseID)
+		recoveryErr := c.restartOnRelease(ctx, sv, op.TargetReleaseID)
 		if recoveryErr != nil {
 			recoveryErr = fmt.Errorf("restart service after restore failure: %w", recoveryErr)
 		}
 		return errors.Join(restartErr, safetyErr, recoveryErr)
 	}
+	c.removeSafetyArchive(safetyPath)
 	return nil
+}
+
+func (c *Controller) removeSafetyArchive(safetyPath string) {
+	if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
+		c.logf("remove restore safety archive: %v", err)
+	}
 }
 
 func (c *Controller) reopenSafety(ctx context.Context, spec backend.VolumeSpec, safetyPath string) error {

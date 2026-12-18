@@ -29,6 +29,8 @@ func TestResolveDataPathPresetsAndOverrides(t *testing.T) {
 		{store.TypeDatabase, "", "mongo:7", "", "", false},
 		{store.TypeDatabase, store.EnginePostgres, "postgres:16", "/srv/custom/data", "/srv/custom/data", false},
 		{store.TypeWeb, "", "busybox:latest", "", "", false},
+		{store.TypeWeb, store.EngineRedis, "busybox:latest", "", "", false},
+		{store.TypeWeb, store.EnginePostgres, "busybox:latest", "", "", false},
 		{store.TypeWeb, "", "busybox:latest", "/var/www/data", "/var/www/data", false},
 		{store.TypeWeb, "", "busybox:latest", "relative/path", "", true},
 		{store.TypeDatabase, "", "postgres:16", "/var/../etc", "", true},

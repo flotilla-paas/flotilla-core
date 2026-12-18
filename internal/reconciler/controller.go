@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -52,11 +50,7 @@ var ErrValidation = errors.New("validation")
 var ErrConflict = store.ErrConflict
 
 func NewController(st store.Store, be backend.Backend, bld *build.Builder, sealer *crypto.Sealer, ng *router.NginxManager, ingress *router.Ingress, logf func(string, ...any)) *Controller {
-	backupsDir := filepath.Join(os.TempDir(), "flotilla-backups")
-	if root := os.Getenv("FLOTILLA_ROOT"); root != "" {
-		backupsDir = filepath.Join(root, "backups")
-	}
-	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, projectLocks: map[store.ProjectID]*keyedLock{}, environmentLocks: map[store.EnvironmentID]*keyedLock{}, publicSuffix: "flotilla.local", backupsDir: backupsDir}
+	c := &Controller{st: st, be: be, bld: bld, sealer: sealer, ng: ng, ingress: ingress, logf: logf, buildLogs: NewLogBus(), serviceLocks: map[store.ServiceID]*sync.Mutex{}, projectLocks: map[store.ProjectID]*keyedLock{}, environmentLocks: map[store.EnvironmentID]*keyedLock{}, publicSuffix: "flotilla.local"}
 	return c
 }
 
@@ -329,7 +323,7 @@ func (c *Controller) deleteEnvironmentLocked(ctx context.Context, e *store.Envir
 		return err
 	}
 	for _, sv := range services {
-		if err := c.Destroy(ctx, sv.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := c.destroyForDeletion(ctx, sv); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 	}
@@ -339,6 +333,15 @@ func (c *Controller) deleteEnvironmentLocked(ctx context.Context, e *store.Envir
 		}
 	}
 	return c.st.DeleteEnvironment(ctx, e.ID)
+}
+
+func (c *Controller) destroyForDeletion(ctx context.Context, sv *store.Service) error {
+	op, err := c.StartDestroy(ctx, sv.ID, sv.Type == store.TypeDatabase)
+	if err != nil {
+		return err
+	}
+	_, err = c.WaitOperation(context.Background(), op.ID)
+	return err
 }
 
 type CreateServiceInput struct {

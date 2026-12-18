@@ -33,6 +33,8 @@ type fakeBackend struct {
 	deleteVolumes   []string
 	failArchive     error
 	failRestore     error
+	onDeleteVolume  func()
+	deleteVolumeErr error
 }
 
 func (f *fakeBackend) Reconcile(_ context.Context, intent backend.Intent) (backend.ServiceState, error) {
@@ -105,7 +107,10 @@ func (f *fakeBackend) RestoreVolume(_ context.Context, _ backend.VolumeSpec, src
 
 func (f *fakeBackend) DeleteVolume(_ context.Context, spec backend.VolumeSpec) error {
 	f.deleteVolumes = append(f.deleteVolumes, spec.Name)
-	return nil
+	if f.onDeleteVolume != nil {
+		f.onDeleteVolume()
+	}
+	return f.deleteVolumeErr
 }
 
 func (f *fakeBackend) RemoveNetwork(_ context.Context, name string) error {

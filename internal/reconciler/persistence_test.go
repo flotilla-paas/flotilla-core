@@ -142,7 +142,8 @@ func TestBackupLifecycleAndRestoreOperation(t *testing.T) {
 func TestRestoreFailureReportsAndKeepsServiceRecoverable(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
-	ctrl.SetBackupsDir(t.TempDir())
+	dir := t.TempDir()
+	ctrl.SetBackupsDir(dir)
 	be.archiveData = []byte("backup-content")
 	sv := createDatabaseService(t, ctrl, store.EngineRedis, "redis:7", "")
 	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
@@ -163,6 +164,9 @@ func TestRestoreFailureReportsAndKeepsServiceRecoverable(t *testing.T) {
 	}
 	if _, gerr := ctrl.Store().GetService(ctx, sv.ID); gerr != nil {
 		t.Fatalf("service lost after failed restore: %v", gerr)
+	}
+	if _, statErr := os.Stat(ctrl.restoreSafetyPath(dir, op.ID)); statErr != nil {
+		t.Fatalf("safety archive after failed recovery: %v", statErr)
 	}
 }
 
@@ -365,5 +369,83 @@ func TestBackupStopsAndRestartsService(t *testing.T) {
 	}
 	if be.reconcileCalls <= reconcileBefore {
 		t.Fatal("backup did not restart service")
+	}
+}
+
+func TestPurgeDestroyDeletesVolumeAfterServiceRemoval(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := createDatabaseService(t, ctrl, store.EnginePostgres, "postgres:16", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	var deleteErr error
+	be.onDeleteVolume = func() {
+		_, deleteErr = ctrl.Store().GetService(ctx, sv.ID)
+	}
+	op, err := ctrl.StartDestroy(ctx, sv.ID, true)
+	if err != nil {
+		t.Fatalf("start purge destroy: %v", err)
+	}
+	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
+		t.Fatalf("wait purge destroy: %v", err)
+	}
+	if !errors.Is(deleteErr, store.ErrNotFound) {
+		t.Fatalf("service at volume deletion error = %v, want not found", deleteErr)
+	}
+}
+
+func TestPurgeDestroyVolumeFailureReportsWithoutResurrection(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := createDatabaseService(t, ctrl, store.EnginePostgres, "postgres:16", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	be.deleteVolumeErr = errors.New("volume delete failed")
+	op, err := ctrl.StartDestroy(ctx, sv.ID, true)
+	if err != nil {
+		t.Fatalf("start purge destroy: %v", err)
+	}
+	final, err := ctrl.WaitOperation(context.Background(), op.ID)
+	if err == nil || final.Status != lifecycle.OperationFailed {
+		t.Fatalf("destroy final=%+v err=%v, want failure", final, err)
+	}
+	if _, gerr := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(gerr, store.ErrNotFound) {
+		t.Fatalf("service after failed volume delete = %v, want not found", gerr)
+	}
+}
+
+func TestDeleteEnvironmentPurgesDatabaseService(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Data")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	env, err := ctrl.CreateEnvironment(ctx, p.ID, "Staging")
+	if err != nil {
+		t.Fatalf("create environment: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: env.ID,
+		Name:          "DB",
+		Type:          store.TypeDatabase,
+		Source:        store.SourceImage,
+		Image:         "postgres:16",
+		Engine:        store.EnginePostgres,
+	})
+	if err != nil {
+		t.Fatalf("create database service: %v", err)
+	}
+	if err := ctrl.DeleteEnvironment(ctx, env.ID); err != nil {
+		t.Fatalf("delete environment: %v", err)
+	}
+	if _, gerr := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(gerr, store.ErrNotFound) {
+		t.Fatalf("service after environment delete = %v, want not found", gerr)
+	}
+	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
+		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
 	}
 }

@@ -495,6 +495,9 @@ func (d *DockerBackend) ensureVolume(ctx context.Context, in Intent) error {
 		if owner := existing.Labels[labelService]; owner != "" && owner != string(in.ServiceID) {
 			return fmt.Errorf("volume %s belongs to another service", name)
 		}
+		if existing.Labels[labelService] != string(in.ServiceID) || existing.Labels[labelManaged] != "true" || existing.Labels[labelVolume] != "true" {
+			return fmt.Errorf("volume %s is missing service ownership labels", name)
+		}
 		return nil
 	}
 	if !errdefs.IsNotFound(err) {

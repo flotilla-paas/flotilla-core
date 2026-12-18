@@ -94,14 +94,15 @@ func ResolveDataPath(kind store.ServiceType, engine store.EngineType, image, ove
 	if override != "" {
 		return NormalizeDataPath(override)
 	}
+	if kind != store.TypeDatabase {
+		return "", nil
+	}
 	if preset, ok := PresetPath(engine); ok {
 		return preset, nil
 	}
-	if kind == store.TypeDatabase {
-		if detected := EngineFromImage(image); detected != "" {
-			if preset, ok := PresetPath(detected); ok {
-				return preset, nil
-			}
+	if detected := EngineFromImage(image); detected != "" {
+		if preset, ok := PresetPath(detected); ok {
+			return preset, nil
 		}
 	}
 	return "", nil
