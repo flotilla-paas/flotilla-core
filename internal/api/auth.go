@@ -100,7 +100,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if mutation(r.Method) {
-			if !s.originAllowed(r.Header.Get("Origin")) {
+			if origin := r.Header.Get("Origin"); !s.originAllowed(origin) && !sameOriginRequest(r, origin) {
 				writeErr(w, r, http.StatusForbidden, codeForbidden, "origin not allowed", nil)
 				return
 			}
