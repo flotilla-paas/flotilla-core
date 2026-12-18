@@ -125,6 +125,7 @@ var migrations = []migration{
 	{version: 7, up: migrateWebhooks},
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
+	{version: 10, up: migrateDomains},
 }
 
 func migrate(db *sql.DB) error {
@@ -505,5 +506,39 @@ CREATE TABLE IF NOT EXISTS console_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_console_sessions_session ON console_sessions(session_id);
 `)
+	return err
+}
+
+func migrateDomains(ctx context.Context, tx *sql.Tx) error {
+	columns := []string{
+		`domain_type TEXT NOT NULL DEFAULT 'custom'`,
+		`domain_status TEXT NOT NULL DEFAULT 'pending'`,
+		`dns_target TEXT NOT NULL DEFAULT ''`,
+		`dns_instructions TEXT NOT NULL DEFAULT ''`,
+		`certificate_status TEXT NOT NULL DEFAULT 'none'`,
+		`certificate_expires_at TIMESTAMP`,
+		`certificate_error TEXT NOT NULL DEFAULT ''`,
+		`certificate_attempts INTEGER NOT NULL DEFAULT 0`,
+		`certificate_next_attempt_at TIMESTAMP`,
+		`updated_at TIMESTAMP`,
+	}
+	for _, col := range columns {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE domains ADD COLUMN `+col); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE domains SET domain_type=CASE WHEN managed=1 THEN 'managed' ELSE 'custom' END`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE domains SET domain_status=CASE WHEN managed=1 THEN 'active' ELSE 'verified' END`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE domains SET updated_at=created_at WHERE updated_at IS NULL`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_domains_hostname ON domains(hostname)`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_domains_hostname_lower ON domains(lower(hostname))`)
 	return err
 }

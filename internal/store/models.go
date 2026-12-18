@@ -152,12 +152,48 @@ type EnvVar struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type DomainType string
+
+const (
+	DomainManaged DomainType = "managed"
+	DomainCustom  DomainType = "custom"
+)
+
+type DomainStatus string
+
+const (
+	DomainPending  DomainStatus = "pending"
+	DomainVerified DomainStatus = "verified"
+	DomainActive   DomainStatus = "active"
+	DomainError    DomainStatus = "error"
+)
+
+type CertificateStatus string
+
+const (
+	CertificateNone     CertificateStatus = "none"
+	CertificatePending  CertificateStatus = "pending"
+	CertificateRenewing CertificateStatus = "renewing"
+	CertificateActive   CertificateStatus = "active"
+	CertificateError    CertificateStatus = "error"
+)
+
 type Domain struct {
-	ID        DomainID  `json:"id"`
-	ServiceID ServiceID `json:"service_id"`
-	Hostname  string    `json:"hostname"`
-	Managed   bool      `json:"managed"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                     DomainID          `json:"id"`
+	ServiceID              ServiceID         `json:"service_id"`
+	Hostname               string            `json:"hostname"`
+	Managed                bool              `json:"managed"`
+	Type                   DomainType        `json:"type"`
+	Status                 DomainStatus      `json:"status"`
+	DNSVerificationTarget  string            `json:"dns_verification_target,omitempty"`
+	DNSInstructions        string            `json:"dns_instructions,omitempty"`
+	CertificateStatus      CertificateStatus `json:"certificate_status"`
+	CertificateExpiresAt   *time.Time        `json:"certificate_expires_at,omitempty"`
+	CertificateError       string            `json:"certificate_error,omitempty"`
+	CertificateAttempts    int               `json:"certificate_attempts,omitempty"`
+	CertificateNextAttempt *time.Time        `json:"certificate_next_attempt_at,omitempty"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
 type Attachment struct {

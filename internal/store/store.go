@@ -53,6 +53,9 @@ type Store interface {
 	DeleteEnvVar(ctx context.Context, serviceID ServiceID, key string) error
 
 	CreateDomain(ctx context.Context, d *Domain) error
+	GetDomain(ctx context.Context, id DomainID) (*Domain, error)
+	GetDomainByHostname(ctx context.Context, hostname string) (*Domain, error)
+	UpdateDomain(ctx context.Context, d *Domain) error
 	ListDomains(ctx context.Context, serviceID ServiceID) ([]*Domain, error)
 	ListAllDomains(ctx context.Context) ([]*Domain, error)
 	DeleteDomain(ctx context.Context, id DomainID) error

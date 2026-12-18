@@ -595,16 +595,115 @@ func (s *SQLiteStore) DeleteEnvVar(ctx context.Context, serviceID ServiceID, key
 	return err
 }
 
+const domainCols = `id,service_id,hostname,managed,domain_type,domain_status,dns_target,dns_instructions,certificate_status,certificate_expires_at,certificate_error,certificate_attempts,certificate_next_attempt_at,created_at,updated_at`
+
+func normalizeDomainFields(d *Domain) {
+	d.Hostname = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.Hostname), "."))
+	if d.Type == "" {
+		if d.Managed {
+			d.Type = DomainManaged
+		} else {
+			d.Type = DomainCustom
+		}
+	}
+	if d.Status == "" {
+		if d.Managed {
+			d.Status = DomainActive
+		} else {
+			d.Status = DomainPending
+		}
+	}
+	if d.CertificateStatus == "" {
+		d.CertificateStatus = CertificateNone
+	}
+	if d.CreatedAt.IsZero() {
+		d.CreatedAt = time.Now().UTC()
+	}
+	if d.UpdatedAt.IsZero() {
+		d.UpdatedAt = d.CreatedAt
+	}
+}
+
 func (s *SQLiteStore) CreateDomain(ctx context.Context, d *Domain) error {
+	normalizeDomainFields(d)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO domains (id,service_id,hostname,managed,created_at) VALUES (?,?,?,?,?)`,
-		d.ID, d.ServiceID, d.Hostname, boolToInt(d.Managed), d.CreatedAt)
-	return err
+		`INSERT INTO domains (id,service_id,hostname,managed,domain_type,domain_status,dns_target,dns_instructions,certificate_status,certificate_expires_at,certificate_error,certificate_attempts,certificate_next_attempt_at,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.ServiceID, d.Hostname, boolToInt(d.Managed), d.Type, d.Status, d.DNSVerificationTarget, d.DNSInstructions,
+		d.CertificateStatus, d.CertificateExpiresAt, d.CertificateError, d.CertificateAttempts, d.CertificateNextAttempt, d.CreatedAt, d.UpdatedAt)
+	if err != nil {
+		return wrapConflict(err, "domain hostname already exists")
+	}
+	return nil
+}
+
+func scanDomain(sc interface{ Scan(...any) error }) (*Domain, error) {
+	var d Domain
+	var managed int
+	var domainType, domainStatus, dnsTarget, dnsInstructions, certStatus, certError sql.NullString
+	var certExpires, nextAttempt, updatedAt sql.NullTime
+	err := sc.Scan(&d.ID, &d.ServiceID, &d.Hostname, &managed, &domainType, &domainStatus, &dnsTarget, &dnsInstructions,
+		&certStatus, &certExpires, &certError, &d.CertificateAttempts, &nextAttempt, &d.CreatedAt, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.Managed = managed != 0
+	d.Type = DomainType(domainType.String)
+	d.Status = DomainStatus(domainStatus.String)
+	d.DNSVerificationTarget = dnsTarget.String
+	d.DNSInstructions = dnsInstructions.String
+	d.CertificateStatus = CertificateStatus(certStatus.String)
+	d.CertificateError = certError.String
+	if certExpires.Valid {
+		v := certExpires.Time
+		d.CertificateExpiresAt = &v
+	}
+	if nextAttempt.Valid {
+		v := nextAttempt.Time
+		d.CertificateNextAttempt = &v
+	}
+	if updatedAt.Valid {
+		d.UpdatedAt = updatedAt.Time
+	} else {
+		d.UpdatedAt = d.CreatedAt
+	}
+	normalizeDomainFields(&d)
+	return &d, nil
+}
+
+func (s *SQLiteStore) GetDomain(ctx context.Context, id DomainID) (*Domain, error) {
+	return scanDomain(s.db.QueryRowContext(ctx, `SELECT `+domainCols+` FROM domains WHERE id=?`, id))
+}
+
+func (s *SQLiteStore) GetDomainByHostname(ctx context.Context, hostname string) (*Domain, error) {
+	return scanDomain(s.db.QueryRowContext(ctx, `SELECT `+domainCols+` FROM domains WHERE hostname=?`, hostname))
+}
+
+func (s *SQLiteStore) UpdateDomain(ctx context.Context, d *Domain) error {
+	normalizeDomainFields(d)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE domains SET hostname=?,managed=?,domain_type=?,domain_status=?,dns_target=?,dns_instructions=?,certificate_status=?,certificate_expires_at=?,certificate_error=?,certificate_attempts=?,certificate_next_attempt_at=?,updated_at=? WHERE id=?`,
+		d.Hostname, boolToInt(d.Managed), d.Type, d.Status, d.DNSVerificationTarget, d.DNSInstructions,
+		d.CertificateStatus, d.CertificateExpiresAt, d.CertificateError, d.CertificateAttempts, d.CertificateNextAttempt, d.UpdatedAt, d.ID)
+	if err != nil {
+		return wrapConflict(err, "domain hostname already exists")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID ServiceID) ([]*Domain, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,service_id,hostname,managed,created_at FROM domains WHERE service_id=? ORDER BY created_at,id`, serviceID)
+		`SELECT `+domainCols+` FROM domains WHERE service_id=? ORDER BY created_at,id`, serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +712,7 @@ func (s *SQLiteStore) ListDomains(ctx context.Context, serviceID ServiceID) ([]*
 }
 
 func (s *SQLiteStore) ListAllDomains(ctx context.Context) ([]*Domain, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,hostname,managed,created_at FROM domains ORDER BY created_at,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+domainCols+` FROM domains ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -624,20 +723,28 @@ func (s *SQLiteStore) ListAllDomains(ctx context.Context) ([]*Domain, error) {
 func collectDomains(rows *sql.Rows) ([]*Domain, error) {
 	var out []*Domain
 	for rows.Next() {
-		var d Domain
-		var managed int
-		if err := rows.Scan(&d.ID, &d.ServiceID, &d.Hostname, &managed, &d.CreatedAt); err != nil {
+		d, err := scanDomain(rows)
+		if err != nil {
 			return nil, err
 		}
-		d.Managed = managed != 0
-		out = append(out, &d)
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
 
 func (s *SQLiteStore) DeleteDomain(ctx context.Context, id DomainID) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM domains WHERE id=?`, id)
-	return err
+	res, err := s.db.ExecContext(ctx, `DELETE FROM domains WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) CreateAttachment(ctx context.Context, a *Attachment) error {
