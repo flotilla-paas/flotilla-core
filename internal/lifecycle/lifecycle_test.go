@@ -597,7 +597,7 @@ func TestRecoverInterrupted(t *testing.T) {
 		{name: "running config before commit", event: Event{Kind: EventConfigChange, Release: "rel_new"}, action: OperationConfigChange, to: StageHealthGate, active: "rel_old"},
 		{name: "running config after commit", event: Event{Kind: EventConfigChange, Release: "rel_new"}, action: OperationConfigChange, to: StageBackendCommit, committed: true, active: "rel_new"},
 		{name: "running rollback before commit", event: Event{Kind: EventRollback, Release: "rel_old"}, action: OperationRollback, to: StageHealthGate, active: "rel_old"},
-		{name: "pending scale", event: Event{Kind: EventScale, Release: "rel_old", Replicas: 3}, action: OperationScale, active: "rel_old"},
+		{name: "pending scale", event: Event{Kind: EventScale, Release: "rel_new", Replicas: 3}, action: OperationScale, active: "rel_old"},
 		{name: "running destroy", event: Event{Kind: EventDestroy}, action: OperationDestroy, to: StageDestroy, committed: true, active: "rel_old"},
 	}
 	for _, tc := range cases {
@@ -880,6 +880,58 @@ func TestDeployAndBuildRequireTargetRelease(t *testing.T) {
 				t.Fatalf("missing target changed state=%+v effects=%v", next, effects)
 			}
 		})
+	}
+}
+
+func TestPostCommitFailureRestoresPreviousHealth(t *testing.T) {
+	start := liveState("rel_old")
+	start.Healthy = false
+	start.Service = ServiceDegraded
+	state, _, err := Transition(start, Event{Kind: EventDeploy, Release: "rel_new"})
+	if err != nil {
+		t.Fatalf("start deploy: %v", err)
+	}
+	state, _ = advanceTo(t, state, []Stage{StageBuild, StageStartup, StageHealthGate, StageRouteSwap})
+	state, _, err = Transition(state, Event{Kind: EventFail})
+	if err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+	if state.ActiveRelease != "rel_old" || state.Healthy {
+		t.Fatalf("restored state active=%q healthy=%v", state.ActiveRelease, state.Healthy)
+	}
+}
+
+func TestPurgeOnlyAllowedForDestroy(t *testing.T) {
+	state, effects, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, Release: "rel_new", PurgeData: true})
+	if !errors.Is(err, ErrIllegalTransition) || len(effects) != 0 || !statesEqual(state, liveState("rel_old")) {
+		t.Fatalf("deploy purge error=%v state=%+v effects=%v", err, state, effects)
+	}
+	_, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, Release: "rel_other"})
+	if !errors.Is(err, ErrIllegalTransition) {
+		t.Fatalf("destroy mismatched release error=%v", err)
+	}
+	state, _, err = Transition(liveState("rel_old"), Event{Kind: EventDestroy, PurgeData: true})
+	if err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+	if state.Operation.TargetRelease != "rel_old" {
+		t.Fatalf("destroy target = %q", state.Operation.TargetRelease)
+	}
+}
+
+func TestRetryRequiresDistinctOperationID(t *testing.T) {
+	state, _, err := Transition(liveState("rel_old"), Event{Kind: EventDeploy, Release: "rel_new", OperationID: "op_old"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	state, _, err = Transition(state, Event{Kind: EventFail})
+	if err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+	for _, id := range []OperationID{"", "op_old"} {
+		if _, _, err := Transition(state, Event{Kind: EventRetry, OperationID: id}); !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("retry id %q error = %v", id, err)
+		}
 	}
 }
 
