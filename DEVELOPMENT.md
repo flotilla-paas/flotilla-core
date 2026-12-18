@@ -119,7 +119,7 @@ key — **back this up; losing it makes sealed secrets unrecoverable**), `flotil
 | `cmd/flotillad` | `main`: load config → open store → create sealer → build DockerBackend → wire Controller → start reconcile Loop + HTTP server; graceful shutdown; `reset-password`/`help` subcommands and first-run setup-token handling |
 | `internal/config` | `Config` + `Default()` + `FLOTILLA_*` env overrides |
 | `internal/crypto` | Envelope encryption: `LoadOrCreateSealer(path)`, `Seal`/`Open`. AES-256-GCM, per-secret DEK wrapped by a KEK stored in `secret.key` |
-| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Operation/OperationEvent/IdempotencyRecord/Admin/Session/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`operations.go`/`auth.go` (`SQLiteStore`) |
+| `internal/store` | `models.go` (Project/Service/Release/EnvVar/Domain/Attachment/DeployEvent/Operation/OperationEvent/IdempotencyRecord/Admin/Session/ConsoleHandoff/ConsoleSession/APIToken/OneTimeToken), `store.go` (`Store` repository interface), `sqlite.go`/`operations.go`/`auth.go` (`SQLiteStore`) |
 | `internal/backend` | `backend.go` (the `Backend` interface — **the K3s seam** — plus `Intent`/`ServiceState`/`ResourceStats`), `docker.go` (`DockerBackend`) |
 | `internal/build` | `Builder.Build()`: git clone → Dockerfile/BuildKit or Nixpacks → release-tagged image |
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |

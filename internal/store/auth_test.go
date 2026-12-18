@@ -256,8 +256,9 @@ func TestExchangeConsoleHandoffIsAtomic(t *testing.T) {
 	if err := st.CreateConsoleHandoff(ctx, handoff); err != nil {
 		t.Fatalf("create handoff: %v", err)
 	}
-	existing := &ConsoleSession{ID: "cses_dup", SessionID: session.ID, TokenHash: "existing-hash", CreatedAt: now}
-	if err := st.CreateConsoleSession(ctx, existing); err != nil {
+	if _, err := st.db.ExecContext(ctx,
+		`INSERT INTO console_sessions (id,session_id,token_hash,created_at,revoked_at) VALUES (?,?,?,?,?)`,
+		"cses_dup", session.ID, "existing-hash", now, nil); err != nil {
 		t.Fatalf("create existing console session: %v", err)
 	}
 	dup := &ConsoleSession{ID: "cses_dup", TokenHash: "dup-hash", CreatedAt: now}

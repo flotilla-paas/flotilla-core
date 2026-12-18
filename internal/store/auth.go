@@ -293,19 +293,6 @@ func consumeConsoleHandoffTx(ctx context.Context, tx *sql.Tx, tokenHash string, 
 	return sess, nil
 }
 
-func (s *SQLiteStore) ConsumeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time) (*Session, error) {
-	var sess *Session
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var err error
-		sess, err = consumeConsoleHandoffTx(ctx, tx, tokenHash, now)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return sess, nil
-}
-
 func (s *SQLiteStore) ExchangeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time, cs *ConsoleSession) (*Session, error) {
 	var sess *Session
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -328,22 +315,6 @@ func (s *SQLiteStore) ExchangeConsoleHandoff(ctx context.Context, tokenHash stri
 		return nil, err
 	}
 	return sess, nil
-}
-
-func (s *SQLiteStore) CreateConsoleSession(ctx context.Context, cs *ConsoleSession) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := pruneConsoleAuthTx(ctx, tx, cs.CreatedAt); err != nil {
-			return err
-		}
-		var revoked any
-		if cs.RevokedAt != nil {
-			revoked = *cs.RevokedAt
-		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO console_sessions (id,session_id,token_hash,created_at,revoked_at) VALUES (?,?,?,?,?)`,
-			cs.ID, cs.SessionID, cs.TokenHash, cs.CreatedAt, revoked)
-		return err
-	})
 }
 
 func (s *SQLiteStore) GetConsoleSessionByTokenHash(ctx context.Context, tokenHash string) (*ConsoleSession, *Session, error) {
