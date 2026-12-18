@@ -1,2 +1,0 @@
-7bec9e7f0d2acf1ca597fff5092bf2f379488023d72e32eb6de7a8aa05e2bca7  flotilla_v0.0.0-smoke_linux_amd64.tar.gz
-a5445cafdc5352bea9178ae3b1b52412a7bc894b0d9101269b4546b3377e2709  flotilla_v0.0.0-smoke_linux_arm64.tar.gz

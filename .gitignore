@@ -39,3 +39,6 @@ __pycache__/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# Release artifacts
+/dist/
