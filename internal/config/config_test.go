@@ -14,6 +14,7 @@ func clearAuthEnv(t *testing.T) {
 		"FLOTILLA_CONSOLE_ORIGIN",
 		"FLOTILLA_CORS_ORIGINS",
 		"FLOTILLA_TRUSTED_PROXIES",
+		"FLOTILLA_TRUSTED_PROXY_SECRET",
 		"FLOTILLA_LOCAL_TEST",
 		"FLOTILLA_LOCAL_TEST_MODE",
 	} {
@@ -60,6 +61,15 @@ func TestTrustedProxiesParsing(t *testing.T) {
 	want := []string{"127.0.0.1", "10.0.0.0/8"}
 	if !reflect.DeepEqual(cfg.TrustedProxies, want) {
 		t.Fatalf("trusted proxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+}
+
+func TestTrustedProxySecretParsing(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("FLOTILLA_TRUSTED_PROXY_SECRET", "  top-secret  ")
+	cfg := Default()
+	if cfg.TrustedProxySecret != "top-secret" {
+		t.Fatalf("trusted proxy secret = %q", cfg.TrustedProxySecret)
 	}
 }
 
