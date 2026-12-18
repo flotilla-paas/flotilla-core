@@ -20,7 +20,6 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -450,7 +449,7 @@ func (d *DockerBackend) Rollback(ctx context.Context, sid store.ServiceID, rid s
 	return err
 }
 
-func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID, purgeData bool) error {
+func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	existing, err := d.listContainers(ctx, sid, true)
@@ -462,17 +461,6 @@ func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID, purgeD
 		ids = append(ids, c.ID)
 	}
 	d.drainAndRemove(ctx, ids)
-	if purgeData {
-		vols, verr := d.cli.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(filters.Arg("label", labelService+"="+string(sid)))})
-		if verr != nil {
-			return verr
-		}
-		for _, v := range vols.Volumes {
-			if rerr := d.cli.VolumeRemove(ctx, v.Name, true); rerr != nil && !errdefs.IsNotFound(rerr) {
-				return rerr
-			}
-		}
-	}
 	return d.router.RemoveService(sid)
 }
 

@@ -17,7 +17,6 @@ type fakeBackend struct {
 	reconcileCalls  int
 	scaleCalls      int
 	destroyCalls    int
-	destroyPurges   []bool
 	removedNetworks []string
 	scaleIntent     backend.Intent
 	reconcileIntent backend.Intent
@@ -67,9 +66,8 @@ func (f *fakeBackend) Metrics(context.Context, store.ServiceID) (backend.Resourc
 
 func (f *fakeBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) error { return nil }
 
-func (f *fakeBackend) Destroy(_ context.Context, _ store.ServiceID, purgeData bool) error {
+func (f *fakeBackend) Destroy(_ context.Context, _ store.ServiceID) error {
 	f.destroyCalls++
-	f.destroyPurges = append(f.destroyPurges, purgeData)
 	if f.onDestroy != nil {
 		f.onDestroy()
 	}

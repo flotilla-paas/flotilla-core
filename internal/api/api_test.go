@@ -36,7 +36,7 @@ func (stubBackend) Metrics(context.Context, store.ServiceID) (backend.ResourceSt
 
 func (stubBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) error { return nil }
 
-func (stubBackend) Destroy(context.Context, store.ServiceID, bool) error { return nil }
+func (stubBackend) Destroy(context.Context, store.ServiceID) error { return nil }
 
 func (stubBackend) RemoveNetwork(context.Context, string) error { return nil }
 

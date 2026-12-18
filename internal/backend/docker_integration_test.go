@@ -80,7 +80,7 @@ func TestDockerRollingDeployHealthGateScaleRollbackSelfHeal(t *testing.T) {
 	sid := store.ServiceID("svc_int_" + suffix)
 	netName := "flotilla_test_" + suffix
 	t.Cleanup(func() {
-		if err := d.Destroy(context.Background(), sid, false); err != nil {
+		if err := d.Destroy(context.Background(), sid); err != nil {
 			t.Logf("cleanup destroy: %v", err)
 		}
 		if err := d.cli.NetworkRemove(context.Background(), netName); err != nil {

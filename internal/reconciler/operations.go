@@ -261,7 +261,7 @@ func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID,
 		return nil, rel, err
 	}
 	if err := c.st.SetDesiredRelease(ctx, sv, rel); err != nil {
-		return op, rel, err
+		c.Logf("set desired release %s failed: %v", rel.ID, err)
 	}
 	go c.executeOperation(op.ID)
 	return op, rel, nil
@@ -467,7 +467,7 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 	}
 	if created.Kind == lifecycle.OperationDeploy || created.Kind == lifecycle.OperationBuild || created.Kind == lifecycle.OperationScale {
 		if err := c.st.SetDesiredRelease(ctx, sv, &store.Release{ID: created.TargetReleaseID}); err != nil {
-			return created, err
+			c.Logf("set desired release %s failed: %v", created.TargetReleaseID, err)
 		}
 	}
 	go c.executeOperation(created.ID)
@@ -955,7 +955,7 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !operationStatusActive(current.Status) {
 		return errOperationStopped
 	}
-	return c.be.Destroy(ctx, op.ServiceID, op.PurgeData)
+	return c.be.Destroy(ctx, op.ServiceID)
 }
 
 func (c *Controller) failOperation(ctx context.Context, opID lifecycle.OperationID, reason lifecycle.FailureReason, message string) {
@@ -1240,7 +1240,7 @@ func (c *Controller) cleanupCancelled(ctx context.Context, opID lifecycle.Operat
 	if sv.ActiveReleaseID != "" {
 		c.reconcileActiveRelease(ctx, sv.ID, sv.ActiveReleaseID)
 	} else if op.Kind == lifecycle.OperationDeploy || op.Kind == lifecycle.OperationBuild {
-		if derr := c.be.Destroy(ctx, sv.ID, false); derr != nil {
+		if derr := c.be.Destroy(ctx, sv.ID); derr != nil {
 			c.logf("cleanup cancelled deploy %s: %v", sv.ID, derr)
 		}
 	}

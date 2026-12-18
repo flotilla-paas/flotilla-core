@@ -417,7 +417,7 @@ func TestRetryOlderFailedOperationRejectedWhileNewerActive(t *testing.T) {
 	}
 }
 
-func TestDestroyOperationForwardsPurgeData(t *testing.T) {
+func TestDestroyOperationPersistsPurgeData(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
 	sv := newTestService(t, ctrl)
@@ -432,8 +432,11 @@ func TestDestroyOperationForwardsPurgeData(t *testing.T) {
 	if final.Status != lifecycle.OperationSucceeded {
 		t.Fatalf("destroy status = %q, want succeeded", final.Status)
 	}
-	if len(be.destroyPurges) != 1 || !be.destroyPurges[0] {
-		t.Fatalf("destroy purge flags = %v, want [true]", be.destroyPurges)
+	if !final.PurgeData {
+		t.Fatalf("destroy purge data = %v, want true", final.PurgeData)
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
 	}
 }
 
