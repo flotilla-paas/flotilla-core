@@ -36,3 +36,6 @@ __pycache__/
 /console/node_modules/
 /console/.next/
 /console/out/
+
+# TypeScript incremental build info
+*.tsbuildinfo

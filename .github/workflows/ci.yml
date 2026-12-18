@@ -12,11 +12,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
       - name: Install golangci-lint
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
       - name: Install shellcheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-      - name: Run verify.sh
+      - name: Go, backend, and shell verification
         run: ./verify.sh
+      - name: Console verification
+        run: ./verify-console.sh
+      - name: Docker integration verification
+        run: ./verify-integration.sh
