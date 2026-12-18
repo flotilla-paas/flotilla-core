@@ -368,6 +368,13 @@ func TestOperationIdentityRejectsMalformedAndMismatchedRecords(t *testing.T) {
 		if err := st.CreateWebhookDelivery(ctx, badDelivery); !errors.Is(err, ErrInvalidOperationID) {
 			t.Fatalf("standalone delivery id %q error = %v, want invalid operation id", badID, err)
 		}
+		badEvent := eventFor(badID)
+		if err := st.AppendOperationEvent(ctx, badEvent); !errors.Is(err, ErrInvalidOperationID) {
+			t.Fatalf("appended event id %q error = %v, want invalid operation id", badID, err)
+		}
+		if badEvent.ID != 0 {
+			t.Fatalf("rejected appended event %q got id %d", badID, badEvent.ID)
+		}
 	}
 	crossDelivery := &WebhookDelivery{ServiceID: other.ID, DedupeKey: "cross", OperationID: validOp.ID, CreatedAt: now}
 	if err := st.CreateWebhookDelivery(ctx, crossDelivery); !errors.Is(err, ErrInvalidOperationID) {
@@ -380,5 +387,12 @@ func TestOperationIdentityRejectsMalformedAndMismatchedRecords(t *testing.T) {
 	validDelivery := &WebhookDelivery{ServiceID: sv.ID, DedupeKey: "valid_ref", OperationID: validOp.ID, CreatedAt: now}
 	if err := st.CreateWebhookDelivery(ctx, validDelivery); err != nil {
 		t.Fatalf("valid standalone delivery: %v", err)
+	}
+	validEvent := eventFor(validOp.ID)
+	if err := st.AppendOperationEvent(ctx, validEvent); err != nil {
+		t.Fatalf("valid appended event: %v", err)
+	}
+	if validEvent.ID == 0 {
+		t.Fatalf("valid appended event missing id")
 	}
 }

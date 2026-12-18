@@ -261,6 +261,13 @@ func (s *SQLiteStore) ListOperations(ctx context.Context, filter OperationFilter
 }
 
 func (s *SQLiteStore) AppendOperationEvent(ctx context.Context, ev *OperationEvent) error {
+	op, err := s.validateOperationReference(ctx, ev.OperationID, "event operation id")
+	if err != nil {
+		return err
+	}
+	if err := validateOperationEvent(op, ev); err != nil {
+		return err
+	}
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
 	}
