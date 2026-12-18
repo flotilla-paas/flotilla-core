@@ -16,6 +16,19 @@ type operationSpec struct {
 	stages    []lifecycle.Stage
 }
 
+type OperationOptions struct {
+	RequestMetadata        string
+	IdempotencyKey         store.IdempotencyKey
+	IdempotencyFingerprint string
+}
+
+func firstOperationOptions(opts []OperationOptions) OperationOptions {
+	if len(opts) > 0 {
+		return opts[0]
+	}
+	return OperationOptions{}
+}
+
 var operationSpecs = map[lifecycle.OperationKind]operationSpec{
 	lifecycle.OperationDeploy:       {eventKind: lifecycle.EventDeploy, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageBuild, lifecycle.StageStartup, lifecycle.StageHealthGate, lifecycle.StageRouteSwap, lifecycle.StageDrain, lifecycle.StageCleanup}},
 	lifecycle.OperationBuild:        {eventKind: lifecycle.EventBuild, stages: []lifecycle.Stage{lifecycle.StageQueued, lifecycle.StageBuild, lifecycle.StageStartup, lifecycle.StageHealthGate, lifecycle.StageRouteSwap, lifecycle.StageDrain, lifecycle.StageCleanup}},
@@ -121,7 +134,7 @@ func (c *Controller) persistOperation(base *store.Operation, op *lifecycle.Opera
 	return &next
 }
 
-func (c *Controller) appendOperationEvent(ctx context.Context, op *store.Operation, kind lifecycle.EventKind, message string) error {
+func operationEventFor(op *store.Operation, kind lifecycle.EventKind, message string) *store.OperationEvent {
 	ev := &store.OperationEvent{
 		OperationID: op.ID,
 		Kind:        kind,
@@ -141,10 +154,14 @@ func (c *Controller) appendOperationEvent(ctx context.Context, op *store.Operati
 	if ev.Progress.Stage == "" {
 		ev.Progress.Stage = ev.Stage
 	}
-	return c.st.AppendOperationEvent(ctx, ev)
+	return ev
 }
 
-func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Service, lc *lifecycle.Operation, metadata string, eventKind lifecycle.EventKind, message string) (*store.Operation, error) {
+func (c *Controller) appendOperationEvent(ctx context.Context, op *store.Operation, kind lifecycle.EventKind, message string) error {
+	return c.st.AppendOperationEvent(ctx, operationEventFor(op, kind, message))
+}
+
+func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Service, lc *lifecycle.Operation, opts OperationOptions, eventKind lifecycle.EventKind, message string) (*store.Operation, error) {
 	now := time.Now().UTC()
 	op := &store.Operation{
 		ID:              lc.ID,
@@ -153,19 +170,49 @@ func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Ser
 		EnvironmentID:   sv.EnvironmentID,
 		CreatedAt:       now,
 		UpdatedAt:       now,
-		RequestMetadata: metadata,
+		RequestMetadata: opts.RequestMetadata,
 	}
 	op = c.persistOperation(op, lc, now)
-	if err := c.st.CreateOperation(ctx, op); err != nil {
-		return nil, err
+	ev := operationEventFor(op, eventKind, message)
+	var rec *store.IdempotencyRecord
+	if opts.IdempotencyKey != "" {
+		rec = &store.IdempotencyRecord{
+			Key:         opts.IdempotencyKey,
+			Fingerprint: opts.IdempotencyFingerprint,
+			OperationID: op.ID,
+			CreatedAt:   now,
+			ExpiresAt:   now.Add(24 * time.Hour),
+		}
 	}
-	if err := c.appendOperationEvent(ctx, op, eventKind, message); err != nil {
-		return nil, err
+	type atomicOperationStore interface {
+		CreateOperationWithEvent(context.Context, *store.Operation, *store.OperationEvent, *store.IdempotencyRecord) error
 	}
+	if atomic, ok := c.st.(atomicOperationStore); ok {
+		if err := atomic.CreateOperationWithEvent(ctx, op, ev, rec); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := c.st.CreateOperation(ctx, op); err != nil {
+			return nil, err
+		}
+		if err := c.st.AppendOperationEvent(ctx, ev); err != nil {
+			return nil, err
+		}
+		if rec != nil {
+			if err := c.st.CreateIdempotencyRecord(ctx, rec); err != nil {
+				return nil, err
+			}
+		}
+	}
+	c.recordOperationLifecycle(ctx, op, store.EventStarted, message)
 	return op, nil
 }
 
-func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID, metadata string) (*store.Operation, *store.Release, error) {
+func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID, metadata string, opts ...OperationOptions) (*store.Operation, *store.Release, error) {
+	options := firstOperationOptions(opts)
+	if metadata != "" {
+		options.RequestMetadata = metadata
+	}
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -209,7 +256,7 @@ func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID,
 	if err := c.st.CreateRelease(ctx, rel); err != nil {
 		return nil, rel, err
 	}
-	op, err := c.createOperationFromState(ctx, sv, next.Operation, metadata, lifecycle.EventDeploy, "deploy queued")
+	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventDeploy, "deploy queued")
 	if err != nil {
 		return nil, rel, err
 	}
@@ -220,7 +267,8 @@ func (c *Controller) StartDeploy(ctx context.Context, serviceID store.ServiceID,
 	return op, rel, nil
 }
 
-func (c *Controller) StartScale(ctx context.Context, serviceID store.ServiceID, replicas int) (*store.Operation, error) {
+func (c *Controller) StartScale(ctx context.Context, serviceID store.ServiceID, replicas int, opts ...OperationOptions) (*store.Operation, error) {
+	options := firstOperationOptions(opts)
 	if replicas < 1 {
 		return nil, fmt.Errorf("%w: replicas must be >= 1", ErrValidation)
 	}
@@ -273,7 +321,7 @@ func (c *Controller) StartScale(ctx context.Context, serviceID store.ServiceID, 
 	if err := c.st.CreateRelease(ctx, target); err != nil {
 		return nil, err
 	}
-	op, err := c.createOperationFromState(ctx, sv, next.Operation, "", lifecycle.EventScale, fmt.Sprintf("scale to %d replicas", replicas))
+	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventScale, fmt.Sprintf("scale to %d replicas", replicas))
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +329,8 @@ func (c *Controller) StartScale(ctx context.Context, serviceID store.ServiceID, 
 	return op, nil
 }
 
-func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID) (*store.Operation, error) {
+func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceID, releaseID store.ReleaseID, opts ...OperationOptions) (*store.Operation, error) {
+	options := firstOperationOptions(opts)
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -324,7 +373,7 @@ func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceI
 	if err != nil {
 		return nil, err
 	}
-	op, err := c.createOperationFromState(ctx, sv, next.Operation, "", lifecycle.EventRollback, "rollback queued")
+	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventRollback, "rollback queued")
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +381,8 @@ func (c *Controller) StartRollback(ctx context.Context, serviceID store.ServiceI
 	return op, nil
 }
 
-func (c *Controller) StartDestroy(ctx context.Context, serviceID store.ServiceID, purgeData bool) (*store.Operation, error) {
+func (c *Controller) StartDestroy(ctx context.Context, serviceID store.ServiceID, purgeData bool, opts ...OperationOptions) (*store.Operation, error) {
+	options := firstOperationOptions(opts)
 	unlock := c.lockService(serviceID)
 	defer unlock()
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -355,7 +405,7 @@ func (c *Controller) StartDestroy(ctx context.Context, serviceID store.ServiceID
 	if err != nil {
 		return nil, err
 	}
-	op, err := c.createOperationFromState(ctx, sv, next.Operation, "", lifecycle.EventDestroy, "destroy queued")
+	op, err := c.createOperationFromState(ctx, sv, next.Operation, options, lifecycle.EventDestroy, "destroy queued")
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +413,8 @@ func (c *Controller) StartDestroy(ctx context.Context, serviceID store.ServiceID
 	return op, nil
 }
 
-func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.OperationID) (*store.Operation, error) {
+func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.OperationID, opts ...OperationOptions) (*store.Operation, error) {
+	options := firstOperationOptions(opts)
 	initial, err := c.st.GetOperation(ctx, opID)
 	if err != nil {
 		return nil, err
@@ -378,9 +429,15 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 	if err != nil {
 		return nil, err
 	}
-	state, err := c.lifecycleState(ctx, sv, op)
+	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, err
+	}
+	if state.Operation == nil || state.Operation.ID != opID {
+		if state.Operation != nil && operationStatusActive(state.Operation.Status) {
+			return nil, lifecycle.ErrOperationInProgress
+		}
+		return nil, lifecycle.ErrNoRetryableOperation
 	}
 	newID := lifecycle.OperationID(NewID("op"))
 	next, _, err := lifecycle.Transition(state, lifecycle.Event{
@@ -404,7 +461,7 @@ func (c *Controller) RetryOperation(ctx context.Context, opID lifecycle.Operatio
 			}
 		}
 	}
-	created, err := c.createOperationFromState(ctx, sv, queued, "", eventKindForAction(queued.Action), "retry queued")
+	created, err := c.createOperationFromState(ctx, sv, queued, options, eventKindForAction(queued.Action), "retry queued")
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +483,7 @@ func (c *Controller) WaitOperation(ctx context.Context, opID lifecycle.Operation
 			return nil, err
 		}
 		if !operationStatusActive(op.Status) {
-			if op.Status == lifecycle.OperationFailed {
+			if op.Status != lifecycle.OperationSucceeded {
 				if op.Message != "" {
 					return op, fmt.Errorf("%s: %s", op.Failure, op.Message)
 				}
@@ -476,9 +533,14 @@ func (c *Controller) CancelOperation(ctx context.Context, opID lifecycle.Operati
 	updated := c.persistOperation(op, next.Operation, now)
 	if updated.TargetReleaseID != "" && updated.TargetReleaseID != sv.ActiveReleaseID {
 		if updated.Kind == lifecycle.OperationDeploy || updated.Kind == lifecycle.OperationBuild || updated.Kind == lifecycle.OperationScale {
-			if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil && rel.Status != store.ReleaseActive {
+			rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID)
+			if rerr != nil {
+				c.logf("get cancelled release %s: %v", updated.TargetReleaseID, rerr)
+			} else if rel.Status != store.ReleaseActive {
 				rel.Message = "cancelled"
-				if _, ferr := c.st.MarkReleaseFailed(ctx, rel); ferr == nil {
+				if _, ferr := c.st.MarkReleaseFailed(ctx, rel); ferr != nil {
+					c.logf("mark cancelled release %s failed: %v", rel.ID, ferr)
+				} else {
 					rel.Status = store.ReleaseFailed
 				}
 			}
@@ -493,6 +555,7 @@ func (c *Controller) CancelOperation(ctx context.Context, opID lifecycle.Operati
 	if err := c.st.UpdateOperation(ctx, updated); err != nil {
 		return nil, err
 	}
+	c.recordOperationLifecycle(ctx, updated, store.EventAborted, "cancelled by user")
 	return updated, nil
 }
 
@@ -599,6 +662,55 @@ func (c *Controller) executeOperation(opID lifecycle.OperationID) {
 		}
 	}
 	c.succeedOperation(ctx, opID)
+}
+
+func deployEventKindForOperation(kind lifecycle.OperationKind) (store.EventKind, bool) {
+	switch kind {
+	case lifecycle.OperationDeploy, lifecycle.OperationBuild:
+		return store.EventDeploy, true
+	case lifecycle.OperationScale:
+		return store.EventScale, true
+	case lifecycle.OperationRollback:
+		return store.EventRollback, true
+	case lifecycle.OperationDestroy:
+		return store.EventDestroy, true
+	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
+		return store.EventRestart, true
+	default:
+		return "", false
+	}
+}
+
+func operationSuccessMessage(op *store.Operation) string {
+	switch op.Kind {
+	case lifecycle.OperationDeploy, lifecycle.OperationBuild:
+		return "reconciled"
+	case lifecycle.OperationScale:
+		return fmt.Sprintf("now %d replicas", op.TargetReplicas)
+	case lifecycle.OperationRollback:
+		return "rolled back"
+	case lifecycle.OperationDestroy:
+		return "destroyed"
+	case lifecycle.OperationConfigChange, lifecycle.OperationRestart:
+		return "config applied"
+	default:
+		return "succeeded"
+	}
+}
+
+func (c *Controller) recordOperationLifecycle(ctx context.Context, op *store.Operation, status store.EventStatus, message string) {
+	kind, ok := deployEventKindForOperation(op.Kind)
+	if !ok {
+		return
+	}
+	if op.Kind == lifecycle.OperationDestroy && status == store.EventSucceeded {
+		return
+	}
+	releaseID := op.TargetReleaseID
+	if op.Kind == lifecycle.OperationDestroy {
+		releaseID = ""
+	}
+	c.event(context.WithoutCancel(ctx), op.ServiceID, releaseID, kind, status, message)
 }
 
 func failureForOperationStage(stage lifecycle.Stage) lifecycle.FailureReason {
@@ -843,7 +955,7 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !operationStatusActive(current.Status) {
 		return errOperationStopped
 	}
-	return c.be.Destroy(ctx, op.ServiceID)
+	return c.be.Destroy(ctx, op.ServiceID, op.PurgeData)
 }
 
 func (c *Controller) failOperation(ctx context.Context, opID lifecycle.OperationID, reason lifecycle.FailureReason, message string) {
@@ -887,6 +999,7 @@ func (c *Controller) failOperation(ctx context.Context, opID lifecycle.Operation
 	if err := c.st.UpdateOperation(ctx, updated); err != nil {
 		c.logf("persist failed operation %s: %v", opID, err)
 	}
+	c.recordOperationLifecycle(ctx, updated, store.EventFailed, message)
 	if committed && updated.PreviousReleaseID != "" {
 		c.reconcileActiveRelease(ctx, updated.ServiceID, updated.PreviousReleaseID)
 	}
@@ -899,10 +1012,16 @@ func (c *Controller) compensateFailedLocked(ctx context.Context, sv *store.Servi
 		if committed {
 			c.restoreServiceReleaseLocked(ctx, sv, updated.PreviousReleaseID, updated.TargetReleaseID, true)
 		} else {
-			if rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID); rerr == nil {
+			rel, rerr := c.st.GetRelease(ctx, updated.TargetReleaseID)
+			if rerr != nil {
+				c.logf("get failed release %s: %v", updated.TargetReleaseID, rerr)
+			} else {
 				rel.Message = message
 				failed, ferr := c.st.MarkReleaseFailed(ctx, rel)
-				if ferr == nil && failed {
+				if ferr != nil {
+					c.logf("mark failed release %s: %v", rel.ID, ferr)
+				} else if failed {
+					rel.Status = store.ReleaseFailed
 					c.clearFailedRelease(ctx, sv, rel)
 				}
 			}
@@ -1009,6 +1128,7 @@ func (c *Controller) succeedOperation(ctx context.Context, opID lifecycle.Operat
 		c.logf("persist succeeded operation %s: %v", opID, err)
 		return
 	}
+	c.recordOperationLifecycle(ctx, updated, store.EventSucceeded, operationSuccessMessage(updated))
 	unlock()
 }
 
@@ -1120,7 +1240,7 @@ func (c *Controller) cleanupCancelled(ctx context.Context, opID lifecycle.Operat
 	if sv.ActiveReleaseID != "" {
 		c.reconcileActiveRelease(ctx, sv.ID, sv.ActiveReleaseID)
 	} else if op.Kind == lifecycle.OperationDeploy || op.Kind == lifecycle.OperationBuild {
-		if derr := c.be.Destroy(ctx, sv.ID); derr != nil {
+		if derr := c.be.Destroy(ctx, sv.ID, false); derr != nil {
 			c.logf("cleanup cancelled deploy %s: %v", sv.ID, derr)
 		}
 	}

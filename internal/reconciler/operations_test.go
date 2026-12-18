@@ -356,3 +356,139 @@ func TestRecoverInterruptedCommittedDeployRestoresPreviousRelease(t *testing.T) 
 		t.Fatalf("recovery did not reconcile previous release: calls=%d intent=%s", be.reconcileCalls, be.reconcileIntent.ReleaseID)
 	}
 }
+
+func TestRetryOlderFailedOperationRejectedWhileNewerActive(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	first, err := ctrl.Deploy(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	now := time.Now().UTC()
+	old := &store.Operation{
+		ID:              lifecycle.OperationID(NewID("op")),
+		ServiceID:       sv.ID,
+		ProjectID:       sv.ProjectID,
+		EnvironmentID:   sv.EnvironmentID,
+		Kind:            lifecycle.OperationDeploy,
+		Status:          lifecycle.OperationFailed,
+		Stage:           lifecycle.StageCleanup,
+		Progress:        lifecycle.Progress{Stage: lifecycle.StageCleanup},
+		TargetReleaseID: first.ID,
+		TargetReplicas:  sv.Replicas,
+		CreatedAt:       now.Add(-time.Minute),
+		UpdatedAt:       now.Add(-time.Minute),
+	}
+	if err := ctrl.Store().CreateOperation(ctx, old); err != nil {
+		t.Fatalf("create old failed operation: %v", err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	be.onReconcile = func() {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	}
+	running, _, err := ctrl.StartDeploy(ctx, sv.ID, "")
+	if err != nil {
+		t.Fatalf("start active deploy: %v", err)
+	}
+	waitChannel(t, started, "active deploy start")
+	before, err := ctrl.Store().ListOperations(ctx, store.OperationFilter{ServiceID: sv.ID})
+	if err != nil {
+		t.Fatalf("list operations before retry: %v", err)
+	}
+	if _, err := ctrl.RetryOperation(ctx, old.ID); !errors.Is(err, lifecycle.ErrOperationInProgress) {
+		t.Fatalf("retry old operation error = %v, want operation in progress", err)
+	}
+	after, err := ctrl.Store().ListOperations(ctx, store.OperationFilter{ServiceID: sv.ID})
+	if err != nil {
+		t.Fatalf("list operations after retry: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("operations after rejected retry = %d, want %d", len(after), len(before))
+	}
+	close(release)
+	if _, err := ctrl.WaitOperation(context.Background(), running.ID); err != nil {
+		t.Fatalf("wait active deploy: %v", err)
+	}
+}
+
+func TestDestroyOperationForwardsPurgeData(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	op, err := ctrl.StartDestroy(ctx, sv.ID, true)
+	if err != nil {
+		t.Fatalf("start destroy: %v", err)
+	}
+	final, err := ctrl.WaitOperation(context.Background(), op.ID)
+	if err != nil {
+		t.Fatalf("wait destroy: %v", err)
+	}
+	if final.Status != lifecycle.OperationSucceeded {
+		t.Fatalf("destroy status = %q, want succeeded", final.Status)
+	}
+	if len(be.destroyPurges) != 1 || !be.destroyPurges[0] {
+		t.Fatalf("destroy purge flags = %v, want [true]", be.destroyPurges)
+	}
+}
+
+func TestDeployOperationRecordsDeployEvents(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	events, err := ctrl.Store().ListEventsPage(ctx, sv.ID, time.Time{}, "", 10)
+	if err != nil {
+		t.Fatalf("list deploy events: %v", err)
+	}
+	var started, succeeded bool
+	for _, ev := range events {
+		if ev.Kind != store.EventDeploy {
+			continue
+		}
+		if ev.Status == store.EventStarted {
+			started = true
+		}
+		if ev.Status == store.EventSucceeded {
+			succeeded = true
+		}
+	}
+	if !started || !succeeded {
+		t.Fatalf("deploy events = %+v", events)
+	}
+}
+
+func TestWaitOperationCancelledReturnsError(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	now := time.Now().UTC()
+	op := &store.Operation{
+		ID:             lifecycle.OperationID(NewID("op")),
+		ServiceID:      sv.ID,
+		ProjectID:      sv.ProjectID,
+		EnvironmentID:  sv.EnvironmentID,
+		Kind:           lifecycle.OperationDestroy,
+		Status:         lifecycle.OperationCancelled,
+		Stage:          lifecycle.StageQueued,
+		Progress:       lifecycle.Progress{Stage: lifecycle.StageQueued},
+		Failure:        lifecycle.FailureCancelled,
+		Message:        "cancelled by user",
+		TargetReplicas: sv.Replicas,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := ctrl.Store().CreateOperation(ctx, op); err != nil {
+		t.Fatalf("create cancelled operation: %v", err)
+	}
+	if _, err := ctrl.WaitOperation(ctx, op.ID); err == nil {
+		t.Fatal("wait cancelled operation returned nil error")
+	}
+}

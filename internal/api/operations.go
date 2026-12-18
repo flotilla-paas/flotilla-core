@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
+	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -79,7 +80,7 @@ func lifecycleErrorResponse(err error) (string, int, string) {
 	return codeConflict, http.StatusConflict, msg
 }
 
-func (s *Server) idempotentOperation(w http.ResponseWriter, r *http.Request, fingerprint string, create func(context.Context) (*store.Operation, error)) {
+func (s *Server) idempotentOperation(w http.ResponseWriter, r *http.Request, fingerprint string, create func(context.Context, reconciler.OperationOptions) (*store.Operation, error)) {
 	s.idempotencyMu.Lock()
 	defer s.idempotencyMu.Unlock()
 	key := store.IdempotencyKey(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
@@ -109,35 +110,29 @@ func (s *Server) idempotentOperation(w http.ResponseWriter, r *http.Request, fin
 			return
 		}
 	}
-	op, err := create(r.Context())
+	opts := reconciler.OperationOptions{
+		RequestMetadata:        requestID(r),
+		IdempotencyKey:         key,
+		IdempotencyFingerprint: fingerprint,
+	}
+	op, err := create(r.Context(), opts)
 	if err != nil {
+		if key != "" && errors.Is(err, store.ErrConflict) {
+			existing, gerr := s.ctrl.Store().GetIdempotencyRecord(r.Context(), key)
+			if gerr == nil {
+				if existing.Fingerprint != fingerprint {
+					writeErr(w, r, http.StatusConflict, codeConflict, "idempotency key reused for a different request", nil)
+					return
+				}
+				prev, oerr := s.ctrl.Store().GetOperation(r.Context(), existing.OperationID)
+				if oerr == nil {
+					writeOperation(w, http.StatusAccepted, prev)
+					return
+				}
+			}
+		}
 		s.fail(w, r, err)
 		return
-	}
-	if key != "" {
-		now := time.Now().UTC()
-		rec := &store.IdempotencyRecord{
-			Key:         key,
-			Fingerprint: fingerprint,
-			OperationID: op.ID,
-			CreatedAt:   now,
-			ExpiresAt:   now.Add(24 * time.Hour),
-		}
-		if err := s.ctrl.Store().CreateIdempotencyRecord(r.Context(), rec); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				existing, gerr := s.ctrl.Store().GetIdempotencyRecord(r.Context(), key)
-				if gerr == nil && existing.Fingerprint == fingerprint {
-					if prev, oerr := s.ctrl.Store().GetOperation(r.Context(), existing.OperationID); oerr == nil {
-						writeOperation(w, http.StatusAccepted, prev)
-						return
-					}
-				}
-				writeErr(w, r, http.StatusConflict, codeConflict, "idempotency key reused for a different request", nil)
-				return
-			}
-			s.fail(w, r, err)
-			return
-		}
 	}
 	writeOperation(w, http.StatusAccepted, op)
 }
@@ -154,8 +149,8 @@ func (s *Server) destroyService(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := store.ServiceID(r.PathValue("id"))
 	fp := requestFingerprint("destroy", string(sid), strconv.FormatBool(body.PurgeData))
-	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
-		return s.ctrl.StartDestroy(ctx, sid, body.PurgeData)
+	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
+		return s.ctrl.StartDestroy(ctx, sid, body.PurgeData, opts)
 	})
 }
 
@@ -197,8 +192,8 @@ func (s *Server) cancelOperation(w http.ResponseWriter, r *http.Request) {
 func (s *Server) retryOperation(w http.ResponseWriter, r *http.Request) {
 	opID := lifecycle.OperationID(r.PathValue("id"))
 	fp := requestFingerprint("retry", string(opID))
-	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
-		return s.ctrl.RetryOperation(ctx, opID)
+	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
+		return s.ctrl.RetryOperation(ctx, opID, opts)
 	})
 }
 

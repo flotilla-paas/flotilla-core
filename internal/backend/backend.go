@@ -68,6 +68,6 @@ type Backend interface {
 	Logs(ctx context.Context, sid store.ServiceID, follow bool) (io.ReadCloser, error)
 	Metrics(ctx context.Context, sid store.ServiceID) (ResourceStats, error)
 	Rollback(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) error
-	Destroy(ctx context.Context, sid store.ServiceID) error
+	Destroy(ctx context.Context, sid store.ServiceID, purgeData bool) error
 	RemoveNetwork(ctx context.Context, name string) error
 }

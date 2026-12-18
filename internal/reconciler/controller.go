@@ -1202,6 +1202,7 @@ func (c *Controller) recoverOperations(ctx context.Context) error {
 			unlock()
 			return err
 		}
+		c.recordOperationLifecycle(ctx, updated, store.EventFailed, updated.Message)
 		if serr == nil {
 			c.compensateFailedLocked(ctx, sv, updated, committed, updated.Message)
 		}

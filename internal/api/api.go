@@ -695,8 +695,8 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 	sid := store.ServiceID(r.PathValue("id"))
 	fp := requestFingerprint("deploy", string(sid))
-	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
-		op, _, err := s.ctrl.StartDeploy(ctx, sid, requestID(r))
+	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
+		op, _, err := s.ctrl.StartDeploy(ctx, sid, opts.RequestMetadata, opts)
 		return op, err
 	})
 }
@@ -715,8 +715,8 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := store.ServiceID(r.PathValue("id"))
 	fp := requestFingerprint("scale", string(sid), strconv.Itoa(body.Replicas))
-	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
-		return s.ctrl.StartScale(ctx, sid, body.Replicas)
+	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
+		return s.ctrl.StartScale(ctx, sid, body.Replicas, opts)
 	})
 }
 
@@ -730,8 +730,8 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := store.ServiceID(r.PathValue("id"))
 	fp := requestFingerprint("rollback", string(sid), string(body.ReleaseID))
-	s.idempotentOperation(w, r, fp, func(ctx context.Context) (*store.Operation, error) {
-		return s.ctrl.StartRollback(ctx, sid, body.ReleaseID)
+	s.idempotentOperation(w, r, fp, func(ctx context.Context, opts reconciler.OperationOptions) (*store.Operation, error) {
+		return s.ctrl.StartRollback(ctx, sid, body.ReleaseID, opts)
 	})
 }
 
