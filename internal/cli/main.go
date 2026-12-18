@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/flotilla-paas/flotilla-core/internal/version"
 )
 
 type App struct {
@@ -19,6 +21,12 @@ type App struct {
 }
 
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-v") {
+		if _, err := fmt.Fprintf(stdout, "flotilla %s\n", version.String()); err != nil {
+			return 1
+		}
+		return 0
+	}
 	global, rest, err := extractGlobals(args)
 	if err != nil {
 		writeErrLine(stderr, err)

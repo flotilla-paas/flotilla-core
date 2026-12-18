@@ -1,5 +1,5 @@
 [Unit]
-Description=Flotilla v0 control plane (PaaS)
+Description=Flotilla v1 control plane (PaaS)
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
@@ -7,13 +7,14 @@ Requires=docker.service
 [Service]
 Type=simple
 User=root
-WorkingDirectory=@ROOT@
+WorkingDirectory=@STATE_ROOT@
 Environment=FLOTILLA_ROOT=@STATE_ROOT@
 Environment=FLOTILLA_LISTEN=@LISTEN@
 Environment=FLOTILLA_PUBLIC_SUFFIX=@PUBLIC_SUFFIX@
 Environment=FLOTILLA_INGRESS_MODE=@INGRESS_MODE@
+Environment=FLOTILLA_NGINX_CONF_DIR=@NGINX_CONF_DIR@
 Environment="FLOTILLA_TRUSTED_PROXIES=@TRUSTED_PROXIES@"
-ExecStart=@ROOT@/bin/flotillad
+ExecStart=@BIN_DIR@/flotillad
 StandardOutput=append:@STATE_ROOT@/data/flotillad.log
 StandardError=append:@STATE_ROOT@/data/flotillad.log
 Restart=on-failure

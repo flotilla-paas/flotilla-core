@@ -1,4 +1,4 @@
-# Flotilla v0 — Development & Continuation Guide
+# Flotilla v1.0 — Development & Continuation Guide
 
 This is the complete guide to building, running, operating, and **extending** Flotilla v0 on
 a fresh machine. Read [`README.md`](./README.md) for the overview and [`API.md`](./API.md)
@@ -17,6 +17,7 @@ for the HTTP contract.
 | Nixpacks | 1.41.0 | `curl -fsSL https://nixpacks.com/install.sh \| sudo bash` — zero-config builds |
 | golangci-lint | v2.16.0 | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0` — lint gate |
 | shellcheck | 0.9+ | `sudo apt-get install shellcheck` (or distro package) — shell gate |
+| Node.js / npm | Node 20+ (tested 26), npm 10+ | Console lint/typecheck/test/static build (`console/package-lock.json`) |
 
 Install Go and Nixpacks on a new machine:
 
@@ -37,7 +38,9 @@ curl -fsSL https://nixpacks.com/install.sh | sudo bash
 export PATH=$PATH:/usr/local/go/bin
 cd /path/to/flotilla                        # or wherever you cloned the repo
 go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
-./verify.sh                                  # run the same gate CI runs
+./verify.sh                                  # Go/backend/shell gate
+./verify-console.sh                          # npm ci + Console lint/typecheck/tests/build
+./verify-integration.sh                      # Docker-gated integration suite (requires Docker)
 ```
 
 ### Dependency pinning gotchas (IMPORTANT — do not "upgrade" blindly)
@@ -53,17 +56,22 @@ go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
 
 ---
 
-## 3. Run (systemd, the supported way)
+## 3. Run and install
 
-The unit template lives in the project (`deploy/flotillad.service`). `deploy/install.sh`
-renders it with the checkout path and configured state/listen values into
-`/etc/systemd/system/flotillad.service`; it is not tied to `/home/ubuntu`.
+For a normal host, install a pinned release with `deploy/install.sh`:
 
 ```bash
-sudo ./deploy/install.sh
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh | sh
 systemctl status flotillad
 curl -s http://127.0.0.1:8099/api/v1/health
 ```
+
+The installer downloads checksum-verified archives for Linux amd64/arm64, installs
+`flotillad`, `flotilla`, and Console/deploy assets, and renders
+`deploy/flotillad.service` into `/etc/systemd/system/flotillad.service`. See
+[`docs/INSTALL.md`](./docs/INSTALL.md) for manual install, upgrades, v0->v1 migration,
+uninstall, and the clean-host release smoke test (`./scripts/test-release-install.sh`).
+For local development, run `go run ./cmd/flotillad` or build `bin/flotillad` directly.
 
 - Runs as **root** — legitimately required: it manages Docker, writes nginx vhosts into
   `/etc/nginx/conf.d`, and runs `nginx -t && systemctl reload nginx`.
@@ -144,6 +152,11 @@ files `0600`).
 | `internal/router` | `ingress.go` (optional explicit platform adapter: IMDSv2 metadata, `AllocateHostname`), `nginx.go` (`NginxManager`: render, validate candidate, atomic replace, restore on reload failure) |
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `backups.go` (backup/restore lifecycle), `logbus.go` (build-log SSE fan-out) |
 | `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
+| `internal/cli` / `cmd/flotilla` | `flotilla` CLI over the public v1 API: auth, projects/environments/services, actions, operations, logs/metrics, env, domains, attachments, tokens, backups, webhooks |
+| `internal/certmanager` | ACME HTTP-01 issuance/renewal, DNS checks, local TLS validation, and certificate storage under `FLOTILLA_ROOT/certs` |
+| `internal/persistence` | Database presets, data-path resolution, named volume naming, and backup naming |
+| `console/` | Static-exported Next.js + Tailwind Console SPA (`npm run build` → `console/out/`); API/session client, service tabs, operation progress |
+| `examples/dogfood/` | Dogfood static sites and `DATABASE_URL` demo service; see `docs/V1-DOGFOOD.md` |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
 | `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `backups.go` (backup creation, listing, download, deletion, and restore handlers), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 
@@ -310,18 +323,18 @@ H=$(curl -s "${AUTH[@]}" $API/services/$SID/domains | jq -r '.domains[0].hostnam
 curl -s http://$H/     # route $H to nginx and point DNS at the platform; vhosts redirect to HTTPS
 ```
 
-Also install from scratch with `deploy/install.sh` (idempotent): builds the binary, installs
-Nixpacks if missing, renders the systemd unit for this path, links the nginx map, starts the
-service, and waits for its health check.
+Release installation is handled by `deploy/install.sh` as documented in
+[`docs/INSTALL.md`](./docs/INSTALL.md). Local release staging uses
+`scripts/release-build.sh`; the clean-host smoke test is
+`./scripts/test-release-install.sh`.
 
 ---
 
 ## 10. Known limitations & deferred work
 
-**Deferred by the v0 contract (absent, not faked):** multi-node scheduling / `K3sBackend`,
+**Deferred beyond v1.0 (absent, not faked):** multi-node scheduling / `K3sBackend`,
 Longhorn storage, HA Postgres operator, Cilium mesh, preview environments, autoscaling,
-scale-to-zero (rejected, not supported), RBAC/SSO/audit/teams, the Console (web UI), the
-CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service types (only
+scale-to-zero (rejected, not supported), RBAC/SSO/audit/teams, blue-green/canary strategies, and the Worker/Cron/Static/Function service types (only
 `web` and `database`).
 
 **Implementation notes / smaller limitations to be aware of:**
@@ -350,6 +363,9 @@ CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service t
 - **Attachments are dynamic** rather than release-snapshotted; detach triggers a restart if
   the consumer is deployed.
 - **Scale-to-zero is rejected** in v0; use `replicas >= 1`.
+- **Dogfood workflow** — follow [`docs/V1-DOGFOOD.md`](./docs/V1-DOGFOOD.md), record
+  evidence in [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md), and use
+  `examples/dogfood/README.md` for exact build paths and attachment keys.
 - **Docker integration tests** are gated by `FLOTILLA_DOCKER_TESTS=1` and skip cleanly when
   Docker is unavailable.
 

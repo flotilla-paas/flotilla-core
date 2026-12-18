@@ -25,16 +25,22 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
 	"github.com/flotilla-paas/flotilla-core/internal/router"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
+	"github.com/flotilla-paas/flotilla-core/internal/version"
 )
 
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-v":
+			if _, err := fmt.Fprintf(os.Stdout, "flotillad %s\n", version.String()); err != nil {
+				os.Exit(1)
+			}
+			return
 		case "reset-password", "reset":
 			runResetPassword(os.Args[2:])
 			return
 		case "help", "--help", "-h":
-			log.Print("usage: flotillad [reset-password] (read new password from FLOTILLA_RESET_PASSWORD or stdin)")
+			log.Print("usage: flotillad [version|reset-password] (reset reads new password from FLOTILLA_RESET_PASSWORD or stdin)")
 			return
 		}
 	}

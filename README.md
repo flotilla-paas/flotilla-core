@@ -140,16 +140,23 @@ interface contract.
 
 ## Quickstart
 
-To build and (re)start the control plane from source:
+Install a pinned release (requires Docker Engine already installed; see
+[`docs/INSTALL.md`](./docs/INSTALL.md) for manual install, upgrade, v0->v1
+migration, and uninstall):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh | sh
+curl -s http://127.0.0.1:8099/api/v1/health
+```
+
+For local development, build and run from source instead of the release
+installer:
 
 ```bash
 export PATH=$PATH:/usr/local/go/bin
-cd /path/to/flotilla                      # or set FLOTILLA_ROOT
 go build -o bin/flotillad ./cmd/flotillad
-sudo ./deploy/install.sh                  # builds, installs systemd unit (trusts local nginx) + nginx map
-# or, if already installed:
-sudo systemctl restart flotillad
-curl -s http://127.0.0.1:8099/api/v1/health
+go build -o bin/flotilla ./cmd/flotilla
+go run ./cmd/flotillad
 ```
 
 Deploy a public image and get a routable hostname:
@@ -180,8 +187,8 @@ curl -s "${AUTH[@]}" -XPOST $API/services/$SID/deploy
 curl -s "${AUTH[@]}" $API/services/$SID/domains        # -> hostname; route it to nginx and point DNS at the platform
 ```
 
-`deploy/install.sh` renders `deploy/flotillad.service` for the checkout path and the
-configured `FLOTILLA_ROOT`/`FLOTILLA_LISTEN`, so the install is not tied to `/home/ubuntu`.
+The release installer downloads checksum-verified Linux amd64/arm64 archives and renders
+`deploy/flotillad.service` from the configured prefix, `FLOTILLA_ROOT`, and `FLOTILLA_LISTEN`.
 
 Full curl walkthrough (git/Nixpacks build, scale, env, rollback, attach) is in
 [`API.md`](./API.md).

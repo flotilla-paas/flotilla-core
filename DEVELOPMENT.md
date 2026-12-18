@@ -56,17 +56,22 @@ go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
 
 ---
 
-## 3. Run (systemd, the supported way)
+## 3. Run and install
 
-The unit template lives in the project (`deploy/flotillad.service`). `deploy/install.sh`
-renders it with the checkout path and configured state/listen values into
-`/etc/systemd/system/flotillad.service`; it is not tied to `/home/ubuntu`.
+For a normal host, install a pinned release with `deploy/install.sh`:
 
 ```bash
-sudo ./deploy/install.sh
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh | sh
 systemctl status flotillad
 curl -s http://127.0.0.1:8099/api/v1/health
 ```
+
+The installer downloads checksum-verified archives for Linux amd64/arm64, installs
+`flotillad`, `flotilla`, and Console/deploy assets, and renders
+`deploy/flotillad.service` into `/etc/systemd/system/flotillad.service`. See
+[`docs/INSTALL.md`](./docs/INSTALL.md) for manual install, upgrades, v0->v1 migration,
+uninstall, and the clean-host release smoke test (`./scripts/test-release-install.sh`).
+For local development, run `go run ./cmd/flotillad` or build `bin/flotillad` directly.
 
 - Runs as **root** — legitimately required: it manages Docker, writes nginx vhosts into
   `/etc/nginx/conf.d`, and runs `nginx -t && systemctl reload nginx`.
@@ -318,18 +323,18 @@ H=$(curl -s "${AUTH[@]}" $API/services/$SID/domains | jq -r '.domains[0].hostnam
 curl -s http://$H/     # route $H to nginx and point DNS at the platform; vhosts redirect to HTTPS
 ```
 
-Also install from scratch with `deploy/install.sh` (idempotent): builds the binary, installs
-Nixpacks if missing, renders the systemd unit for this path, links the nginx map, starts the
-service, and waits for its health check.
+Release installation is handled by `deploy/install.sh` as documented in
+[`docs/INSTALL.md`](./docs/INSTALL.md). Local release staging uses
+`scripts/release-build.sh`; the clean-host smoke test is
+`./scripts/test-release-install.sh`.
 
 ---
 
 ## 10. Known limitations & deferred work
 
-**Deferred by the v0 contract (absent, not faked):** multi-node scheduling / `K3sBackend`,
+**Deferred beyond v1.0 (absent, not faked):** multi-node scheduling / `K3sBackend`,
 Longhorn storage, HA Postgres operator, Cilium mesh, preview environments, autoscaling,
-scale-to-zero (rejected, not supported), RBAC/SSO/audit/teams, the Console (web UI), the
-CLI, blue-green/canary strategies, and the Worker/Cron/Static/Function service types (only
+scale-to-zero (rejected, not supported), RBAC/SSO/audit/teams, blue-green/canary strategies, and the Worker/Cron/Static/Function service types (only
 `web` and `database`).
 
 **Implementation notes / smaller limitations to be aware of:**

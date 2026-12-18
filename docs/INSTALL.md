@@ -1,0 +1,124 @@
+# Installing, Upgrading, and Uninstalling Flotilla v1
+
+## Supported hosts
+
+Flotilla v1 targets Linux (`amd64`/`arm64`) with Docker Engine and nginx. The
+installer does not install or configure Docker; install Docker Engine and ensure
+the daemon is running first.
+
+## Release install (recommended)
+
+Pin an exact release tag. Never use an unpinned `main` URL:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh | sh
+```
+
+The installer:
+
+1. Detects Linux and `amd64`/`arm64`.
+2. Downloads `flotilla_<tag>_linux_<arch>.tar.gz` and `checksums.txt` from the
+   GitHub Release for that tag.
+3. Verifies SHA-256 before extracting or installing anything.
+4. Installs `flotillad` and `flotilla` under `--prefix` (default `/usr/local`),
+   plus Console static assets under `<prefix>/share/flotilla/console`.
+5. Optionally renders and installs `flotillad.service` (override directories
+   with flags or environment variables), starts it, and waits for
+   `/api/v1/health`.
+6. Prints next-step guidance; the admin setup token is written on first start to
+   `$FLOTILLA_ROOT/data/setup-token` (mode `0600`) and is never printed to
+   persistent logs by the installer.
+
+Flags: `--version <tag>`, `--prefix <dir>`, `--root <dir>`, `--no-systemd`,
+`--no-start`, `--systemd-dir <dir>`, `--help`. `--base-url` exists only for
+staging/clean-host smoke tests and must point at trusted artifacts.
+
+Typical production environment variables:
+
+```bash
+FLOTILLA_ROOT=/var/lib/flotilla
+FLOTILLA_PUBLIC_SUFFIX=example.com
+FLOTILLA_PUBLIC_DOMAIN=example.com
+FLOTILLA_CONSOLE_ORIGIN=https://console.example.com
+FLOTILLA_CORS_ORIGINS=https://example.com,https://www.example.com,https://console.example.com
+FLOTILLA_TRUSTED_PROXIES=127.0.0.1,::1
+```
+
+Print a pre-release/rc tag explicitly if the installer default differs:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0-rc.1/deploy/install.sh \
+  | FLOTILLA_VERSION=v1.0.0-rc.1 sh
+```
+
+## Manual download, inspect, and install
+
+```bash
+TAG=v1.0.0
+ARCH=amd64 # or arm64
+curl -fsSLO "https://github.com/flotilla-paas/flotilla-core/releases/download/$TAG/flotilla_${TAG}_linux_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/flotilla-paas/flotilla-core/releases/download/$TAG/checksums.txt"
+grep "flotilla_${TAG}_linux_${ARCH}.tar.gz" checksums.txt | sha256sum -c -
+mkdir -p "/tmp/flotilla-$TAG" && tar -xzf "flotilla_${TAG}_linux_${ARCH}.tar.gz" -C "/tmp/flotilla-$TAG"
+install -m 0755 "/tmp/flotilla-$TAG/flotillad" /usr/local/bin/flotillad
+install -m 0755 "/tmp/flotilla-$TAG/flotilla" /usr/local/bin/flotilla
+mkdir -p /usr/local/share/flotilla
+cp -a "/tmp/flotilla-$TAG/console" /usr/local/share/flotilla/console
+cp -a "/tmp/flotilla-$TAG/deploy" /usr/local/share/flotilla/deploy
+```
+
+Then install `deploy/flotillad.service` after replacing the placeholders
+(`@BIN_DIR@`, `@STATE_ROOT@`, `@LISTEN@`, `@PUBLIC_SUFFIX@`, `@INGRESS_MODE@`,
+`@NGINX_CONF_DIR@`, `@TRUSTED_PROXIES@`).
+
+## Upgrade
+
+Upgrades overwrite binaries and Console/deploy assets in place and preserve the
+state root (`$FLOTILLA_ROOT`), SQLite database, secrets, certificates, backups,
+and setup-token files. Re-run the pinned installer for the new tag; it restarts
+`flotillad` and waits for `/api/v1/health`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.1/deploy/install.sh | sh
+```
+
+### v0 -> v1 notes
+
+- Start `flotillad` once against the existing v0 SQLite database. Migrations run
+  automatically and attach existing v0 projects/services to a created
+  `production` environment.
+- v0 API routes are retired; clients must use `/api/v1` and the new auth
+  endpoints (single admin setup/login, API tokens) plus `flotilla` CLI login.
+- Configure `FLOTILLA_PUBLIC_DOMAIN`, `FLOTILLA_CONSOLE_ORIGIN`,
+  `FLOTILLA_CORS_ORIGINS`, and trusted proxies; the Console gate and host-only
+  cookies depend on these.
+- `deploy/flotillad.service` now uses the release binary path and state root
+  placeholders; re-render it with the v1 installer instead of the v0 template.
+- Existing env vars remain encrypted and write-only; release snapshots are
+  backfilled from the current service fields during migration.
+- Custom domains/ACME, persistent database volume presets/backups, webhooks,
+  and bounded logs/metrics are new v1 features.
+
+## Uninstall
+
+```bash
+sudo systemctl disable --now flotillad
+sudo rm -f /etc/systemd/system/flotillad.service
+sudo systemctl daemon-reload
+sudo rm -rf /usr/local/share/flotilla
+sudo rm -f /usr/local/bin/flotillad /usr/local/bin/flotilla
+# Review state and secrets before deleting; this is irreversible:
+# sudo rm -rf /var/lib/flotilla
+```
+
+Remove your nginx vhosts and container networks/volumes manually if you no
+longer want the deployed services.
+
+## Clean-host release smoke
+
+`./scripts/test-release-install.sh` stages release archives from the local
+source tree, verifies checksums, runs the installer into a clean prefix, checks
+binary versions and systemd template rendering, rejects tampered archives, and
+confirms missing-Docker guidance and that existing setup-token values are never
+printed or modified. Docker does not need to be running for this smoke test; it
+provides a stub `docker` binary to exercise the installer check.
