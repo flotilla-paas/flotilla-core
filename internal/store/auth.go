@@ -216,6 +216,33 @@ func (s *SQLiteStore) CreateAPIToken(ctx context.Context, t *APIToken) error {
 	return err
 }
 
+func (s *SQLiteStore) CreateAPITokenIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, t *APIToken) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var current string
+		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id=?`, adminID).Scan(&current); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if current != passwordHash {
+			return ErrConflict
+		}
+		var expires, revoked any
+		if t.ExpiresAt != nil {
+			expires = *t.ExpiresAt
+		}
+		if t.RevokedAt != nil {
+			revoked = *t.RevokedAt
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO api_tokens (id,name,scope,token_hash,prefix,created_at,expires_at,last_used_at,revoked_at)
+			 VALUES (?,?,?,?,?,?,?,?,?)`,
+			t.ID, t.Name, t.Scope, t.TokenHash, t.Prefix, t.CreatedAt, expires, t.LastUsedAt, revoked)
+		return err
+	})
+}
+
 func (s *SQLiteStore) ListAPITokens(ctx context.Context) ([]*APIToken, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id,name,scope,token_hash,prefix,created_at,expires_at,last_used_at,revoked_at

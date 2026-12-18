@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -476,7 +477,7 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		t := s.auth.Now().Add(time.Duration(*body.ExpiresIn) * time.Second)
 		expiresAt = &t
 	}
-	token, raw, err := s.auth.CreateAPIToken(r.Context(), body.Name, expiresAt)
+	token, raw, err := s.auth.CreateAPITokenForPrincipal(r.Context(), principalFrom(r), body.Name, expiresAt)
 	if err != nil {
 		s.writeAuthError(w, r, err)
 		return
@@ -508,6 +509,18 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "id": string(tokenID)})
 }
 
+func sameOriginRequest(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := r.Host
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwarded != "" {
+		host = forwarded
+	}
+	return strings.EqualFold(u.Host, host)
+}
+
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -520,6 +533,10 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
+	if origin := normalizeOrigin(r.Header.Get("Origin")); origin != "" && !s.originAllowed(origin) && !sameOriginRequest(r, origin) {
+		writeErr(w, r, http.StatusForbidden, codeForbidden, "origin not allowed", nil)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := r.ParseForm(); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid form", nil)

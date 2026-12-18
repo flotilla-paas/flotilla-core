@@ -248,6 +248,9 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 	if errors.Is(err, ErrPasswordBusy) {
 		return nil, ErrRateLimited
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
 	if err != nil || !ok {
 		return nil, ErrInvalidCredentials
 	}
@@ -391,8 +394,11 @@ func (s *Service) ChangePassword(ctx context.Context, principal *Principal, curr
 	if err != nil {
 		return err
 	}
-	if err := s.st.SetAdminPasswordAndRevokeAll(ctx, principal.Admin.ID, principal.Admin.PasswordHash, hash, s.Now()); errors.Is(err, store.ErrConflict) {
-		return ErrInvalidCredentials
+	if err := s.st.SetAdminPasswordAndRevokeAll(ctx, principal.Admin.ID, principal.Admin.PasswordHash, hash, s.Now()); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return ErrInvalidCredentials
+		}
+		return err
 	}
 	return nil
 }
@@ -412,7 +418,7 @@ func (s *Service) ResetPassword(ctx context.Context, newPassword string) error {
 	return s.st.SetAdminPasswordAndRevokeAll(ctx, admin.ID, admin.PasswordHash, hash, s.Now())
 }
 
-func (s *Service) CreateAPIToken(ctx context.Context, name string, expiresAt *time.Time) (*store.APIToken, string, error) {
+func (s *Service) newAPIToken(name string, expiresAt *time.Time) (*store.APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, "", ErrValidation
@@ -442,7 +448,32 @@ func (s *Service) CreateAPIToken(ctx context.Context, name string, expiresAt *ti
 		CreatedAt: now,
 		ExpiresAt: expiresAt,
 	}
+	return token, raw, nil
+}
+
+func (s *Service) CreateAPIToken(ctx context.Context, name string, expiresAt *time.Time) (*store.APIToken, string, error) {
+	token, raw, err := s.newAPIToken(name, expiresAt)
+	if err != nil {
+		return nil, "", err
+	}
 	if err := s.st.CreateAPIToken(ctx, token); err != nil {
+		return nil, "", err
+	}
+	return token, raw, nil
+}
+
+func (s *Service) CreateAPITokenForPrincipal(ctx context.Context, p *Principal, name string, expiresAt *time.Time) (*store.APIToken, string, error) {
+	if p == nil || p.Admin == nil {
+		return nil, "", ErrForbidden
+	}
+	token, raw, err := s.newAPIToken(name, expiresAt)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.st.CreateAPITokenIfPasswordUnchanged(ctx, p.Admin.ID, p.Admin.PasswordHash, token); err != nil {
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+			return nil, "", ErrUnauthenticated
+		}
 		return nil, "", err
 	}
 	return token, raw, nil
