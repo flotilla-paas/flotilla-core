@@ -68,12 +68,11 @@ attribute). Local password
 reset is `flotillad reset-password` with the new password from `FLOTILLA_RESET_PASSWORD` or
 stdin, and revokes all sessions and tokens. Admin passwords must be at least 8 characters. Login, setup, and failed Bearer-token attempts are rate-limited; the
 limit returns `429` with the standard error envelope. Forwarded client-IP headers are used for
-rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES` and, when
-`FLOTILLA_TRUSTED_PROXY_SECRET` is configured, the request carries the matching
-`X-Flotilla-Proxy-Secret` header. In that case the key uses the rightmost untrusted
-`X-Forwarded-For` entry (falling back to `X-Real-IP`), so client-supplied leftmost entries cannot
-spoof another client or evade limits. The documented single-VM install includes the generated
-nginx snippet with this secret; when an external TLS proxy/load balancer sits in front of nginx,
+rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`. In that case
+the key uses the rightmost untrusted `X-Forwarded-For` entry (falling back to `X-Real-IP`), so
+client-supplied leftmost entries cannot spoof another client or evade limits. The documented
+single-VM install writes `/etc/nginx/conf.d/flotilla-proxy-headers.conf` and reloads nginx so
+the local proxy sets those headers by default; when an external TLS proxy/load balancer sits in front of nginx,
 add its address or CIDR to `FLOTILLA_TRUSTED_PROXIES` so the key resolves the real client rather
 than the balancer. Deployments with no trusted proxy configured use `RemoteAddr` and ignore
 forwarded headers.

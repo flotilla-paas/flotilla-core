@@ -13,7 +13,6 @@ Environment=FLOTILLA_LISTEN=@LISTEN@
 Environment=FLOTILLA_PUBLIC_SUFFIX=@PUBLIC_SUFFIX@
 Environment=FLOTILLA_INGRESS_MODE=@INGRESS_MODE@
 Environment="FLOTILLA_TRUSTED_PROXIES=@TRUSTED_PROXIES@"
-EnvironmentFile=-@PROXY_ENV@
 ExecStart=@ROOT@/bin/flotillad
 StandardOutput=append:@STATE_ROOT@/data/flotillad.log
 StandardError=append:@STATE_ROOT@/data/flotillad.log

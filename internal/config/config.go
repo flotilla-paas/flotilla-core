@@ -29,7 +29,6 @@ type Config struct {
 	ConsoleOrigin       string
 	CORSOrigins         []string
 	TrustedProxies      []string
-	TrustedProxySecret  string
 	LocalTest           bool
 }
 
@@ -58,7 +57,6 @@ func Default() Config {
 		ConsoleOrigin:       consoleOrigin,
 		CORSOrigins:         envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
 		TrustedProxies:      envList("FLOTILLA_TRUSTED_PROXIES", nil),
-		TrustedProxySecret:  strings.TrimSpace(os.Getenv("FLOTILLA_TRUSTED_PROXY_SECRET")),
 		LocalTest:           localTest,
 	}
 }

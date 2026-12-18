@@ -157,7 +157,6 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	ac.ConsoleOrigin = cfg.ConsoleOrigin
 	ac.AllowedOrigins = cfg.CORSOrigins
 	ac.TrustedProxies = cfg.TrustedProxies
-	ac.TrustedProxySecret = cfg.TrustedProxySecret
 	ac.SetupTokenPath = filepath.Join(cfg.Root, "data", "setup-token")
 	return ac
 }

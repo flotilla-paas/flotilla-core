@@ -352,7 +352,6 @@ func TestDocumentedNginxProxyDeploymentRateLimitsPerClient(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
-	cfg.TrustedProxySecret = "install-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
@@ -362,7 +361,6 @@ func TestDocumentedNginxProxyDeploymentRateLimitsPerClient(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
-		req.Header.Set("X-Flotilla-Proxy-Secret", "install-secret")
 		req.RemoteAddr = remote
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -386,7 +384,6 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
-	cfg.TrustedProxySecret = "install-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
@@ -396,7 +393,6 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
-		req.Header.Set("X-Flotilla-Proxy-Secret", "install-secret")
 		req.RemoteAddr = "127.0.0.1:1234"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -413,39 +409,32 @@ func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
 	}
 }
 
-func TestUntrustedLocalPeerCannotForgeRateLimitKeys(t *testing.T) {
+func TestUntrustedPeerCannotForgeRateLimitKeys(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
-	cfg.TrustedProxySecret = "install-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	attempt := func(forwardedFor, secret string) int {
+	attempt := func(remote, forwardedFor string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
-		if secret != "" {
-			req.Header.Set("X-Flotilla-Proxy-Secret", secret)
-		}
-		req.RemoteAddr = "127.0.0.1:1234"
+		req.RemoteAddr = remote
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	if code := attempt("203.0.113.5", ""); code != http.StatusUnauthorized {
-		t.Fatalf("missing secret first attempt status = %d", code)
+	if code := attempt("203.0.113.5:1234", "198.51.100.10"); code != http.StatusUnauthorized {
+		t.Fatalf("untrusted first attempt status = %d", code)
 	}
-	if code := attempt("198.51.100.77", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("missing secret rotated XFF status = %d", code)
+	if code := attempt("203.0.113.5:5678", "198.51.100.77"); code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted rotated XFF status = %d", code)
 	}
-	if code := attempt("198.51.100.77", "wrong-secret"); code != http.StatusTooManyRequests {
-		t.Fatalf("wrong secret status = %d", code)
-	}
-	if code := attempt("198.51.100.77", "install-secret"); code != http.StatusUnauthorized {
-		t.Fatalf("authenticated proxy victim status = %d", code)
+	if code := attempt("198.51.100.77:1234", "203.0.113.5"); code != http.StatusUnauthorized {
+		t.Fatalf("different untrusted peer status = %d", code)
 	}
 }
 
@@ -453,7 +442,6 @@ func TestTrustedEdgeLoadBalancerResolvesClientBehindNginx(t *testing.T) {
 	cfg := authTestConfig()
 	cfg.RateLimitMax = 1
 	cfg.TrustedProxies = []string{"127.0.0.1", "::1", "10.0.0.5"}
-	cfg.TrustedProxySecret = "install-secret"
 	srv, _ := newAuthTestServer(t, cfg)
 	h := srv.Handler()
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
@@ -463,7 +451,6 @@ func TestTrustedEdgeLoadBalancerResolvesClientBehindNginx(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", forwardedFor)
-		req.Header.Set("X-Flotilla-Proxy-Secret", "install-secret")
 		req.RemoteAddr = "127.0.0.1:4321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

@@ -70,19 +70,16 @@ curl -s http://127.0.0.1:8099/api/v1/health
 - Listens on **`127.0.0.1:8099`** (localhost only — the API is not publicly exposed; the
   Console/CLI call it locally or over an SSH tunnel).
 - `deploy/install.sh` renders `FLOTILLA_TRUSTED_PROXIES=127.0.0.1,::1` by default so the local
-  nginx gateway is trusted for `X-Forwarded-For`/`X-Real-IP` while public peers are not. It also
-  generates a per-install `FLOTILLA_TRUSTED_PROXY_SECRET`, writes it to a root-only systemd
-  environment file, and writes the matching nginx location snippet to
-  `<FLOTILLA_ROOT>/data/trusted-proxy-nginx.conf`. Include that snippet in the control-plane
-  nginx `location` block (for example `include /var/lib/flotilla/data/trusted-proxy-nginx.conf;`)
-  so nginx adds `X-Real-IP`, `X-Forwarded-For`, and `X-Flotilla-Proxy-Secret` while stripping any
-  client-supplied values; the API ignores forwarded headers from trusted peers when the secret is
-  missing or wrong. If an external TLS proxy/load balancer sits in front of nginx, also add its
-  address or CIDR to `FLOTILLA_TRUSTED_PROXIES` (for example
-  `FLOTILLA_TRUSTED_PROXIES=127.0.0.1,::1,10.0.0.5`) so the rightmost-untrusted walk skips the
-  edge and returns the real client instead of collapsing every client onto the balancer address.
-  Set `FLOTILLA_TRUSTED_PROXIES=` explicitly for direct non-proxy installs; when unset or empty,
-  rate-limit keys use `RemoteAddr` and client-supplied forwarded headers are ignored.
+  nginx gateway is trusted for `X-Forwarded-For`/`X-Real-IP` while public peers are not, writes
+  `/etc/nginx/conf.d/flotilla-proxy-headers.conf` with those proxy headers, validates nginx, and
+  reloads it. The API uses the rightmost-untrusted entry in `X-Forwarded-For` (falling back to
+  `X-Real-IP`), so client-supplied leftmost entries cannot spoof another client or evade limits.
+  If an external TLS proxy/load balancer sits in front of nginx, also add its address or CIDR to
+  `FLOTILLA_TRUSTED_PROXIES` (for example `FLOTILLA_TRUSTED_PROXIES=127.0.0.1,::1,10.0.0.5`) so
+  the walk skips the edge and returns the real client instead of collapsing every client onto
+  the balancer address. Set `FLOTILLA_TRUSTED_PROXIES=` explicitly for direct non-proxy
+  installs; when unset or empty, rate-limit keys use `RemoteAddr`, forwarded headers are
+  ignored, and the installer removes the nginx header file.
 - Logs are appended to `data/flotillad.log` (the shipped unit does this because some
   environments have volatile journald).
 - First-run bootstrap: when no admin exists, `flotillad` prints the one-time setup token
@@ -111,7 +108,6 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login Console handoff redirect and CORS origin |
 | `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
 | `FLOTILLA_TRUSTED_PROXIES` | unset (`deploy/install.sh`: `127.0.0.1,::1`) | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys; unset/empty ignores forwarded headers and uses `RemoteAddr` |
-| `FLOTILLA_TRUSTED_PROXY_SECRET` | unset (`deploy/install.sh`: generated per install) | shared secret expected in `X-Flotilla-Proxy-Secret` from a trusted proxy peer; when configured, trusted peers without the matching secret fall back to `RemoteAddr` |
 | `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`/`yes`/`on`; alias `FLOTILLA_LOCAL_TEST_MODE`) |
 
 The admin API session cookie is always host-only to the API host (`Domain` is never set and
