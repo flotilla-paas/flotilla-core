@@ -348,6 +348,96 @@ func TestLoginRateLimitUsesTrustedProxyHeaders(t *testing.T) {
 	}
 }
 
+func TestDocumentedNginxProxyDeploymentRateLimitsPerClient(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(forwardedFor, remote string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("203.0.113.5", "127.0.0.1:4321"); code != http.StatusUnauthorized {
+		t.Fatalf("attacker first attempt status = %d", code)
+	}
+	if code := attempt("203.0.113.5", "127.0.0.1:4322"); code != http.StatusTooManyRequests {
+		t.Fatalf("attacker second attempt status = %d", code)
+	}
+	if code := attempt("198.51.100.77", "127.0.0.1:4323"); code != http.StatusUnauthorized {
+		t.Fatalf("victim attempt status = %d", code)
+	}
+	if code := attempt("198.51.100.77", "[::1]:4324"); code != http.StatusTooManyRequests {
+		t.Fatalf("victim second attempt status = %d", code)
+	}
+}
+
+func TestTrustedProxyIgnoresSpoofedLeftmostForwardedFor(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	cfg.TrustedProxies = []string{"127.0.0.1", "::1"}
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(forwardedFor string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("198.51.100.10, 203.0.113.5"); code != http.StatusUnauthorized {
+		t.Fatalf("first spoofed attempt status = %d", code)
+	}
+	if code := attempt("198.51.100.20, 203.0.113.5"); code != http.StatusTooManyRequests {
+		t.Fatalf("rotated leftmost spoof status = %d", code)
+	}
+	if code := attempt("198.51.100.10"); code != http.StatusUnauthorized {
+		t.Fatalf("spoof target client blocked status = %d", code)
+	}
+}
+
+func TestDirectClientsCannotBypassRateLimitsWithForwardedHeaders(t *testing.T) {
+	cfg := authTestConfig()
+	cfg.RateLimitMax = 1
+	srv, _ := newAuthTestServer(t, cfg)
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	attempt := func(remote, forwardedFor, realIP string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.Header.Set("X-Real-IP", realIP)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := attempt("203.0.113.5:1234", "198.51.100.10", "198.51.100.10"); code != http.StatusUnauthorized {
+		t.Fatalf("direct first attempt status = %d", code)
+	}
+	if code := attempt("203.0.113.5:5678", "198.51.100.20", "198.51.100.20"); code != http.StatusTooManyRequests {
+		t.Fatalf("direct spoofed second attempt status = %d", code)
+	}
+	if code := attempt("198.51.100.77:1234", "203.0.113.5", "203.0.113.5"); code != http.StatusUnauthorized {
+		t.Fatalf("different direct client status = %d", code)
+	}
+}
+
 func TestCORSAllowlistAndPreflight(t *testing.T) {
 	srv, _ := newAuthTestServer(t, authTestConfig())
 	h := srv.Handler()

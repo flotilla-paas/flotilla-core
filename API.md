@@ -68,7 +68,10 @@ attribute). Local password
 reset is `flotillad reset-password` with the new password from `FLOTILLA_RESET_PASSWORD` or
 stdin, and revokes all sessions and tokens. Admin passwords must be at least 8 characters. Login, setup, and failed Bearer-token attempts are rate-limited; the
 limit returns `429` with the standard error envelope. Forwarded client-IP headers are used for
-rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`.
+rate-limit keys only when the request peer is listed in `FLOTILLA_TRUSTED_PROXIES`. In that case
+the key uses the rightmost untrusted `X-Forwarded-For` entry (falling back to `X-Real-IP`), so
+client-supplied leftmost entries cannot spoof another client or evade limits. When no trusted
+proxy is configured, rate-limit keys use `RemoteAddr` and forwarded headers are ignored.
 
 The API listener also serves a minimal public `GET /login` page. It posts to `POST /login`,
 sets the host-only session cookie, and redirects to the Console handoff route at

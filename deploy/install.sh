@@ -8,6 +8,7 @@ LISTEN="${FLOTILLA_LISTEN:-127.0.0.1:8099}"
 STATE_ROOT="${FLOTILLA_ROOT:-/var/lib/flotilla}"
 PUBLIC_SUFFIX="${FLOTILLA_PUBLIC_SUFFIX:-flotilla.local}"
 INGRESS_MODE="${FLOTILLA_INGRESS_MODE:-generic}"
+TRUSTED_PROXIES="${FLOTILLA_TRUSTED_PROXIES-127.0.0.1,::1}"
 NGINX_CONF_DIR="${FLOTILLA_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
 UNIT_PATH="/etc/systemd/system/flotillad.service"
 
@@ -20,7 +21,7 @@ run_root() {
 }
 
 echo "==> Flotilla install from $ROOT"
-echo "    root=$STATE_ROOT listen=$LISTEN suffix=$PUBLIC_SUFFIX ingress=$INGRESS_MODE"
+echo "    root=$STATE_ROOT listen=$LISTEN suffix=$PUBLIC_SUFFIX ingress=$INGRESS_MODE trusted_proxies=$TRUSTED_PROXIES"
 
 if ! command -v go >/dev/null 2>&1; then
   export PATH="$PATH:/usr/local/go/bin"
@@ -53,6 +54,7 @@ sed \
   -e "s|@LISTEN@|$LISTEN|g" \
   -e "s|@PUBLIC_SUFFIX@|$PUBLIC_SUFFIX|g" \
   -e "s|@INGRESS_MODE@|$INGRESS_MODE|g" \
+  -e "s|@TRUSTED_PROXIES@|$TRUSTED_PROXIES|g" \
   "$ROOT/deploy/flotillad.service" > "$tmp_unit"
 run_root install -m 0644 "$tmp_unit" "$UNIT_PATH"
 run_root systemctl daemon-reload

@@ -69,6 +69,10 @@ curl -s http://127.0.0.1:8099/api/v1/health
   `/etc/nginx/conf.d`, and runs `nginx -t && systemctl reload nginx`.
 - Listens on **`127.0.0.1:8099`** (localhost only — the API is not publicly exposed; the
   Console/CLI call it locally or over an SSH tunnel).
+- `deploy/install.sh` renders `FLOTILLA_TRUSTED_PROXIES=127.0.0.1,::1` by default so the local
+  nginx gateway is trusted for `X-Forwarded-For`/`X-Real-IP` while public peers are not. Set
+  `FLOTILLA_TRUSTED_PROXIES=` explicitly for direct non-proxy installs; when unset or empty,
+  rate-limit keys use `RemoteAddr` and client-supplied forwarded headers are ignored.
 - Logs are appended to `data/flotillad.log` (the shipped unit does this because some
   environments have volatile journald).
 - First-run bootstrap: when no admin exists, `flotillad` prints the one-time setup token
@@ -96,7 +100,7 @@ sudo FLOTILLA_LISTEN=127.0.0.1:8099 ./bin/flotillad
 | `FLOTILLA_COOKIE_DOMAIN` | unset | never sets cookie scope; a configured prior value is expired along with the derived legacy domain |
 | `FLOTILLA_CONSOLE_ORIGIN` | `https://console.<public-domain>` | post-login Console handoff redirect and CORS origin |
 | `FLOTILLA_CORS_ORIGINS` | apex + Console origins | comma-separated exact-origin allowlist |
-| `FLOTILLA_TRUSTED_PROXIES` | unset | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys |
+| `FLOTILLA_TRUSTED_PROXIES` | unset (`deploy/install.sh`: `127.0.0.1,::1`) | comma-separated proxy IPs/CIDRs trusted for `X-Real-IP`/`X-Forwarded-For` rate-limit keys; unset/empty ignores forwarded headers and uses `RemoteAddr` |
 | `FLOTILLA_LOCAL_TEST` | unset | enable local `.test` topology mode (`1`/`true`/`yes`/`on`; alias `FLOTILLA_LOCAL_TEST_MODE`) |
 
 The admin API session cookie is always host-only to the API host (`Domain` is never set and
