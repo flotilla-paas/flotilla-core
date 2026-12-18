@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -181,6 +182,12 @@ func TestObtainStoresRestrictiveMaterialAndRejectsWrongNames(t *testing.T) {
 	if _, err := m.Obtain(context.Background(), "app.example.com"); err == nil {
 		t.Fatal("wrong-host certificate accepted")
 	}
+	mismatched := certMaterial(t, []string{"app.example.com"}, notAfter)
+	mismatched.PrivateKeyPEM = certMaterial(t, []string{"app.example.com"}, notAfter).PrivateKeyPEM
+	m.SetClient(&fakeClient{material: mismatched})
+	if _, err := m.Obtain(context.Background(), "app.example.com"); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("mismatched private key error = %v", err)
+	}
 	override, err := New(Config{Dir: filepath.Join(t.TempDir(), "certs"), DirectoryURL: StagingDirectory})
 	if err != nil {
 		t.Fatalf("override manager: %v", err)
@@ -220,5 +227,48 @@ func TestVerifyDNS(t *testing.T) {
 	m.SetResolver(fakeResolver{err: errors.New("nxdomain")})
 	if err := m.VerifyDNS(context.Background(), "app.example.com", "203.0.113.10"); err == nil {
 		t.Fatal("resolver error ignored")
+	}
+}
+
+type serialClient struct {
+	material *Material
+	active   atomic.Int32
+	max      atomic.Int32
+}
+
+func (c *serialClient) Obtain(_ context.Context, _ string, _ HTTPChallengeSolver) (*Material, error) {
+	current := c.active.Add(1)
+	for {
+		prev := c.max.Load()
+		if current <= prev || c.max.CompareAndSwap(prev, current) {
+			break
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	c.active.Add(-1)
+	return c.material, nil
+}
+
+func TestObtainSerializesConcurrentIssuance(t *testing.T) {
+	m, err := New(Config{Dir: filepath.Join(t.TempDir(), "certs"), ChallengeDir: filepath.Join(t.TempDir(), "challenges"), Email: "ops@example.com"})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	client := &serialClient{material: certMaterial(t, []string{"app.example.com"}, time.Now().Add(90*24*time.Hour))}
+	m.SetClient(client)
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := m.Obtain(context.Background(), "app.example.com")
+			done <- err
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent obtain: %v", err)
+		}
+	}
+	if client.max.Load() != 1 {
+		t.Fatalf("concurrent client calls = %d, want 1", client.max.Load())
 	}
 }

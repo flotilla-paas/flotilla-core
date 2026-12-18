@@ -1,7 +1,9 @@
 package certmanager
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -79,6 +81,7 @@ type Manager struct {
 	retryMax     time.Duration
 	now          func() time.Time
 	mu           sync.Mutex
+	issueMu      sync.Mutex
 	client       Client
 	resolver     Resolver
 }
@@ -349,6 +352,37 @@ func validateCertificateMaterial(hostname string, mat *Material) (time.Time, tim
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	keyBlock, _ := pem.Decode(mat.PrivateKeyPEM)
+	if keyBlock == nil {
+		return time.Time{}, time.Time{}, errors.New("invalid private key PEM")
+	}
+	var key any
+	switch keyBlock.Type {
+	case "RSA PRIVATE KEY":
+		key, err = x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
+	case "EC PRIVATE KEY":
+		key, err = x509.ParseECPrivateKey(keyBlock.Bytes)
+	default:
+		key, err = x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	}
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid private key: %w", err)
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return time.Time{}, time.Time{}, errors.New("unsupported private key type")
+	}
+	keyPub, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	leafPub, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if !bytes.Equal(keyPub, leafPub) {
+		return time.Time{}, time.Time{}, errors.New("private key does not match certificate")
+	}
 	if len(leaf.DNSNames) == 0 {
 		if !strings.EqualFold(leaf.Subject.CommonName, hostname) {
 			return time.Time{}, time.Time{}, errors.New("certificate does not cover hostname")
@@ -370,7 +404,25 @@ func validateCertificateMaterial(hostname string, mat *Material) (time.Time, tim
 	return leaf.NotBefore, leaf.NotAfter, nil
 }
 
+func ValidateCertificateFiles(hostname, certFile, keyFile string) (time.Time, time.Time, error) {
+	host, err := NormalizeHostname(hostname)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return validateCertificateMaterial(host, &Material{CertificatePEM: certPEM, PrivateKeyPEM: keyPEM})
+}
+
 func (m *Manager) Obtain(ctx context.Context, hostname string) (*Issued, error) {
+	m.issueMu.Lock()
+	defer m.issueMu.Unlock()
 	host, err := NormalizeHostname(hostname)
 	if err != nil {
 		return nil, err
