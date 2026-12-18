@@ -380,6 +380,9 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if state.Operation != nil && isActive(state.Operation.Status) {
 		return transitionError(state, event, ErrorOperationInProgress, "another operation is active")
 	}
+	if state.Operation != nil && event.OperationID != "" && state.Operation.ID == event.OperationID {
+		return transitionError(state, event, ErrorIllegalTransition, "operation id must be distinct from previous operation")
+	}
 	if action == OperationScale && event.Replicas < 1 {
 		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
 	}
@@ -577,7 +580,8 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 	op.Failure = reason
 	op.Message = event.Message
 	state.LastFailure = reason
-	if op.Action != OperationDestroy && Committed(*op) {
+	committed := op.Action != OperationDestroy && Committed(*op)
+	if committed {
 		state.ActiveRelease = op.PreviousRelease
 		state.Healthy = op.PreviousHealthy
 	}
@@ -588,6 +592,12 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 		Replicas: op.TargetReplicas,
 	}
 	*effects = append(*effects, effect)
+	if committed && op.PreviousRelease != "" {
+		*effects = append(*effects, Effect{
+			Kind:    EffectReconcileActive,
+			Release: op.PreviousRelease,
+		})
+	}
 	return nil
 }
 
