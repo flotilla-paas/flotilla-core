@@ -155,18 +155,3 @@ type DeployEvent struct {
 	Message   string      `json:"message"`
 	CreatedAt time.Time   `json:"created_at"`
 }
-
-func (p *Project) PageID() string               { return string(p.ID) }
-func (e *Environment) PageID() string           { return string(e.ID) }
-func (s *Service) PageID() string               { return string(s.ID) }
-func (r *Release) PageID() string               { return string(r.ID) }
-func (d *Domain) PageID() string                { return string(d.ID) }
-func (a *Attachment) PageID() string            { return string(a.ID) }
-func (e *DeployEvent) PageID() string           { return string(e.ID) }
-func (p *Project) PageCreatedAt() time.Time     { return p.CreatedAt }
-func (e *Environment) PageCreatedAt() time.Time { return e.CreatedAt }
-func (s *Service) PageCreatedAt() time.Time     { return s.CreatedAt }
-func (r *Release) PageCreatedAt() time.Time     { return r.CreatedAt }
-func (d *Domain) PageCreatedAt() time.Time      { return d.CreatedAt }
-func (a *Attachment) PageCreatedAt() time.Time  { return a.CreatedAt }
-func (e *DeployEvent) PageCreatedAt() time.Time { return e.CreatedAt }

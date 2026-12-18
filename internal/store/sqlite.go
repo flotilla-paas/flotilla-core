@@ -177,8 +177,18 @@ func (s *SQLiteStore) UpdateEnvironment(ctx context.Context, e *Environment) err
 }
 
 func (s *SQLiteStore) DeleteEnvironment(ctx context.Context, id EnvironmentID) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM environments WHERE id=?`, id)
-	return err
+	res, err := s.db.ExecContext(ctx, `DELETE FROM environments WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) CreateService(ctx context.Context, sv *Service) error {

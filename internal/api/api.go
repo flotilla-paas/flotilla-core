@@ -247,12 +247,12 @@ func pageLimit(r *http.Request) int {
 	return n
 }
 
-type pageItemID string
+type cursorToken string
 
 type pageCursorValue struct {
-	Offset        int        `json:"offset"`
-	LastID        pageItemID `json:"last_id,omitempty"`
-	LastCreatedAt time.Time  `json:"last_created_at,omitempty"`
+	Offset        int         `json:"offset"`
+	LastID        cursorToken `json:"last_id,omitempty"`
+	LastCreatedAt time.Time   `json:"last_created_at,omitempty"`
 }
 
 func encodePageCursor(c pageCursorValue) string {
@@ -279,12 +279,36 @@ func pageCursor(r *http.Request) (pageCursorValue, error) {
 	if c.Offset < 0 {
 		return pageCursorValue{}, errors.New("invalid cursor")
 	}
+	if (c.LastID == "") != c.LastCreatedAt.IsZero() {
+		return pageCursorValue{}, errors.New("invalid cursor")
+	}
 	return c, nil
 }
 
 type pageItem interface {
 	PageID() string
 	PageCreatedAt() time.Time
+}
+
+type pagedModel[T any] struct {
+	item      T
+	key       cursorToken
+	createdAt time.Time
+}
+
+func (p pagedModel[T]) PageID() string           { return string(p.key) }
+func (p pagedModel[T]) PageCreatedAt() time.Time { return p.createdAt }
+func (p pagedModel[T]) MarshalJSON() ([]byte, error) {
+	return json.Marshal(p.item)
+}
+
+func pageModels[T any](items []T, key func(T) (string, time.Time)) []pagedModel[T] {
+	out := make([]pagedModel[T], 0, len(items))
+	for _, item := range items {
+		id, created := key(item)
+		out = append(out, pagedModel[T]{item: item, key: cursorToken(id), createdAt: created})
+	}
+	return out
 }
 
 func resumeIndex[T pageItem](items []T, cursor pageCursorValue, descending bool) int {
@@ -312,6 +336,20 @@ func resumeIndex[T pageItem](items []T, cursor pageCursorValue, descending bool)
 	return len(items)
 }
 
+func pageWindow[T pageItem](items []T, limit int) ([]T, string) {
+	if len(items) <= limit {
+		return items, ""
+	}
+	page := items[:limit]
+	last := page[len(page)-1]
+	next := encodePageCursor(pageCursorValue{
+		Offset:        len(page),
+		LastID:        cursorToken(last.PageID()),
+		LastCreatedAt: last.PageCreatedAt(),
+	})
+	return page, next
+}
+
 func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int, descending bool) ([]T, string) {
 	start := resumeIndex(items, cursor, descending)
 	if start < 0 {
@@ -320,20 +358,15 @@ func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int, descend
 	if start >= len(items) {
 		return []T{}, ""
 	}
-	end := start + limit
-	if end > len(items) {
-		end = len(items)
+	return pageWindow(items[start:], limit)
+}
+
+func writePageResult[T any](w http.ResponseWriter, r *http.Request, key string, page []T, limit int, next string) {
+	out := map[string]any{key: page, "limit": limit}
+	if next != "" {
+		out["next_cursor"] = next
 	}
-	next := ""
-	if end < len(items) {
-		last := items[end-1]
-		next = encodePageCursor(pageCursorValue{
-			Offset:        end,
-			LastID:        pageItemID(last.PageID()),
-			LastCreatedAt: last.PageCreatedAt(),
-		})
-	}
-	return items[start:end], next
+	writeJSON(w, http.StatusOK, out)
 }
 
 func writePage[T pageItem](w http.ResponseWriter, r *http.Request, key string, items []T, descending bool) {
@@ -344,11 +377,7 @@ func writePage[T pageItem](w http.ResponseWriter, r *http.Request, key string, i
 	}
 	limit := pageLimit(r)
 	page, next := pageSlice(items, cursor, limit, descending)
-	out := map[string]any{key: page, "limit": limit}
-	if next != "" {
-		out["next_cursor"] = next
-	}
-	writeJSON(w, http.StatusOK, out)
+	writePageResult(w, r, key, page, limit, next)
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +421,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "projects", ps, false)
+	writePage(w, r, "projects", pageModels(ps, func(p *store.Project) (string, time.Time) { return string(p.ID), p.CreatedAt }), false)
 }
 
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +482,7 @@ func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "environments", envs, false)
+	writePage(w, r, "environments", pageModels(envs, func(e *store.Environment) (string, time.Time) { return string(e.ID), e.CreatedAt }), false)
 }
 
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -534,7 +563,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "services", svcs, false)
+	writePage(w, r, "services", pageModels(svcs, func(s *store.Service) (string, time.Time) { return string(s.ID), s.CreatedAt }), false)
 }
 
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
@@ -682,7 +711,7 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "releases", rels, true)
+	writePage(w, r, "releases", pageModels(rels, func(rel *store.Release) (string, time.Time) { return string(rel.ID), rel.CreatedAt }), true)
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
@@ -697,17 +726,8 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	next := ""
-	if len(evs) > limit {
-		evs = evs[:limit]
-		last := evs[len(evs)-1]
-		next = encodePageCursor(pageCursorValue{Offset: len(evs), LastID: pageItemID(last.ID), LastCreatedAt: last.CreatedAt})
-	}
-	out := map[string]any{"events": evs, "limit": limit}
-	if next != "" {
-		out["next_cursor"] = next
-	}
-	writeJSON(w, http.StatusOK, out)
+	page, next := pageWindow(pageModels(evs, func(e *store.DeployEvent) (string, time.Time) { return string(e.ID), e.CreatedAt }), limit)
+	writePageResult(w, r, "events", page, limit, next)
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
@@ -716,7 +736,7 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "domains", ds, false)
+	writePage(w, r, "domains", pageModels(ds, func(d *store.Domain) (string, time.Time) { return string(d.ID), d.CreatedAt }), false)
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
@@ -858,7 +878,7 @@ func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writePage(w, r, "attachments", atts, false)
+	writePage(w, r, "attachments", pageModels(atts, func(a *store.Attachment) (string, time.Time) { return string(a.ID), a.CreatedAt }), false)
 }
 
 func (s *Server) detach(w http.ResponseWriter, r *http.Request) {

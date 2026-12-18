@@ -246,6 +246,13 @@ func migrateEnvironments(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, v1ServicesSchema); err != nil {
 		return err
 	}
+	var orphaned int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM services s LEFT JOIN environments e ON e.project_id=s.project_id AND e.slug='production' WHERE e.id IS NULL`).Scan(&orphaned); err != nil {
+		return err
+	}
+	if orphaned > 0 {
+		return fmt.Errorf("cannot migrate %d service(s) without a valid project", orphaned)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO services_v1
 		(id,project_id,environment_id,name,slug,type,source,image,repo_url,git_ref,build_path,start_cmd,container_port,health_path,replicas,desired_release_id,active_release_id,engine,created_at,updated_at)
 		SELECT s.id,s.project_id,e.id,s.name,s.slug,s.type,s.source,s.image,s.repo_url,s.git_ref,s.build_path,s.start_cmd,s.container_port,s.health_path,s.replicas,s.desired_release_id,s.active_release_id,s.engine,s.created_at,s.updated_at

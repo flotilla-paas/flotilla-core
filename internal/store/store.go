@@ -59,7 +59,6 @@ type Store interface {
 	DeleteAttachment(ctx context.Context, id AttachmentID) error
 
 	CreateEvent(ctx context.Context, e *DeployEvent) error
-	ListEvents(ctx context.Context, serviceID ServiceID, limit int) ([]*DeployEvent, error)
 	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
 
 	Close() error
