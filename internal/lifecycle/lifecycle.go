@@ -132,15 +132,16 @@ type Progress struct {
 }
 
 type Operation struct {
-	ID             OperationID
-	Action         OperationKind
-	Status         OperationStatus
-	Progress       Progress
-	Failure        FailureReason
-	Message        string
-	TargetRelease  ReleaseID
-	TargetReplicas int
-	PurgeData      bool
+	ID              OperationID
+	Action          OperationKind
+	Status          OperationStatus
+	Progress        Progress
+	Failure         FailureReason
+	Message         string
+	TargetRelease   ReleaseID
+	PreviousRelease ReleaseID
+	TargetReplicas  int
+	PurgeData       bool
 }
 
 type State struct {
@@ -381,6 +382,9 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if action == OperationScale && event.Replicas < 1 {
 		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
 	}
+	if requiresActiveRelease(action) && state.ActiveRelease == "" {
+		return transitionError(state, event, ErrorIllegalTransition, "operation requires an active release")
+	}
 	target := event.Release
 	if target == "" {
 		switch action {
@@ -397,6 +401,9 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	replicas := event.Replicas
 	if replicas < 1 {
 		replicas = state.Replicas
+	}
+	if action != OperationDestroy && replicas < 1 {
+		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
 	}
 	queueOperation(state, event, action, target, replicas, event.PurgeData, effects)
 	return nil
@@ -430,6 +437,10 @@ func queueOperation(state *State, event Event, action OperationKind, target Rele
 
 func requiresTarget(action OperationKind) bool {
 	return action == OperationDeploy || action == OperationBuild || action == OperationRollback
+}
+
+func requiresActiveRelease(action OperationKind) bool {
+	return action == OperationConfigChange || action == OperationRestart || action == OperationScale
 }
 
 func checkOperationMatch(op *Operation, event Event, state *State) error {
@@ -475,6 +486,7 @@ func advanceStage(state *State, event Event, effects *[]Effect) error {
 		op.Progress.Total = len(plan) - 1
 	}
 	if point, ok := CommitPoint(op.Action); ok && event.Stage == point && op.Action != OperationDestroy {
+		op.PreviousRelease = state.ActiveRelease
 		if op.TargetRelease != "" {
 			state.ActiveRelease = op.TargetRelease
 		}
@@ -553,6 +565,9 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 	op.Failure = reason
 	op.Message = event.Message
 	state.LastFailure = reason
+	if op.Action != OperationDestroy && Committed(*op) {
+		state.ActiveRelease = op.PreviousRelease
+	}
 	effect := Effect{
 		Kind:    EffectCleanupPartial,
 		Release: op.TargetRelease,
@@ -607,9 +622,15 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 	if requiresTarget(op.Action) && target == "" {
 		return transitionError(state, event, ErrorIllegalTransition, "operation requires a target release")
 	}
+	if requiresActiveRelease(op.Action) && state.ActiveRelease == "" {
+		return transitionError(state, event, ErrorIllegalTransition, "operation requires an active release")
+	}
 	replicas := op.TargetReplicas
 	if replicas < 1 {
 		replicas = state.Replicas
+	}
+	if op.Action != OperationDestroy && replicas < 1 {
+		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
 	}
 	queueOperation(state, event, op.Action, target, replicas, op.PurgeData, effects)
 	return nil
@@ -617,11 +638,14 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 
 func recoverInterrupted(state *State, event Event, effects *[]Effect) error {
 	op := state.Operation
-	if op == nil || !isActive(op.Status) {
+	if op == nil {
 		return nil
 	}
 	if err := checkOperationMatch(op, event, state); err != nil {
 		return err
+	}
+	if !isActive(op.Status) {
+		return nil
 	}
 	op.Status = OperationFailed
 	op.Failure = FailureInterrupted

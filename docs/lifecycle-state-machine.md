@@ -49,7 +49,9 @@ Failure is legal for any active operation at any stage. An explicit failure
 reason is used when supplied; otherwise the stage determines the reason
 (`build_failed`, `startup_failed`, `health_check_failed`, `route_swap_failed`,
 `backend_failed`, `cleanup_failed`, or `destroy_failed`). A failed operation
-keeps the last committed active release unchanged and emits partial cleanup.
+restores the active release that was serving before commit (or leaves it
+unchanged before commit), keeps the target release inactive as the candidate,
+and emits partial cleanup.
 
 `EventRecover` transitions a persisted `pending` or `running` operation to
 `failed` with `interrupted`, emits partial cleanup and active-release
@@ -66,8 +68,10 @@ Each active action has one explicit commit point:
 
 `lifecycle.CommitPoint(action)` exposes the commit stage and
 `lifecycle.Committed(operation)` reports whether the persisted stage has
-reached it. Committing a non-destroy action activates its target release and
-records it healthy.
+reached it. Entering the commit point of a non-destroy action records the
+previous active release on the operation, activates its target release, and
+records it healthy. If the operation later fails, the previous active release
+is restored and the target remains the inactive candidate release.
 
 Cancellation is accepted only for an active operation before its commit point:
 queued, building, starting, health-checking, or before backend commit or
@@ -87,7 +91,8 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
 - `ErrIllegalTransition` (`illegal_transition`): unknown event, out-of-order or
   repeated stage, missing operation on terminal advancement/failure/success,
   health event during an active operation, health event without an active
-  release, or a deploy, build, or rollback without a target release.
+  release, a config change, restart, or scale without an active release, or a
+  deploy, build, or rollback without a target release.
 - `ErrCancellationRejected` / `ErrConflict` (`cancellation_rejected`):
   cancellation at or after the commit point.
 - `ErrOperationInProgress` (`operation_in_progress`): starting an action while
@@ -96,15 +101,16 @@ message. Sentinel errors support `errors.Is` and `errors.As`:
   advancing, or completing without a pending/running operation.
 - `ErrNoRetryableOperation` (`no_retryable_operation`): retry without a failed
   operation.
-- `ErrInvalidScale` (`invalid_scale`): scale below one replica, preserving the
-  v1 no-scale-to-zero rule.
+- `ErrInvalidScale` (`invalid_scale`): scale below one replica or a
+  non-destroy operation with no replica target and no existing replicas,
+  preserving the v1 no-scale-to-zero rule.
 - `ErrServiceDestroyed` (`service_destroyed`): starting, retrying, or changing
   health after destroy success.
 - `ErrIncompleteOperation` (`incomplete_operation`): success before the final
   stage.
 - `ErrStaleOperation` (`stale_operation`): stage, success, failure,
   cancellation, or recovery event whose operation ID does not match the
-  persisted active operation.
+  persisted operation, including terminal operations for recovery.
 
 ## Projection
 
