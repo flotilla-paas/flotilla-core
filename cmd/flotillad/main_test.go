@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/flotilla-paas/flotilla-core/internal/auth"
+	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
 func TestDeliverSetupTokenNonInteractiveWritesFileAndLogsOnlyPath(t *testing.T) {
@@ -85,6 +89,13 @@ func TestDeliverSetupTokenNonInteractiveTightensExistingPermissions(t *testing.T
 	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("setup token file mode = %o, want 600", fi.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat data dir: %v", err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("data dir mode = %o, want 700", dirInfo.Mode().Perm())
 	}
 }
 
@@ -230,6 +241,88 @@ func TestStdoutIsTerminalErrors(t *testing.T) {
 	}
 	if err := os.Remove(name); err != nil {
 		t.Fatalf("remove temp file: %v", err)
+	}
+}
+
+func TestStdoutIsTerminalRejectsDevNull(t *testing.T) {
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open dev null: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close dev null: %v", err)
+		}
+	})
+	interactive, err := stdoutIsTerminal(f)
+	if err != nil {
+		t.Fatalf("check dev null: %v", err)
+	}
+	if interactive {
+		t.Fatal("dev null treated as terminal")
+	}
+}
+
+func TestDeliverSetupTokenCleansStaleTemps(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	stale := filepath.Join(dir, ".setup-token-crashed")
+	if err := os.WriteFile(stale, []byte("stp_stale\n"), 0o600); err != nil {
+		t.Fatalf("write stale temp: %v", err)
+	}
+	if err := deliverSetupToken(root, "stp_fresh", false, func(string) error { return nil }, func(string, ...any) {}); err != nil {
+		t.Fatalf("deliver setup token: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp not removed: %v", err)
+	}
+}
+
+func TestPrepareSetupTokenRemovesFilesWhenAdminExists(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "flotilla.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			t.Fatalf("close store: %v", err)
+		}
+	}()
+	authSvc := auth.New(st, auth.DefaultConfig())
+	if _, err := authSvc.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	tokenPath := filepath.Join(dir, "setup-token")
+	if err := os.WriteFile(tokenPath, []byte("stp_stale\n"), 0o600); err != nil {
+		t.Fatalf("write stale token: %v", err)
+	}
+	tmpPath := filepath.Join(dir, ".setup-token-old")
+	if err := os.WriteFile(tmpPath, []byte("stp_stale\n"), 0o600); err != nil {
+		t.Fatalf("write stale temp: %v", err)
+	}
+	if err := prepareSetupToken(context.Background(), root, authSvc, func(string, ...any) {}); err != nil {
+		t.Fatalf("prepare setup token: %v", err)
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("stale setup token remains: %v", err)
+	}
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("stale setup token temp remains: %v", err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat data dir: %v", err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("data dir mode = %o, want 700", fi.Mode().Perm())
 	}
 }
 

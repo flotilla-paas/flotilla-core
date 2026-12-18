@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/flotilla-paas/flotilla-core/internal/api"
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
@@ -53,19 +55,8 @@ func main() {
 	}()
 
 	authSvc := auth.New(st, makeAuthConfig(cfg))
-	if hasAdmin, err := authSvc.HasAdmin(context.Background()); err != nil {
-		logger.Fatalf("check admin: %v", err)
-	} else if !hasAdmin {
-		token, err := authSvc.EnsureSetupToken(context.Background())
-		if err != nil {
-			logger.Fatalf("create setup token: %v", err)
-		}
-		if err := writeSetupToken(cfg.Root, token, logf); err != nil {
-			logger.Fatalf("deliver setup token: %v", err)
-		}
-		logf("complete first-run setup with POST /api/v1/setup")
-	} else if err := removeSetupToken(cfg.Root); err != nil {
-		logf("remove stale setup token: %v", err)
+	if err := prepareSetupToken(context.Background(), cfg.Root, authSvc, logf); err != nil {
+		logger.Fatalf("%v", err)
 	}
 
 	sealer, err := crypto.LoadOrCreateSealer(cfg.KeyPath)
@@ -145,6 +136,77 @@ func makeAuthConfig(cfg config.Config) auth.Config {
 	return ac
 }
 
+func prepareSetupToken(ctx context.Context, root string, authSvc *auth.Service, logf func(string, ...any)) error {
+	dir := filepath.Join(root, "data")
+	if err := ensureSetupTokenDir(dir); err != nil {
+		return err
+	}
+	lock, err := lockSetupTokenDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := unlockSetupTokenFile(lock); err != nil {
+			logf("release setup token lock: %v", err)
+		}
+	}()
+	hasAdmin, err := authSvc.HasAdmin(ctx)
+	if err != nil {
+		return fmt.Errorf("check admin: %w", err)
+	}
+	if !hasAdmin {
+		token, err := authSvc.EnsureSetupToken(ctx)
+		if err != nil {
+			return fmt.Errorf("create setup token: %w", err)
+		}
+		if err := writeSetupToken(root, token, logf); err != nil {
+			return fmt.Errorf("deliver setup token: %w", err)
+		}
+		logf("complete first-run setup with POST /api/v1/setup")
+		return nil
+	}
+	if err := removeSetupToken(root); err != nil {
+		logf("remove stale setup token: %v", err)
+	}
+	return nil
+}
+
+func ensureSetupTokenDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("tighten state directory permissions: %w", err)
+	}
+	return nil
+}
+
+func lockSetupTokenDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".setup-token.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open setup token lock: %w", err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		if closeErr := f.Close(); closeErr != nil {
+			return nil, errors.Join(fmt.Errorf("lock setup token: %w", err), closeErr)
+		}
+		return nil, fmt.Errorf("lock setup token: %w", err)
+	}
+	return f, nil
+}
+
+func unlockSetupTokenFile(f *os.File) error {
+	unlockErr := unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	closeErr := f.Close()
+	if unlockErr != nil {
+		unlockErr = fmt.Errorf("unlock setup token: %w", unlockErr)
+	}
+	if closeErr != nil {
+		closeErr = fmt.Errorf("close setup token lock: %w", closeErr)
+	}
+	return errors.Join(unlockErr, closeErr)
+}
+
 func writeSetupToken(root, token string, logf func(string, ...any)) error {
 	interactive, err := stdoutIsTerminal(os.Stdout)
 	if err != nil {
@@ -157,11 +219,17 @@ func stdoutIsTerminal(stdout *os.File) (bool, error) {
 	if stdout == nil {
 		return false, fmt.Errorf("stdout is nil")
 	}
-	fi, err := stdout.Stat()
-	if err != nil {
+	if _, err := stdout.Stat(); err != nil {
 		return false, fmt.Errorf("stat stdout: %w", err)
 	}
-	return fi.Mode()&os.ModeCharDevice != 0, nil
+	_, err := unix.IoctlGetTermios(int(stdout.Fd()), unix.TCGETS)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EINVAL) {
+		return false, nil
+	}
+	return false, fmt.Errorf("check stdout terminal: %w", err)
 }
 
 func printSetupToken(token string) error {
@@ -189,8 +257,11 @@ func deliverSetupToken(root, token string, interactive bool, printToken func(str
 
 func writeSetupTokenFile(path, token string) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
+	if err := ensureSetupTokenDir(dir); err != nil {
+		return err
+	}
+	if err := removeSetupTokenTemps(dir); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".setup-token-*")
 	if err != nil {
@@ -221,16 +292,40 @@ func cleanupSetupTokenTemp(tmp *os.File, name string, cause error) error {
 }
 
 func removeSetupTokenTemp(name string) error {
-	if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove setup token temp: %w", err)
+	return removeSetupTokenFile(name, "setup token temp")
+}
+
+func removeSetupTokenTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read state directory: %w", err)
 	}
-	return nil
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), ".setup-token-") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("remove setup token temp: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func removeSetupToken(root string) error {
-	path := filepath.Join(root, "data", "setup-token")
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	dir := filepath.Join(root, "data")
+	if err := removeSetupTokenTemps(dir); err != nil {
 		return err
+	}
+	return removeSetupTokenFile(filepath.Join(dir, "setup-token"), "setup token")
+}
+
+func removeSetupTokenFile(name, label string) error {
+	if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove %s: %w", label, err)
 	}
 	return nil
 }
