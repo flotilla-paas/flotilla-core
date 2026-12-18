@@ -142,6 +142,9 @@ func main() {
 	defer cancel()
 	loop.Start(ctx)
 	defer loop.Stop()
+	sampler := reconciler.NewMetricsSampler(st, db, logf)
+	sampler.Start(ctx)
+	defer sampler.Stop()
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,

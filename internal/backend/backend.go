@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
@@ -50,19 +51,35 @@ type ServiceState struct {
 }
 
 type ResourceStats struct {
-	ServiceID     store.ServiceID `json:"service_id"`
-	CPUPercent    float64         `json:"cpu_percent"`
-	MemUsedBytes  uint64          `json:"mem_used_bytes"`
-	MemLimitBytes uint64          `json:"mem_limit_bytes"`
-	Replicas      []ReplicaStats  `json:"replicas"`
+	ServiceID      store.ServiceID `json:"service_id"`
+	CPUPercent     float64         `json:"cpu_percent"`
+	MemUsedBytes   uint64          `json:"mem_used_bytes"`
+	MemLimitBytes  uint64          `json:"mem_limit_bytes"`
+	NetworkRXBytes uint64          `json:"network_rx_bytes"`
+	NetworkTXBytes uint64          `json:"network_tx_bytes"`
+	RestartCount   int             `json:"restart_count"`
+	Replicas       []ReplicaStats  `json:"replicas"`
 }
 
 type ReplicaStats struct {
-	ContainerID   ContainerID `json:"container_id"`
-	Name          string      `json:"name"`
-	CPUPercent    float64     `json:"cpu_percent"`
-	MemUsedBytes  uint64      `json:"mem_used_bytes"`
-	MemLimitBytes uint64      `json:"mem_limit_bytes"`
+	ContainerID    ContainerID `json:"container_id"`
+	Name           string      `json:"name"`
+	CPUPercent     float64     `json:"cpu_percent"`
+	MemUsedBytes   uint64      `json:"mem_used_bytes"`
+	MemLimitBytes  uint64      `json:"mem_limit_bytes"`
+	NetworkRXBytes uint64      `json:"network_rx_bytes"`
+	NetworkTXBytes uint64      `json:"network_tx_bytes"`
+	RestartCount   int         `json:"restart_count"`
+}
+
+type LogOptions struct {
+	Follow bool
+	Tail   int
+	Since  time.Time
+}
+
+type LogOptionsBackend interface {
+	LogsOptions(ctx context.Context, sid store.ServiceID, opts LogOptions) (io.ReadCloser, error)
 }
 
 type VolumeSpec struct {

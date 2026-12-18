@@ -1772,6 +1772,36 @@ func (c *Controller) event(ctx context.Context, serviceID store.ServiceID, relea
 	}
 }
 
+func (c *Controller) LogSecrets(ctx context.Context, sid store.ServiceID) ([]string, error) {
+	if c.sealer == nil {
+		return nil, nil
+	}
+	vars, err := c.st.ListEnvVars(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, v := range vars {
+		if !v.Secret || v.Sealed == "" {
+			continue
+		}
+		pt, err := c.sealer.Open(v.Sealed)
+		if err != nil {
+			return nil, err
+		}
+		if pt == "" {
+			continue
+		}
+		if _, ok := seen[pt]; ok {
+			continue
+		}
+		seen[pt] = struct{}{}
+		out = append(out, pt)
+	}
+	return out, nil
+}
+
 func (c *Controller) BuildLogs() *LogBus { return c.buildLogs }
 
 func (c *Controller) Store() store.Store { return c.st }

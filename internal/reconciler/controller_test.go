@@ -26,6 +26,8 @@ type fakeBackend struct {
 	onReconcile     func()
 	onScale         func()
 	onDestroy       func()
+	metricsStats    backend.ResourceStats
+	metricsCalls    int
 	archiveData     []byte
 	restoredData    []byte
 	archiveCalls    int
@@ -69,8 +71,13 @@ func (f *fakeBackend) Logs(context.Context, store.ServiceID, bool) (io.ReadClose
 	return nil, nil
 }
 
-func (f *fakeBackend) Metrics(context.Context, store.ServiceID) (backend.ResourceStats, error) {
-	return backend.ResourceStats{}, nil
+func (f *fakeBackend) Metrics(_ context.Context, sid store.ServiceID) (backend.ResourceStats, error) {
+	f.metricsCalls++
+	st := f.metricsStats
+	if st.ServiceID == "" {
+		st.ServiceID = sid
+	}
+	return st, nil
 }
 
 func (f *fakeBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) error { return nil }
