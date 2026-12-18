@@ -110,3 +110,57 @@ func TestOperationStoreEventsAndIdempotency(t *testing.T) {
 		t.Fatalf("missing idempotency error = %v, want not found", err)
 	}
 }
+
+func TestCreateOperationWithEventRollsBackOnIdempotencyConflict(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	_, sv := seedService(t, st)
+	now := time.Now().UTC()
+	existing := &IdempotencyRecord{
+		Key:         "key_conflict",
+		Fingerprint: "fp_old",
+		OperationID: lifecycle.OperationID("op_existing"),
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(24 * time.Hour),
+	}
+	if err := st.CreateIdempotencyRecord(ctx, existing); err != nil {
+		t.Fatalf("create existing idempotency: %v", err)
+	}
+	op := &Operation{
+		ID:            lifecycle.OperationID("op_rolled_back"),
+		ServiceID:     sv.ID,
+		ProjectID:     sv.ProjectID,
+		EnvironmentID: sv.EnvironmentID,
+		Kind:          lifecycle.OperationDeploy,
+		Status:        lifecycle.OperationPending,
+		Stage:         lifecycle.StageQueued,
+		Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	ev := &OperationEvent{
+		OperationID: op.ID,
+		Kind:        lifecycle.EventDeploy,
+		Stage:       lifecycle.StageQueued,
+		Status:      lifecycle.OperationPending,
+		Progress:    op.Progress,
+		CreatedAt:   now,
+	}
+	rec := &IdempotencyRecord{
+		Key:         "key_conflict",
+		Fingerprint: "fp_new",
+		OperationID: op.ID,
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(24 * time.Hour),
+	}
+	if err := st.CreateOperationWithEvent(ctx, op, ev, rec); !errors.Is(err, ErrConflict) {
+		t.Fatalf("create atomic operation error = %v, want conflict", err)
+	}
+	if _, err := st.GetOperation(ctx, op.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled back operation lookup error = %v, want not found", err)
+	}
+	events, err := st.ListOperationEvents(ctx, op.ID, 0)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("rolled back events = %+v err=%v", events, err)
+	}
+}

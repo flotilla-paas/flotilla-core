@@ -26,6 +26,51 @@ func (s *SQLiteStore) CreateOperation(ctx context.Context, op *Operation) error 
 	return wrapConflict(err, "operation already exists")
 }
 
+func (s *SQLiteStore) CreateOperationWithEvent(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			return
+		}
+	}()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
+		op.Progress.Current, op.Progress.Total, op.TargetReleaseID, op.PreviousReleaseID, boolToInt(op.PreviousHealthy),
+		op.TargetReplicas, boolToInt(op.PurgeData), op.Failure, op.ErrorCode, op.Message, op.RequestMetadata,
+		op.CreatedAt, op.UpdatedAt, op.StartedAt, op.FinishedAt); err != nil {
+		return wrapConflict(err, "operation already exists")
+	}
+	if ev != nil {
+		if ev.CreatedAt.IsZero() {
+			ev.CreatedAt = time.Now().UTC()
+		}
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO operation_events (operation_id,kind,stage,status,progress_stage,progress_current,progress_total,release_id,replicas,purge_data,failure_reason,message,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.OperationID, ev.Kind, ev.Stage, ev.Status, ev.Progress.Stage, ev.Progress.Current, ev.Progress.Total,
+			ev.ReleaseID, ev.Replicas, boolToInt(ev.PurgeData), ev.Failure, ev.Message, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		ev.ID = OperationEventID(id)
+	}
+	if rec != nil {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO idempotency_keys (key,fingerprint,operation_id,created_at,expires_at) VALUES (?,?,?,?,?)`,
+			rec.Key, rec.Fingerprint, rec.OperationID, rec.CreatedAt, rec.ExpiresAt); err != nil {
+			return wrapConflict(err, "idempotency key already exists")
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) UpdateOperation(ctx context.Context, op *Operation) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE operations SET service_id=?,project_id=?,environment_id=?,kind=?,status=?,stage=?,progress_stage=?,progress_current=?,progress_total=?,target_release_id=?,previous_release_id=?,previous_healthy=?,target_replicas=?,purge_data=?,failure_reason=?,error_code=?,message=?,request_metadata=?,updated_at=?,started_at=?,finished_at=? WHERE id=?`,
