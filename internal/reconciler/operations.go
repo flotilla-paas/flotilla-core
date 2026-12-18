@@ -117,10 +117,10 @@ func (c *Controller) lifecycleState(ctx context.Context, sv *store.Service, curr
 		if derr != nil {
 			return lifecycle.State{}, derr
 		}
+		state.UsedOperationIDs = append(state.UsedOperationIDs, op.ID)
 		if deferred {
 			continue
 		}
-		state.UsedOperationIDs = append(state.UsedOperationIDs, op.ID)
 		if latest == nil {
 			latest = op
 		}
@@ -294,6 +294,16 @@ func (c *Controller) startDeployLocked(ctx context.Context, sv *store.Service, o
 	return c.startDeployWithOperationLocked(ctx, sv, options, opID, nil)
 }
 
+func withoutOperationID(ids []lifecycle.OperationID, target lifecycle.OperationID) []lifecycle.OperationID {
+	out := make([]lifecycle.OperationID, 0, len(ids))
+	for _, opID := range ids {
+		if opID != target {
+			out = append(out, opID)
+		}
+	}
+	return out
+}
+
 func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *store.Service, options OperationOptions, opID lifecycle.OperationID, queued *store.Operation) (*store.Operation, *store.Release, error) {
 	relID := store.ReleaseID(NewID("rel"))
 	rel := &store.Release{
@@ -319,6 +329,9 @@ func (c *Controller) startDeployWithOperationLocked(ctx context.Context, sv *sto
 	state, err := c.lifecycleState(ctx, sv, nil)
 	if err != nil {
 		return nil, rel, err
+	}
+	if queued != nil {
+		state.UsedOperationIDs = withoutOperationID(state.UsedOperationIDs, opID)
 	}
 	event := lifecycle.Event{
 		Kind:        lifecycle.EventDeploy,

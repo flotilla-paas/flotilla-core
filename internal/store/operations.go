@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -16,7 +17,17 @@ type operationScanner interface {
 	Scan(...any) error
 }
 
+func validateOperationIdentity(op *Operation) error {
+	if op.ID == "" {
+		return fmt.Errorf("%w: operation id is required", ErrInvalidOperationID)
+	}
+	return nil
+}
+
 func (s *SQLiteStore) CreateOperation(ctx context.Context, op *Operation) error {
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO operations (`+operationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		op.ID, op.ServiceID, op.ProjectID, op.EnvironmentID, op.Kind, op.Status, op.Stage, op.Progress.Stage,
@@ -35,6 +46,9 @@ func (s *SQLiteStore) CreateOperationWithEventAndDeliveries(ctx context.Context,
 }
 
 func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord, deliveries []*WebhookDelivery) error {
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

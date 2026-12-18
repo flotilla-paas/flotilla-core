@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
@@ -77,6 +78,12 @@ func (s *SQLiteStore) CreateWebhookDelivery(ctx context.Context, d *WebhookDeliv
 }
 
 func (s *SQLiteStore) CreatePendingWebhookDeploy(ctx context.Context, op *Operation, ev *OperationEvent, p *PendingWebhookDeploy, deliveries []*WebhookDelivery) error {
+	if err := validateOperationIdentity(op); err != nil {
+		return err
+	}
+	if p.OperationID == "" {
+		return fmt.Errorf("%w: operation id is required", ErrInvalidOperationID)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

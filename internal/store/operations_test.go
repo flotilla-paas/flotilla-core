@@ -111,6 +111,60 @@ func TestOperationStoreEventsAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestOperationIdentityRequiresNonEmptyAndUniqueIDs(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	_, sv := seedService(t, st)
+	now := time.Now().UTC()
+	base := func(opID lifecycle.OperationID) *Operation {
+		return &Operation{
+			ID:            opID,
+			ServiceID:     sv.ID,
+			ProjectID:     sv.ProjectID,
+			EnvironmentID: sv.EnvironmentID,
+			Kind:          lifecycle.OperationDeploy,
+			Status:        lifecycle.OperationPending,
+			Stage:         lifecycle.StageQueued,
+			Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+	}
+	if err := st.CreateOperation(ctx, base("")); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("empty operation id error = %v, want invalid operation id", err)
+	}
+	ev := &OperationEvent{
+		OperationID: "op_atomic_empty",
+		Kind:        lifecycle.EventDeploy,
+		Stage:       lifecycle.StageQueued,
+		Status:      lifecycle.OperationPending,
+		Progress:    lifecycle.Progress{Stage: lifecycle.StageQueued},
+		CreatedAt:   now,
+	}
+	if err := st.CreateOperationWithEvent(ctx, base(""), ev, nil); !errors.Is(err, ErrInvalidOperationID) {
+		t.Fatalf("atomic empty operation id error = %v, want invalid operation id", err)
+	}
+	op := base("op_terminal")
+	if err := st.CreateOperation(ctx, op); err != nil {
+		t.Fatalf("create operation: %v", err)
+	}
+	op.Status = lifecycle.OperationSucceeded
+	op.Stage = lifecycle.StageCleanup
+	op.Progress.Stage = lifecycle.StageCleanup
+	op.UpdatedAt = now.Add(time.Second)
+	if err := st.UpdateOperation(ctx, op); err != nil {
+		t.Fatalf("finalize operation: %v", err)
+	}
+	if err := st.CreateOperation(ctx, base("op_terminal")); !errors.Is(err, ErrConflict) {
+		t.Fatalf("terminal operation id reuse error = %v, want conflict", err)
+	}
+	atomic := base("op_terminal")
+	ev.OperationID = atomic.ID
+	if err := st.CreateOperationWithEventAndDeliveries(ctx, atomic, ev, nil, nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("atomic terminal operation id reuse error = %v, want conflict", err)
+	}
+}
+
 func TestCreateOperationWithEventRollsBackOnIdempotencyConflict(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
