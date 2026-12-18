@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/persistence"
@@ -165,7 +166,7 @@ func TestRestoreFailureReportsAndKeepsServiceRecoverable(t *testing.T) {
 	}
 }
 
-func TestDestroyPurgesBackupArchives(t *testing.T) {
+func TestDestroyRetainsBackupArchives(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
 	ctrl.SetBackupsDir(t.TempDir())
@@ -192,8 +193,16 @@ func TestDestroyPurgesBackupArchives(t *testing.T) {
 	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
 		t.Fatalf("wait purge destroy: %v", err)
 	}
-	if _, err := os.Stat(archivePath); !os.IsNotExist(err) {
+	if _, err := os.Stat(archivePath); err != nil {
 		t.Fatalf("backup archive after destroy: %v", err)
+	}
+	got, err := ctrl.GetBackup(ctx, backup.ID)
+	if err != nil || got.ID != backup.ID || got.ServiceID != sv.ID {
+		t.Fatalf("backup metadata after destroy = %+v err=%v", got, err)
+	}
+	items, err := ctrl.ListBackups(ctx, sv.ID)
+	if err != nil || len(items) != 1 || items[0].ID != backup.ID {
+		t.Fatalf("list backups after destroy = %+v err=%v", items, err)
 	}
 	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
 		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
@@ -232,6 +241,109 @@ func TestPurgeNonDatabaseDeletesExplicitVolume(t *testing.T) {
 	}
 	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
 		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
+	}
+}
+
+func TestNonDatabaseDestroyDeletesExplicitVolumeWithoutPurge(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Web")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: envs[0].ID,
+		Name:          "web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox",
+		DataPath:      "/data",
+	})
+	if err != nil {
+		t.Fatalf("create web service: %v", err)
+	}
+	op, err := ctrl.StartDestroy(ctx, sv.ID, false)
+	if err != nil {
+		t.Fatalf("start destroy: %v", err)
+	}
+	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
+		t.Fatalf("wait destroy: %v", err)
+	}
+	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
+		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
+	}
+}
+
+func TestBackupSurvivesRequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ctrl, be := newTestController(t)
+	ctrl.SetBackupsDir(t.TempDir())
+	be.archiveData = []byte("backup-content")
+	sv := createDatabaseService(t, ctrl, store.EngineRedis, "redis:7", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	reconcileBefore := be.reconcileCalls
+	be.onDestroy = cancel
+	if _, err := ctrl.CreateBackup(ctx, sv.ID); err != nil {
+		t.Fatalf("create backup with cancelled request: %v", err)
+	}
+	if be.reconcileCalls <= reconcileBefore {
+		t.Fatal("cancelled backup request left service stopped")
+	}
+}
+
+func TestRecoverInterruptedRestoreUsesSafetyArchive(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	dir := t.TempDir()
+	ctrl.SetBackupsDir(dir)
+	be.archiveData = []byte("safety-state")
+	sv := createDatabaseService(t, ctrl, store.EngineRedis, "redis:7", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	backup, err := ctrl.CreateBackup(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("create backup: %v", err)
+	}
+	opID := lifecycle.OperationID(NewID("op"))
+	safetyPath := ctrl.restoreSafetyPath(dir, opID)
+	if err := os.WriteFile(safetyPath, []byte("safety-state"), 0o600); err != nil {
+		t.Fatalf("write safety archive: %v", err)
+	}
+	now := time.Now().UTC()
+	op := &store.Operation{
+		ID:              opID,
+		BackupID:        backup.ID,
+		ServiceID:       sv.ID,
+		ProjectID:       sv.ProjectID,
+		EnvironmentID:   sv.EnvironmentID,
+		Kind:            lifecycle.OperationRestore,
+		Status:          lifecycle.OperationRunning,
+		Stage:           lifecycle.StageStartup,
+		Progress:        lifecycle.Progress{Stage: lifecycle.StageStartup},
+		TargetReleaseID: sv.ActiveReleaseID,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := ctrl.Store().CreateOperation(ctx, op); err != nil {
+		t.Fatalf("create restore operation: %v", err)
+	}
+	be.restoredData = []byte("partial-state")
+	if err := ctrl.RecoverInterrupted(ctx); err != nil {
+		t.Fatalf("recover interrupted: %v", err)
+	}
+	if string(be.restoredData) != "safety-state" {
+		t.Fatalf("recovered volume = %q, want safety-state", be.restoredData)
+	}
+	if _, err := os.Stat(safetyPath); !os.IsNotExist(err) {
+		t.Fatalf("safety archive after recovery: %v", err)
 	}
 }
 

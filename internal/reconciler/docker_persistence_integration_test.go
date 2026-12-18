@@ -170,7 +170,7 @@ func TestDockerControllerPersistenceRestoreAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup path: %v", err)
 	}
-	if _, err := os.Stat(archivePath); !os.IsNotExist(err) {
+	if _, err := os.Stat(archivePath); err != nil {
 		t.Fatalf("backup archive after purge destroy: %v", err)
 	}
 }

@@ -145,7 +145,7 @@ files `0600`).
 | `internal/reconciler` | `controller.go` (orchestration, per-service serialization, startup recovery, reconcile `Loop`), `operations.go` (persisted operation execution, cancellation, retry, failure compensation), `backups.go` (backup/restore lifecycle), `logbus.go` (build-log SSE fan-out) |
 | `internal/lifecycle` | Pure lifecycle state machine: typed statuses, operation kinds, stages, failure reasons, effects, commit points, cancellation, startup recovery, and Console status projection |
 | `internal/auth` | Argon2id password hashing, setup/reset tokens, sessions, API tokens, rate limiting |
-| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
+| `internal/api` | `api.go` (routes + handlers, Go 1.22 pattern mux), `operations.go` (operation API, idempotency, operation event SSE), `backups.go` (backup creation, listing, download, deletion, and restore handlers), `auth.go` (auth/CSRF/CORS middleware and login), `login_page.go` (minimal public login form), `sse.go` (log/metric/build-log SSE), `json.go` |
 
 ---
 

@@ -1275,10 +1275,22 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !operationStatusActive(current.Status) {
 		return errOperationStopped
 	}
+	sv, err := c.st.GetService(ctx, op.ServiceID)
+	if err != nil {
+		return err
+	}
 	if err := c.be.Destroy(ctx, op.ServiceID); err != nil {
 		return err
 	}
-	if !op.PurgeData {
+	deleteVolume := op.PurgeData
+	if !deleteVolume {
+		if _, err := c.backupSpec(ctx, sv); err == nil {
+			deleteVolume = true
+		} else if !errors.Is(err, ErrValidation) {
+			return err
+		}
+	}
+	if !deleteVolume {
 		return nil
 	}
 	return c.be.DeleteVolume(ctx, backend.VolumeSpec{
@@ -1403,6 +1415,7 @@ func (c *Controller) compensateFailedLocked(ctx context.Context, sv *store.Servi
 			c.clearFailedRelease(ctx, sv, rel)
 		}
 	case lifecycle.OperationRestore:
+		c.recoverInterruptedRestore(ctx, sv, updated)
 	case lifecycle.OperationDestroy, lifecycle.OperationCancel, lifecycle.OperationRetry:
 	}
 }
@@ -1505,9 +1518,6 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 	case lifecycle.OperationScale:
 		return c.finalizeScaleLocked(ctx, sv, updated)
 	case lifecycle.OperationDestroy:
-		if err := c.deleteServiceBackupArchives(ctx, updated.ServiceID); err != nil {
-			return fmt.Errorf("delete backups for destroyed service %s: %w", updated.ServiceID, err)
-		}
 		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
 			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
 		}

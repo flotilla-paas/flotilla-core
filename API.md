@@ -163,7 +163,7 @@ validation to the resulting service.
 |---|---|---|---|
 | GET | `/services/{id}` | — | Service (includes `desired_release_id`, `active_release_id`) |
 | PATCH | `/services/{id}` | partial spec | Update image/repo/port/health/start_cmd (pointers; only sent fields change); validated |
-| DELETE | `/services/{id}` | `{"purge_data":true}` (required for databases) | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing, delete the named volume when `purge_data=true`, remove backup archives, and delete the service on success. Database destroy without `purge_data=true` is rejected with `400`; `?purge_data=true` is also accepted |
+| DELETE | `/services/{id}` | `{"purge_data":true}` (required for databases) | Destroy: create a destroy Operation. → `202` Operation; remove all containers + routing, delete any named volume (including explicit `data_path` volumes), retain backup archives and metadata, and delete the service on success. Database destroy without `purge_data=true` is rejected with `400`; `?purge_data=true` is also accepted |
 | POST | `/services/{id}/deploy` | — | Create a deploy Operation to build and roll out a new release. → `202` Operation |
 | POST | `/services/{id}/scale` | `{"replicas":3}` | Create a scale Operation from the desired/active release intent (`replicas >= 1`; zero rejected). → `202` Operation |
 | POST | `/services/{id}/rollback` | `{"release_id":"rel_…"}` | Create a new Release and rollback Operation with `rollback_of` pointing at the target release; restores its exact runtime snapshot (image/config/env/attachments/replicas) while leaving domains unchanged. Rejects failed/pending/building or snapshotless targets. → `202` Operation |
@@ -190,8 +190,9 @@ mode `0700` and file mode `0600`. Creation stops the service containers while ar
 restarts them afterward. Restore stops the service, archives the current volume as a safety
 copy, clears and restores the volume from the backup, then restarts the service; a failed
 restore attempts to reopen the safety copy and restart the last-good service, and the Operation
-reports failure. Restored service destruction removes its backup archives along with metadata.
-Backup contents are never included in logs or JSON responses.
+reports failure. An interrupted restore recovers the persisted safety archive before restarting
+the service. Destroy retains backup archives and metadata as the manual keep-data path. Backup
+contents are never included in logs or JSON responses.
 
 ## Operations
 

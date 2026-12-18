@@ -126,6 +126,7 @@ var migrations = []migration{
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
 	{version: 10, up: migratePersistenceBackups},
+	{version: 11, up: migrateBackupRetention},
 }
 
 func migrate(db *sql.DB) error {
@@ -529,5 +530,29 @@ CREATE TABLE IF NOT EXISTS backups (
 );
 CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC);
 `)
+	return err
+}
+
+func migrateBackupRetention(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE backups_v11 (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL
+)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO backups_v11 (id,service_id,filename,size_bytes,created_at) SELECT id,service_id,filename,size_bytes,created_at FROM backups`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE backups`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE backups_v11 RENAME TO backups`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC)`)
 	return err
 }

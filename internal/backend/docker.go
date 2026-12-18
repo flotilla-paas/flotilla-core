@@ -582,24 +582,35 @@ func (d *DockerBackend) ArchiveVolume(ctx context.Context, spec VolumeSpec, dst 
 		return fmt.Errorf("start helper container: %w", err)
 	}
 	waitCh, errCh := d.cli.ContainerWait(ctx, containerID, container.WaitConditionNotRunning)
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- d.waitHelper(ctx, ContainerID(containerID), waitCh, errCh)
+	}()
 	var errBuf bytes.Buffer
 	copyDone := make(chan error, 1)
 	go func() {
 		_, copyErr := stdcopy.StdCopy(dst, &errBuf, attach.Reader)
 		copyDone <- copyErr
 	}()
-	waitErr := d.waitHelper(ctx, ContainerID(containerID), waitCh, errCh)
-	select {
-	case <-ctx.Done():
-		attach.Close()
-		return ctx.Err()
-	case copyErr := <-copyDone:
-		if copyErr != nil {
-			return fmt.Errorf("read volume archive: %w", copyErr)
+	var copyFinished, waitFinished bool
+	for !copyFinished || !waitFinished {
+		select {
+		case <-ctx.Done():
+			attach.Close()
+			return ctx.Err()
+		case copyErr := <-copyDone:
+			copyFinished = true
+			if copyErr != nil {
+				attach.Close()
+				return fmt.Errorf("read volume archive: %w", copyErr)
+			}
+		case waitErr := <-waitDone:
+			waitFinished = true
+			if waitErr != nil {
+				attach.Close()
+				return waitErr
+			}
 		}
-	}
-	if waitErr != nil {
-		return waitErr
 	}
 	return nil
 }

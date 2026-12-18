@@ -2,9 +2,11 @@ package reconciler
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
@@ -115,14 +117,15 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 		}
 		return nil, fmt.Errorf("secure backup archive: %w", err)
 	}
-	if err := c.be.Destroy(ctx, serviceID); err != nil {
+	opCtx := context.WithoutCancel(ctx)
+	if err := c.be.Destroy(opCtx, serviceID); err != nil {
 		if closeErr := tmp.Close(); closeErr != nil {
 			return nil, errors.Join(fmt.Errorf("stop service for backup: %w", err), closeErr)
 		}
 		return nil, fmt.Errorf("stop service for backup: %w", err)
 	}
 	var backupErr error
-	if err := c.be.ArchiveVolume(ctx, spec, tmp); err != nil {
+	if err := c.be.ArchiveVolume(opCtx, spec, tmp); err != nil {
 		backupErr = fmt.Errorf("archive volume: %w", err)
 		if closeErr := tmp.Close(); closeErr != nil {
 			backupErr = errors.Join(backupErr, closeErr)
@@ -136,12 +139,12 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 		backupErr = fmt.Errorf("close backup archive: %w", err)
 	}
 	if backupErr != nil {
-		if restartErr := c.restoreRelease(ctx, sv, sv.ActiveReleaseID); restartErr != nil {
+		if restartErr := c.restoreRelease(opCtx, sv, sv.ActiveReleaseID); restartErr != nil {
 			return nil, errors.Join(backupErr, fmt.Errorf("restart service after backup: %w", restartErr))
 		}
 		return nil, backupErr
 	}
-	if err := c.restoreRelease(ctx, sv, sv.ActiveReleaseID); err != nil {
+	if err := c.restoreRelease(opCtx, sv, sv.ActiveReleaseID); err != nil {
 		return nil, fmt.Errorf("restart service after backup: %w", err)
 	}
 	info, err := os.Stat(tmpName)
@@ -165,7 +168,7 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 		SizeBytes: info.Size(),
 		CreatedAt: time.Now().UTC(),
 	}
-	if err := c.st.CreateBackup(ctx, record); err != nil {
+	if err := c.st.CreateBackup(opCtx, record); err != nil {
 		if removeErr := os.Remove(finalPath); removeErr != nil {
 			return nil, errors.Join(err, removeErr)
 		}
@@ -175,14 +178,14 @@ func (c *Controller) CreateBackup(ctx context.Context, serviceID store.ServiceID
 }
 
 func (c *Controller) ListBackups(ctx context.Context, serviceID store.ServiceID) ([]*store.Backup, error) {
-	if serviceID != "" {
-		if _, err := c.st.GetService(ctx, serviceID); err != nil {
-			return nil, err
-		}
-	}
 	items, err := c.st.ListBackups(ctx, serviceID)
 	if err != nil {
 		return nil, err
+	}
+	if serviceID != "" && len(items) == 0 {
+		if _, err := c.st.GetService(ctx, serviceID); err != nil {
+			return nil, err
+		}
 	}
 	if items == nil {
 		items = []*store.Backup{}
@@ -249,28 +252,11 @@ func (c *Controller) DeleteBackup(ctx context.Context, backupID store.BackupID) 
 	if err != nil {
 		return err
 	}
-	if err := c.st.DeleteBackup(ctx, backupID); err != nil {
-		return err
-	}
 	if err := os.Remove(archivePath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("delete backup archive: %w", err)
 	}
-	return nil
-}
-
-func (c *Controller) deleteServiceBackupArchives(ctx context.Context, serviceID store.ServiceID) error {
-	items, err := c.st.ListBackups(ctx, serviceID)
-	if err != nil {
+	if err := c.st.DeleteBackup(ctx, backupID); err != nil {
 		return err
-	}
-	for _, b := range items {
-		archivePath, perr := c.verifiedBackupPath(b)
-		if perr != nil {
-			return perr
-		}
-		if rerr := os.Remove(archivePath); rerr != nil && !os.IsNotExist(rerr) {
-			return fmt.Errorf("delete backup archive: %w", rerr)
-		}
 	}
 	return nil
 }
@@ -353,6 +339,38 @@ func (c *Controller) restoreRelease(ctx context.Context, sv *store.Service, rele
 	return err
 }
 
+func (c *Controller) restoreSafetyPath(dir string, opID lifecycle.OperationID) string {
+	sum := sha256.Sum256([]byte(opID))
+	return filepath.Join(dir, fmt.Sprintf(".restore-%x.tar", sum[:]))
+}
+
+func (c *Controller) recoverInterruptedRestore(ctx context.Context, sv *store.Service, op *store.Operation) {
+	dir, err := c.ensureBackupDir()
+	if err != nil {
+		c.logf("recover interrupted restore directory: %v", err)
+		return
+	}
+	safetyPath := c.restoreSafetyPath(dir, op.ID)
+	if _, err := os.Stat(safetyPath); err != nil {
+		if !os.IsNotExist(err) {
+			c.logf("stat interrupted restore safety archive for service %s: %v", sv.ID, err)
+		}
+		return
+	}
+	spec, err := c.backupSpec(ctx, sv)
+	if err != nil {
+		c.logf("resolve interrupted restore volume for service %s: %v", sv.ID, err)
+		return
+	}
+	if err := c.reopenSafety(ctx, spec, safetyPath); err != nil {
+		c.logf("recover interrupted restore safety archive for service %s: %v", sv.ID, err)
+		return
+	}
+	if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
+		c.logf("remove recovered restore safety archive: %v", err)
+	}
+}
+
 func (c *Controller) performRestore(ctx context.Context, op *store.Operation) error {
 	b, err := c.st.GetBackup(ctx, op.BackupID)
 	if err != nil {
@@ -386,14 +404,21 @@ func (c *Controller) performRestore(ctx context.Context, op *store.Operation) er
 	if err != nil {
 		return err
 	}
+	safetyPath := c.restoreSafetyPath(dir, op.ID)
+	if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove stale restore safety archive: %w", err)
+	}
 	safety, err := os.CreateTemp(dir, ".restore-*")
 	if err != nil {
 		return fmt.Errorf("create restore safety archive: %w", err)
 	}
-	safetyPath := safety.Name()
+	tmpPath := safety.Name()
+	cleanupTmp := true
 	defer func() {
-		if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
-			c.logf("remove restore safety archive: %v", err)
+		if cleanupTmp {
+			if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
+				c.logf("remove temporary restore safety archive: %v", err)
+			}
 		}
 	}()
 	if err := safety.Chmod(0o600); err != nil {
@@ -418,13 +443,34 @@ func (c *Controller) performRestore(ctx context.Context, op *store.Operation) er
 		}
 		return archiveErr
 	}
-	if err := safety.Close(); err != nil {
-		safetyErr := fmt.Errorf("close restore safety archive: %w", err)
+	var safetyErr error
+	if err := safety.Sync(); err != nil {
+		safetyErr = fmt.Errorf("sync restore safety archive: %w", err)
+		if closeErr := safety.Close(); closeErr != nil {
+			safetyErr = errors.Join(safetyErr, closeErr)
+		}
+	} else if err := safety.Close(); err != nil {
+		safetyErr = fmt.Errorf("close restore safety archive: %w", err)
+	}
+	if safetyErr != nil {
 		if restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
 			return errors.Join(safetyErr, fmt.Errorf("restart service: %w", restartErr))
 		}
 		return safetyErr
 	}
+	if err := os.Rename(tmpPath, safetyPath); err != nil {
+		installErr := fmt.Errorf("install restore safety archive: %w", err)
+		if restartErr := c.restoreRelease(ctx, sv, op.TargetReleaseID); restartErr != nil {
+			return errors.Join(installErr, fmt.Errorf("restart service: %w", restartErr))
+		}
+		return installErr
+	}
+	cleanupTmp = false
+	defer func() {
+		if err := os.Remove(safetyPath); err != nil && !os.IsNotExist(err) {
+			c.logf("remove restore safety archive: %v", err)
+		}
+	}()
 	if err := c.be.RestoreVolume(ctx, spec, archive); err != nil {
 		restoreErr := fmt.Errorf("restore volume: %w", err)
 		safetyErr := c.reopenSafety(ctx, spec, safetyPath)
