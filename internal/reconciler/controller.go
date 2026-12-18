@@ -149,13 +149,14 @@ func (c *Controller) CreateProject(ctx context.Context, name string) (*store.Pro
 }
 
 func (c *Controller) UpdateProject(ctx context.Context, id store.ProjectID, name string) (*store.Project, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("%w: project name is required", ErrValidation)
+	}
 	p, err := c.st.GetProject(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(name) != "" {
-		p.Name = name
-	}
+	p.Name = name
 	if err := c.st.UpdateProject(ctx, p); err != nil {
 		return nil, err
 	}
@@ -194,13 +195,14 @@ func (c *Controller) CreateEnvironment(ctx context.Context, projectID store.Proj
 }
 
 func (c *Controller) UpdateEnvironment(ctx context.Context, id store.EnvironmentID, name string) (*store.Environment, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("%w: environment name is required", ErrValidation)
+	}
 	e, err := c.st.GetEnvironment(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(name) != "" {
-		e.Name = name
-	}
+	e.Name = name
 	if err := c.st.UpdateEnvironment(ctx, e); err != nil {
 		return nil, err
 	}
@@ -215,7 +217,42 @@ func (c *Controller) DeleteEnvironment(ctx context.Context, id store.Environment
 	if e.Slug == "production" {
 		return fmt.Errorf("%w: production environment cannot be deleted", ErrValidation)
 	}
-	return c.st.DeleteEnvironment(ctx, id)
+	return c.deleteEnvironment(ctx, e)
+}
+
+func (c *Controller) DeleteProject(ctx context.Context, id store.ProjectID) error {
+	p, err := c.st.GetProject(ctx, id)
+	if err != nil {
+		return err
+	}
+	envs, err := c.st.ListEnvironments(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	for _, e := range envs {
+		if err := c.deleteEnvironment(ctx, e); err != nil {
+			return err
+		}
+	}
+	return c.st.DeleteProject(ctx, p.ID)
+}
+
+func (c *Controller) deleteEnvironment(ctx context.Context, e *store.Environment) error {
+	services, err := c.st.ListServicesByEnvironment(ctx, e.ID)
+	if err != nil {
+		return err
+	}
+	for _, sv := range services {
+		if err := c.Destroy(ctx, sv.ID); err != nil {
+			return err
+		}
+	}
+	if e.Network != "" {
+		if err := c.be.RemoveNetwork(ctx, e.Network); err != nil {
+			return fmt.Errorf("remove environment network: %w", err)
+		}
+	}
+	return c.st.DeleteEnvironment(ctx, e.ID)
 }
 
 type CreateServiceInput struct {

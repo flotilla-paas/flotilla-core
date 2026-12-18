@@ -17,6 +17,7 @@ type fakeBackend struct {
 	reconcileCalls  int
 	scaleCalls      int
 	destroyCalls    int
+	removedNetworks []string
 	scaleIntent     backend.Intent
 	reconcileIntent backend.Intent
 	failReconcile   bool
@@ -63,6 +64,11 @@ func (f *fakeBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID
 func (f *fakeBackend) Destroy(context.Context, store.ServiceID) error {
 	f.destroyCalls++
 	return f.destroyErr
+}
+
+func (f *fakeBackend) RemoveNetwork(_ context.Context, name string) error {
+	f.removedNetworks = append(f.removedNetworks, name)
+	return nil
 }
 
 func newTestController(t *testing.T) (*Controller, *fakeBackend) {
@@ -593,6 +599,74 @@ func TestRollbackRejectsInvalidTargets(t *testing.T) {
 	}
 	if gotSvc.ActiveReleaseID != rel.ID || gotSvc.DesiredReleaseID != rel.ID {
 		t.Fatalf("service changed after rejected rollbacks")
+	}
+}
+
+func TestDeleteEnvironmentDestroysServicesAndNetwork(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Demo")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	env, err := ctrl.CreateEnvironment(ctx, p.ID, "Staging")
+	if err != nil {
+		t.Fatalf("create environment: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: env.ID,
+		Name:          "Web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox:latest",
+	})
+	if err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+	if err := ctrl.DeleteEnvironment(ctx, env.ID); err != nil {
+		t.Fatalf("delete environment: %v", err)
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
+	}
+	if len(be.removedNetworks) != 1 || be.removedNetworks[0] != env.Network {
+		t.Fatalf("removed networks = %v, want %q", be.removedNetworks, env.Network)
+	}
+	if _, err := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("service after delete = %v, want not found", err)
+	}
+	if _, err := ctrl.Store().GetEnvironment(ctx, env.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("environment after delete = %v, want not found", err)
+	}
+}
+
+func TestDeleteProjectDestroysServicesAndNetwork(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	sv := newTestService(t, ctrl)
+	p, err := ctrl.Store().GetProject(ctx, sv.ProjectID)
+	if err != nil {
+		t.Fatalf("get project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	if err := ctrl.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatalf("delete project: %v", err)
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls = %d, want 1", be.destroyCalls)
+	}
+	if len(be.removedNetworks) != 1 || be.removedNetworks[0] != envs[0].Network {
+		t.Fatalf("removed networks = %v, want %q", be.removedNetworks, envs[0].Network)
+	}
+	if _, err := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("service after delete = %v, want not found", err)
+	}
+	if _, err := ctrl.Store().GetProject(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("project after delete = %v, want not found", err)
 	}
 }
 

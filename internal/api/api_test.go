@@ -36,6 +36,8 @@ func (stubBackend) Rollback(context.Context, store.ServiceID, store.ReleaseID) e
 
 func (stubBackend) Destroy(context.Context, store.ServiceID) error { return nil }
 
+func (stubBackend) RemoveNetwork(context.Context, string) error { return nil }
+
 func newTestAPI(t *testing.T) http.Handler {
 	t.Helper()
 	dir := t.TempDir()
@@ -150,6 +152,14 @@ func TestProductionEnvironmentAutoCreation(t *testing.T) {
 	if code != http.StatusOK || patched["name"] != "Demo Two" {
 		t.Fatalf("patch project status = %d body = %v", code, patched)
 	}
+	code, blank := doJSON(t, h, http.MethodPatch, "/api/v1/projects/"+pid, `{"name":""}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("blank project name status = %d body = %v", code, blank)
+	}
+	code, blank = doJSON(t, h, http.MethodPatch, "/api/v1/environments/"+env, `{"name":"   "}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("blank environment name status = %d body = %v", code, blank)
+	}
 }
 
 func TestErrorEnvelopeAndRequestID(t *testing.T) {
@@ -174,6 +184,13 @@ func TestErrorEnvelopeAndRequestID(t *testing.T) {
 	if envelope.Error.Code != codeInvalid || envelope.Request == "" {
 		t.Fatalf("envelope = %+v", envelope)
 	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	req.Header.Set("X-Request-Id", "bad id!")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Header().Get("X-Request-Id") == "bad id!" || !strings.HasPrefix(rec.Header().Get("X-Request-Id"), "req_") {
+		t.Fatalf("invalid request id was not replaced: %q", rec.Header().Get("X-Request-Id"))
+	}
 	rr = doRequest(t, h, http.MethodGet, "/api/v1/services/svc_missing", "")
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("missing service status = %d body = %s", rr.Code, rr.Body.String())
@@ -194,6 +211,34 @@ func TestErrorEnvelopeAndRequestID(t *testing.T) {
 	}
 	if envelope.Error.Code != codeValidation || strings.Contains(envelope.Error.Message, "constraint") {
 		t.Fatalf("validation envelope = %+v", envelope)
+	}
+}
+
+func TestPaginationCursorSurvivesDeletion(t *testing.T) {
+	h := newTestAPI(t)
+	for _, name := range []string{"One", "Two", "Three"} {
+		createProject(t, h, name)
+	}
+	code, first := doJSON(t, h, http.MethodGet, "/api/v1/projects?limit=2", "")
+	if code != http.StatusOK {
+		t.Fatalf("first page status = %d body = %v", code, first)
+	}
+	page := first["projects"].([]any)
+	if len(page) != 2 {
+		t.Fatalf("first page len = %d", len(page))
+	}
+	firstID := page[0].(map[string]any)["id"].(string)
+	cursor := first["next_cursor"].(string)
+	code, deleted := doJSON(t, h, http.MethodDelete, "/api/v1/projects/"+firstID, "")
+	if code != http.StatusOK {
+		t.Fatalf("delete first status = %d body = %v", code, deleted)
+	}
+	code, second := doJSON(t, h, http.MethodGet, "/api/v1/projects?limit=2&cursor="+cursor, "")
+	if code != http.StatusOK {
+		t.Fatalf("second page status = %d body = %v", code, second)
+	}
+	if len(second["projects"].([]any)) != 1 {
+		t.Fatalf("second page after deletion = %v", second["projects"])
 	}
 }
 

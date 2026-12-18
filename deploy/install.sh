@@ -66,15 +66,15 @@ case "$HEALTH_ADDR" in
 esac
 healthy=0
 for ((i = 1; i <= 30; i++)); do
-  if curl -fsS "http://$HEALTH_ADDR/api/v0/health" >/dev/null 2>&1; then
+  if curl -fsS "http://$HEALTH_ADDR/api/v1/health" >/dev/null 2>&1; then
     healthy=1
     break
   fi
   sleep 1
 done
 if [ "$healthy" -ne 1 ]; then
-  echo "!! health check failed at http://$HEALTH_ADDR/api/v0/health" >&2
+  echo "!! health check failed at http://$HEALTH_ADDR/api/v1/health" >&2
   exit 1
 fi
-curl -fsS "http://$HEALTH_ADDR/api/v0/health" && echo
+curl -fsS "http://$HEALTH_ADDR/api/v1/health" && echo
 echo "==> Flotilla is running (systemctl status flotillad)"

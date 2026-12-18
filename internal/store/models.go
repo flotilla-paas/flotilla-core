@@ -155,3 +155,10 @@ type DeployEvent struct {
 	Message   string      `json:"message"`
 	CreatedAt time.Time   `json:"created_at"`
 }
+
+func (p *Project) PageID() string     { return string(p.ID) }
+func (e *Environment) PageID() string { return string(e.ID) }
+func (s *Service) PageID() string     { return string(s.ID) }
+func (r *Release) PageID() string     { return string(r.ID) }
+func (d *Domain) PageID() string      { return string(d.ID) }
+func (a *Attachment) PageID() string  { return string(a.ID) }

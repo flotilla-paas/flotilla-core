@@ -69,4 +69,5 @@ type Backend interface {
 	Metrics(ctx context.Context, sid store.ServiceID) (ResourceStats, error)
 	Rollback(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) error
 	Destroy(ctx context.Context, sid store.ServiceID) error
+	RemoveNetwork(ctx context.Context, name string) error
 }

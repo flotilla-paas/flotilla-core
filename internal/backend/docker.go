@@ -21,6 +21,7 @@ import (
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
@@ -461,6 +462,16 @@ func (d *DockerBackend) Destroy(ctx context.Context, sid store.ServiceID) error 
 	}
 	d.drainAndRemove(ctx, ids)
 	return d.router.RemoveService(sid)
+}
+
+func (d *DockerBackend) RemoveNetwork(ctx context.Context, name string) error {
+	if name == "" {
+		return nil
+	}
+	if err := d.cli.NetworkRemove(ctx, name); err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (d *DockerBackend) Logs(ctx context.Context, sid store.ServiceID, follow bool) (io.ReadCloser, error) {

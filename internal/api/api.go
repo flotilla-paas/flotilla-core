@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -145,8 +146,22 @@ func newRequestID() string {
 	return "req_" + hex.EncodeToString(b)
 }
 
+func validRequestID(raw string) bool {
+	if raw == "" || len(raw) > 128 {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func requestID(r *http.Request) string {
-	if id := r.Header.Get("X-Request-Id"); id != "" {
+	if id := r.Header.Get("X-Request-Id"); validRequestID(id) {
 		return id
 	}
 	return newRequestID()
@@ -155,7 +170,7 @@ func requestID(r *http.Request) string {
 func requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-Id")
-		if id == "" || len(id) > 128 {
+		if !validRequestID(id) {
 			id = newRequestID()
 		}
 		r.Header.Set("X-Request-Id", id)
@@ -181,45 +196,85 @@ func pageLimit(r *http.Request) int {
 	return n
 }
 
-func pageCursor(r *http.Request) (int, error) {
+type pageItemID string
+
+type pageCursorValue struct {
+	Offset int        `json:"offset"`
+	LastID pageItemID `json:"last_id,omitempty"`
+}
+
+func encodePageCursor(c pageCursorValue) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func pageCursor(r *http.Request) (pageCursorValue, error) {
 	raw := r.URL.Query().Get("cursor")
 	if raw == "" {
-		return 0, nil
+		return pageCursorValue{}, nil
 	}
 	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return 0, err
+		return pageCursorValue{}, err
 	}
-	n, err := strconv.Atoi(string(b))
-	if err != nil || n < 0 {
-		return 0, errors.New("invalid cursor")
+	var c pageCursorValue
+	if err := json.Unmarshal(b, &c); err != nil {
+		return pageCursorValue{}, err
 	}
-	return n, nil
+	if c.Offset < 0 {
+		return pageCursorValue{}, errors.New("invalid cursor")
+	}
+	return c, nil
 }
 
-func pageSlice[T any](items []T, offset, limit int) ([]T, string) {
-	if offset >= len(items) {
+type pageItem interface {
+	PageID() string
+}
+
+func pageSlice[T pageItem](items []T, cursor pageCursorValue, limit int) ([]T, string) {
+	start := cursor.Offset
+	if cursor.LastID != "" {
+		found := -1
+		for i := range items {
+			if items[i].PageID() == string(cursor.LastID) {
+				found = i
+				break
+			}
+		}
+		if found >= 0 {
+			start = found + 1
+		} else if start > 0 {
+			start--
+		}
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start >= len(items) {
 		return []T{}, ""
 	}
-	end := offset + limit
+	end := start + limit
 	if end > len(items) {
 		end = len(items)
 	}
 	next := ""
 	if end < len(items) {
-		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+		next = encodePageCursor(pageCursorValue{Offset: end, LastID: pageItemID(items[end-1].PageID())})
 	}
-	return items[offset:end], next
+	return items[start:end], next
 }
 
-func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items []T) {
-	offset, err := pageCursor(r)
+func writePage[T pageItem](w http.ResponseWriter, r *http.Request, key string, items []T) {
+	cursor, err := pageCursor(r)
 	if err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid cursor", nil)
 		return
 	}
 	limit := pageLimit(r)
-	page, next := pageSlice(items, offset, limit)
+	page, next := pageSlice(items, cursor, limit)
 	out := map[string]any{key: page, "limit": limit}
 	if next != "" {
 		out["next_cursor"] = next
@@ -311,7 +366,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.ctrl.Store().DeleteProject(r.Context(), p.ID); err != nil {
+	if err := s.ctrl.DeleteProject(r.Context(), p.ID); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -515,6 +570,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+		log.Printf("deploy service %s failed: %v", r.PathValue("id"), err)
 		writeErr(w, r, http.StatusBadGateway, "deploy_failed", "deploy failed", map[string]any{"release": rel})
 		return
 	}
