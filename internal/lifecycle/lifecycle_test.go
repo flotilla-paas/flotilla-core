@@ -19,7 +19,11 @@ func advanceTo(t *testing.T, state State, stages []Stage) (State, []Effect) {
 	t.Helper()
 	var all []Effect
 	for _, stage := range stages {
-		next, effects, err := Transition(state, Event{Kind: EventStage, Stage: stage})
+		opID := OperationID("")
+		if state.Operation != nil {
+			opID = state.Operation.ID
+		}
+		next, effects, err := Transition(state, Event{Kind: EventStage, OperationID: opID, Stage: stage})
 		if err != nil {
 			t.Fatalf("advance to %s: %v", stage, err)
 		}
@@ -538,7 +542,7 @@ func TestFailureAndRetry(t *testing.T) {
 			if !hasEffect(retryEffects, EffectQueued) {
 				t.Fatalf("retry effects = %v", retryEffects)
 			}
-			nextRetrySuccess, _, err := Transition(retried, Event{Kind: EventStage, Stage: stageSequence(tc.action, tc.to)[0]})
+			nextRetrySuccess, _, err := Transition(retried, Event{Kind: EventStage, OperationID: "op_retry", Stage: stageSequence(tc.action, tc.to)[0]})
 			if err != nil {
 				t.Fatalf("retry first stage: %v", err)
 			}
@@ -833,7 +837,7 @@ func TestStaleOperationEventsRejected(t *testing.T) {
 		t.Fatalf("start terminal op: %v", err)
 	}
 	terminal, _ = advanceTo(t, terminal, stageSequence(OperationDeploy, StageCleanup))
-	terminal, _, err = Transition(terminal, Event{Kind: EventSucceed})
+	terminal, _, err = Transition(terminal, Event{Kind: EventSucceed, OperationID: "op_done"})
 	if err != nil {
 		t.Fatalf("succeed terminal op: %v", err)
 	}
@@ -924,7 +928,7 @@ func TestRetryRequiresDistinctOperationID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	state, _, err = Transition(state, Event{Kind: EventFail})
+	state, _, err = Transition(state, Event{Kind: EventFail, OperationID: "op_old"})
 	if err != nil {
 		t.Fatalf("fail: %v", err)
 	}

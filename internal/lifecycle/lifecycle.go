@@ -155,6 +155,7 @@ type State struct {
 	Deleted          bool
 	LastFailure      FailureReason
 	Operation        *Operation
+	UsedOperationIDs []OperationID
 }
 
 type Event struct {
@@ -380,8 +381,8 @@ func startOperation(state *State, action OperationKind, event Event, effects *[]
 	if state.Operation != nil && isActive(state.Operation.Status) {
 		return transitionError(state, event, ErrorOperationInProgress, "another operation is active")
 	}
-	if state.Operation != nil && event.OperationID != "" && state.Operation.ID == event.OperationID {
-		return transitionError(state, event, ErrorIllegalTransition, "operation id must be distinct from previous operation")
+	if event.OperationID != "" && operationIDUsed(state, event.OperationID) {
+		return transitionError(state, event, ErrorIllegalTransition, "operation id must be distinct from previous operations")
 	}
 	if action == OperationScale && event.Replicas < 1 {
 		return transitionError(state, event, ErrorInvalidScale, "replicas must be at least one")
@@ -435,6 +436,9 @@ func queueOperation(state *State, event Event, action OperationKind, target Rele
 	}
 	state.Operation = op
 	state.LastFailure = ""
+	if event.OperationID != "" {
+		state.UsedOperationIDs = append(state.UsedOperationIDs, event.OperationID)
+	}
 	if action == OperationDestroy {
 		state.CandidateRelease = ""
 	} else if target != "" {
@@ -457,8 +461,17 @@ func requiresActiveRelease(action OperationKind) bool {
 	return action == OperationConfigChange || action == OperationRestart || action == OperationScale
 }
 
+func operationIDUsed(state *State, id OperationID) bool {
+	for _, used := range state.UsedOperationIDs {
+		if used == id {
+			return true
+		}
+	}
+	return false
+}
+
 func checkOperationMatch(op *Operation, event Event, state *State) error {
-	if event.OperationID != "" && op.ID != event.OperationID {
+	if op.ID != event.OperationID {
 		return transitionError(state, event, ErrorStaleOperation, "event targets a different operation")
 	}
 	return nil
@@ -580,8 +593,8 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 	op.Failure = reason
 	op.Message = event.Message
 	state.LastFailure = reason
-	committed := op.Action != OperationDestroy && Committed(*op)
-	if committed {
+	committed := Committed(*op)
+	if op.Action != OperationDestroy && committed {
 		state.ActiveRelease = op.PreviousRelease
 		state.Healthy = op.PreviousHealthy
 	}
@@ -592,10 +605,10 @@ func failOperation(state *State, event Event, effects *[]Effect) error {
 		Replicas: op.TargetReplicas,
 	}
 	*effects = append(*effects, effect)
-	if committed && op.PreviousRelease != "" {
+	if committed && state.ActiveRelease != "" {
 		*effects = append(*effects, Effect{
 			Kind:    EffectReconcileActive,
-			Release: op.PreviousRelease,
+			Release: state.ActiveRelease,
 		})
 	}
 	return nil
@@ -640,7 +653,7 @@ func retryOperation(state *State, event Event, effects *[]Effect) error {
 	if op.Action == OperationCancel || op.Action == OperationRetry {
 		return transitionError(state, event, ErrorIllegalTransition, "operation cannot be retried")
 	}
-	if event.OperationID == "" || event.OperationID == op.ID {
+	if event.OperationID == "" || event.OperationID == op.ID || operationIDUsed(state, event.OperationID) {
 		return transitionError(state, event, ErrorIllegalTransition, "retry requires a distinct new operation id")
 	}
 	target := op.TargetRelease
@@ -717,6 +730,9 @@ func cloneState(state State) State {
 	if state.Operation != nil {
 		op := *state.Operation
 		next.Operation = &op
+	}
+	if state.UsedOperationIDs != nil {
+		next.UsedOperationIDs = append([]OperationID(nil), state.UsedOperationIDs...)
 	}
 	return next
 }
