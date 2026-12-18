@@ -367,6 +367,18 @@ type WebhookDelivery struct {
 	CreatedAt   time.Time             `json:"created_at"`
 }
 
+type MetricSample struct {
+	ID             int64     `json:"-"`
+	ServiceID      ServiceID `json:"service_id"`
+	SampledAt      time.Time `json:"sampled_at"`
+	CPUPercent     float64   `json:"cpu_percent"`
+	MemUsedBytes   uint64    `json:"mem_used_bytes"`
+	MemLimitBytes  uint64    `json:"mem_limit_bytes"`
+	NetworkRXBytes uint64    `json:"network_rx_bytes"`
+	NetworkTXBytes uint64    `json:"network_tx_bytes"`
+	RestartCount   int       `json:"restart_count"`
+}
+
 type PendingWebhookDeploy struct {
 	ServiceID       ServiceID             `json:"service_id"`
 	OperationID     lifecycle.OperationID `json:"operation_id"`

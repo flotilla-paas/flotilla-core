@@ -126,6 +126,7 @@ var migrations = []migration{
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
 	{version: 10, up: migrateDomains},
+	{version: 11, up: migrateMetricsSamples},
 }
 
 func migrate(db *sql.DB) error {
@@ -505,6 +506,25 @@ CREATE TABLE IF NOT EXISTS console_sessions (
   revoked_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_console_sessions_session ON console_sessions(session_id);
+`)
+	return err
+}
+
+func migrateMetricsSamples(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS metric_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  sampled_at TIMESTAMP NOT NULL,
+  cpu_percent REAL NOT NULL,
+  mem_used_bytes INTEGER NOT NULL,
+  mem_limit_bytes INTEGER NOT NULL,
+  network_rx_bytes INTEGER NOT NULL,
+  network_tx_bytes INTEGER NOT NULL,
+  restart_count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metric_samples_service_time ON metric_samples(service_id, sampled_at);
+CREATE INDEX IF NOT EXISTS idx_metric_samples_time ON metric_samples(sampled_at);
 `)
 	return err
 }

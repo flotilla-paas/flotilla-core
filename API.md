@@ -160,7 +160,7 @@ same validation to the resulting service.
 | GET | `/services/{id}/releases` | — | `{"releases":[...]}` newest first |
 | GET | `/services/{id}/events` | `?limit=N` | `{"events":[...]}` deploy/scale/rollback/restart lifecycle |
 | GET | `/services/{id}/domains` | — | `{"domains":[{"hostname","managed",...}]}` |
-| GET | `/services/{id}/metrics` | — | `ResourceStats` (cpu%, mem, per-replica) |
+| GET | `/services/{id}/metrics` | `?range=5m\|1h\|24h` | Downsampled `{"service_id","range","samples":[...]}` with CPU%, memory used/limit, network RX/TX, and restart count (default `5m`) |
 
 ## Operations
 
@@ -236,7 +236,7 @@ is rate-limited per service/IP.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/services/{id}/logs` | Merged stdout/stderr across replicas, prefixed `[container] line` |
+| GET | `/services/{id}/logs` | Merged stdout/stderr across replicas, prefixed `[container] line`; supports `tail` (default 200, capped 1000), `since` (RFC3339 or duration), `filter`, and `follow` (default true; `false` returns the bounded latest query) |
 | GET | `/services/{id}/metrics/stream` | CPU/mem snapshots every 2s |
 | GET | `/releases/{id}/buildlog` | Live build output for a git release (BuildKit/Nixpacks) |
 | GET | `/operations/{id}/events` | Persisted operation lifecycle events with replay and heartbeat |

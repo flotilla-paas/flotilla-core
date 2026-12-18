@@ -132,6 +132,16 @@ func (d *DockerBackend) containerIP(ctx context.Context, cid ContainerID, netNam
 	return "", fmt.Errorf("no IP for container %s on network %s", string(cid)[:12], netName)
 }
 
+func managedHostConfig() *container.HostConfig {
+	return &container.HostConfig{
+		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+		LogConfig: container.LogConfig{
+			Type:   "json-file",
+			Config: map[string]string{"max-size": "10m", "max-file": "5"},
+		},
+	}
+}
+
 func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, idx int) (string, error) {
 	name := fmt.Sprintf("flotilla_%s_%s_%s_%d", sanitizeName(in.ServiceSlug), releaseToken(in.ReleaseID), hash[:8], idx)
 	labels := map[string]string{
@@ -154,9 +164,7 @@ func (d *DockerBackend) runReplica(ctx context.Context, in Intent, hash string, 
 	if len(in.Command) > 0 {
 		cfg.Cmd = in.Command
 	}
-	hostCfg := &container.HostConfig{
-		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
-	}
+	hostCfg := managedHostConfig()
 
 	alias := sanitizeName(in.ServiceSlug)
 	netCfg := &network.NetworkingConfig{
@@ -496,12 +504,26 @@ func (d *DockerBackend) RemoveNetwork(ctx context.Context, name string) error {
 }
 
 func (d *DockerBackend) Logs(ctx context.Context, sid store.ServiceID, follow bool) (io.ReadCloser, error) {
+	return d.LogsOptions(ctx, sid, LogOptions{Follow: follow, Tail: 200})
+}
+
+func (d *DockerBackend) LogsOptions(ctx context.Context, sid store.ServiceID, opts LogOptions) (io.ReadCloser, error) {
 	cs, err := d.listContainers(ctx, sid, true)
 	if err != nil {
 		return nil, err
 	}
 	if len(cs) == 0 {
 		return nil, fmt.Errorf("no containers for service %s", sid)
+	}
+	tail := opts.Tail
+	if tail <= 0 || tail > 1000 {
+		tail = 1000
+	}
+	logOpts := container.LogsOptions{
+		ShowStdout: true, ShowStderr: true, Follow: opts.Follow, Tail: strconv.Itoa(tail), Timestamps: false,
+	}
+	if !opts.Since.IsZero() {
+		logOpts.Since = opts.Since.UTC().Format(time.RFC3339Nano)
 	}
 	pr, pw := io.Pipe()
 	var wg sync.WaitGroup
@@ -510,9 +532,7 @@ func (d *DockerBackend) Logs(ctx context.Context, sid store.ServiceID, follow bo
 		name := strings.TrimPrefix(firstName(c.Names), "/")
 		go func(cid ContainerID, prefix string) {
 			defer wg.Done()
-			rc, err := d.cli.ContainerLogs(ctx, string(cid), container.LogsOptions{
-				ShowStdout: true, ShowStderr: true, Follow: follow, Tail: "200", Timestamps: false,
-			})
+			rc, err := d.cli.ContainerLogs(ctx, string(cid), logOpts)
 			if err != nil {
 				if _, writeErr := fmt.Fprintf(pw, "[%s] log error: %v\n", prefix, err); writeErr != nil {
 					return
@@ -553,12 +573,18 @@ func (d *DockerBackend) Metrics(ctx context.Context, sid store.ServiceID) (Resou
 			continue
 		}
 		rs.Name = strings.TrimPrefix(firstName(c.Names), "/")
+		if insp, ierr := d.cli.ContainerInspect(ctx, c.ID); ierr == nil {
+			rs.RestartCount = insp.RestartCount
+		}
 		out.Replicas = append(out.Replicas, rs)
 		out.CPUPercent += rs.CPUPercent
 		out.MemUsedBytes += rs.MemUsedBytes
 		if rs.MemLimitBytes > out.MemLimitBytes {
 			out.MemLimitBytes = rs.MemLimitBytes
 		}
+		out.NetworkRXBytes += rs.NetworkRXBytes
+		out.NetworkTXBytes += rs.NetworkTXBytes
+		out.RestartCount += rs.RestartCount
 	}
 	return out, nil
 }
@@ -584,6 +610,10 @@ type dockerStats struct {
 			Cache uint64 `json:"cache"`
 		} `json:"stats"`
 	} `json:"memory_stats"`
+	Networks map[string]struct {
+		RXBytes uint64 `json:"rx_bytes"`
+		TXBytes uint64 `json:"tx_bytes"`
+	} `json:"networks"`
 }
 
 func (d *DockerBackend) oneShotStats(ctx context.Context, cid ContainerID) (ReplicaStats, error) {
@@ -614,11 +644,18 @@ func (d *DockerBackend) oneShotStats(ctx context.Context, cid ContainerID) (Repl
 	if s.MemoryStats.Stats.Cache < memUsed {
 		memUsed -= s.MemoryStats.Stats.Cache
 	}
+	var rx, tx uint64
+	for _, n := range s.Networks {
+		rx += n.RXBytes
+		tx += n.TXBytes
+	}
 	return ReplicaStats{
-		ContainerID:   ContainerID(shortID(cid)),
-		CPUPercent:    cpu,
-		MemUsedBytes:  memUsed,
-		MemLimitBytes: s.MemoryStats.Limit,
+		ContainerID:    ContainerID(shortID(cid)),
+		CPUPercent:     cpu,
+		MemUsedBytes:   memUsed,
+		MemLimitBytes:  s.MemoryStats.Limit,
+		NetworkRXBytes: rx,
+		NetworkTXBytes: tx,
 	}, nil
 }
 

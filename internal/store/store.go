@@ -68,6 +68,10 @@ type Store interface {
 	CreateEvent(ctx context.Context, e *DeployEvent) error
 	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
 
+	CreateMetricSample(ctx context.Context, m *MetricSample) error
+	ListMetricSamples(ctx context.Context, serviceID ServiceID, since, until time.Time) ([]*MetricSample, error)
+	DeleteMetricSamplesBefore(ctx context.Context, before time.Time) (int64, error)
+
 	CreateOperation(ctx context.Context, op *Operation) error
 	UpdateOperation(ctx context.Context, op *Operation) error
 	GetOperation(ctx context.Context, id lifecycle.OperationID) (*Operation, error)

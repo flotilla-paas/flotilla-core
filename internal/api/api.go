@@ -870,12 +870,28 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
-	st, err := s.ctrl.Backend().Metrics(r.Context(), store.ServiceID(r.PathValue("id")))
+	sid := store.ServiceID(r.PathValue("id"))
+	if _, err := s.ctrl.Store().GetService(r.Context(), sid); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	spec, err := parseMetricsRange(r.URL.Query().Get("range"))
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, codeValidation, err.Error(), nil)
+		return
+	}
+	now := time.Now().UTC()
+	samples, err := s.ctrl.Store().ListMetricSamples(r.Context(), sid, now.Add(-spec.window), now)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	out := downsampleMetricSamples(samples, spec.bucket)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service_id": sid,
+		"range":      spec.label,
+		"samples":    out,
+	})
 }
 
 func (s *Server) listEnv(w http.ResponseWriter, r *http.Request) {

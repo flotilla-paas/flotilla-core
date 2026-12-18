@@ -3,9 +3,12 @@ package api
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -54,16 +57,28 @@ func splitLines(s string) []string {
 }
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
-	follow := r.URL.Query().Get("follow") != "false"
+	q, err := parseLogQuery(r)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, codeValidation, err.Error(), nil)
+		return
+	}
+	sid := store.ServiceID(r.PathValue("id"))
+	if _, err := s.ctrl.Store().GetService(r.Context(), sid); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	f, ok := sseHeaders(w)
 	if !ok {
 		writeErr(w, r, http.StatusInternalServerError, codeInternal, "streaming unsupported", nil)
 		return
 	}
-	rc, err := s.ctrl.Backend().Logs(r.Context(), store.ServiceID(r.PathValue("id")), follow)
+	rc, err := s.openLogStream(r, sid, q)
 	if err != nil {
-		s.ctrl.Logf("logs stream %s: %v", r.PathValue("id"), err)
+		s.ctrl.Logf("logs stream %s: %v", sid, err)
 		sseEvent(w, f, "error", "stream unavailable")
+		return
+	}
+	if rc == nil {
 		return
 	}
 	defer func() {
@@ -74,14 +89,59 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	sc := bufio.NewScanner(rc)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	done := r.Context().Done()
+	secrets := s.ctrl.LogSecrets(r.Context(), sid)
+	if q.follow {
+		for sc.Scan() {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			line := sc.Text()
+			if q.filter != "" && !strings.Contains(line, q.filter) {
+				continue
+			}
+			sseEvent(w, f, "log", redactSecretValues(line, secrets))
+		}
+		return
+	}
+	buf := make([]string, 0, q.tail)
 	for sc.Scan() {
 		select {
 		case <-done:
 			return
 		default:
 		}
-		sseEvent(w, f, "log", sc.Text())
+		line := sc.Text()
+		if q.filter != "" && !strings.Contains(line, q.filter) {
+			continue
+		}
+		buf = append(buf, line)
+		if len(buf) > q.tail {
+			buf = buf[len(buf)-q.tail:]
+		}
 	}
+	for _, line := range buf {
+		sseEvent(w, f, "log", redactSecretValues(line, secrets))
+	}
+}
+
+func redactSecretValues(line string, secrets []string) string {
+	for _, secret := range secrets {
+		line = strings.ReplaceAll(line, secret, "[redacted]")
+	}
+	return line
+}
+
+func (s *Server) openLogStream(r *http.Request, sid store.ServiceID, q logQuery) (io.ReadCloser, error) {
+	if lb, ok := s.ctrl.Backend().(backend.LogOptionsBackend); ok {
+		tail := maxLogLines
+		if q.follow && q.filter == "" {
+			tail = q.tail
+		}
+		return lb.LogsOptions(r.Context(), sid, backend.LogOptions{Follow: q.follow, Tail: tail, Since: q.since})
+	}
+	return s.ctrl.Backend().Logs(r.Context(), sid, q.follow)
 }
 
 func (s *Server) metricsStream(w http.ResponseWriter, r *http.Request) {
