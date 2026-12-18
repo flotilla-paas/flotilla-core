@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -193,6 +194,19 @@ func TestGitWebhookSignaturesAndPushCases(t *testing.T) {
 				}
 			},
 			body:        `{"ref":"refs/heads/feature","after":"4444444444444444444444444444444444444444"}`,
+			wantStatus:  http.StatusOK,
+			wantIgnored: true,
+		},
+		{
+			name: "github branch delete",
+			headers: func(secret, body string) map[string]string {
+				return map[string]string{
+					"X-Hub-Signature-256": signSHA256(secret, body),
+					"X-GitHub-Event":      "push",
+					"X-GitHub-Delivery":   "gh-delete-1",
+				}
+			},
+			body:        `{"ref":"refs/heads/main","after":"0000000000000000000000000000000000000000","deleted":true}`,
 			wantStatus:  http.StatusOK,
 			wantIgnored: true,
 		},
@@ -400,15 +414,65 @@ func TestGitWebhookRateLimited(t *testing.T) {
 			t.Fatalf("attempt %d status = %d body = %s", i, rr.Code, rr.Body.String())
 		}
 	}
-	rr := sendWebhook(t, h, sid, body, map[string]string{
-		"X-Hub-Signature-256": signSHA256(secret, body),
-		"X-GitHub-Event":      "push",
-	})
+	rr := sendWebhook(t, h, sid, body, headers)
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("rate limited status = %d body = %s", rr.Code, rr.Body.String())
 	}
 	var envelope apiErrorEnvelope
 	if err := json.Unmarshal(rr.Body.Bytes(), &envelope); err != nil || envelope.Error.Code != codeRateLimited {
 		t.Fatalf("rate limit envelope = %q err = %v", rr.Body.String(), err)
+	}
+	validBody := `{"ref":"refs/heads/main","after":"cccccccccccccccccccccccccccccccccccccccc"}`
+	for i := 0; i < 3; i++ {
+		rr := sendWebhook(t, h, sid, validBody, map[string]string{
+			"X-Hub-Signature-256": signSHA256(secret, validBody),
+			"X-GitHub-Event":      "push",
+		})
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("valid delivery %d status = %d body = %s", i, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestGitWebhookDoesNotCreateConfigOnRead(t *testing.T) {
+	srv, h := newWebhookTestServer(t, auth.DefaultConfig())
+	pid, env := createProject(t, h, "Legacy")
+	sv, err := srv.ctrl.CreateService(context.Background(), reconciler.CreateServiceInput{
+		ProjectID:     store.ProjectID(pid),
+		EnvironmentID: store.EnvironmentID(env),
+		Name:          "legacy",
+		Type:          store.TypeWeb,
+		Source:        store.SourceGit,
+		RepoURL:       "https://github.com/acme/legacy",
+		GitRef:        "main",
+	})
+	if err != nil {
+		t.Fatalf("create legacy service: %v", err)
+	}
+	code, meta := doJSON(t, h, http.MethodGet, "/api/v1/services/"+string(sv.ID)+"/webhook", "")
+	if code != http.StatusNotFound {
+		t.Fatalf("get missing webhook status = %d body = %v", code, meta)
+	}
+	if _, err := srv.ctrl.Store().GetWebhookConfig(context.Background(), sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("get config after GET error = %v, want not found", err)
+	}
+	body := `{"ref":"refs/heads/main","after":"ffffffffffffffffffffffffffffffffffffffff"}`
+	rr := sendWebhook(t, h, string(sv.ID), body, map[string]string{
+		"X-Hub-Signature-256": signSHA256("unused", body),
+		"X-GitHub-Event":      "push",
+	})
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("webhook missing config status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	if _, err := srv.ctrl.Store().GetWebhookConfig(context.Background(), sv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("get config after webhook error = %v, want not found", err)
+	}
+	code, created := doJSON(t, h, http.MethodPost, "/api/v1/services/"+string(sv.ID)+"/webhook", `{}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create webhook status = %d body = %v", code, created)
+	}
+	secret, _ := created["secret"].(string)
+	if secret == "" {
+		t.Fatalf("created webhook missing secret: %v", created)
 	}
 }

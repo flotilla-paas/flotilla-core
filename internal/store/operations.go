@@ -27,6 +27,14 @@ func (s *SQLiteStore) CreateOperation(ctx context.Context, op *Operation) error 
 }
 
 func (s *SQLiteStore) CreateOperationWithEvent(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord) error {
+	return s.createOperationWithEventAndDeliveries(ctx, op, ev, rec, nil)
+}
+
+func (s *SQLiteStore) CreateOperationWithEventAndDeliveries(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord, deliveries []*WebhookDelivery) error {
+	return s.createOperationWithEventAndDeliveries(ctx, op, ev, rec, deliveries)
+}
+
+func (s *SQLiteStore) createOperationWithEventAndDeliveries(ctx context.Context, op *Operation, ev *OperationEvent, rec *IdempotencyRecord, deliveries []*WebhookDelivery) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -66,6 +74,16 @@ func (s *SQLiteStore) CreateOperationWithEvent(ctx context.Context, op *Operatio
 			`INSERT INTO idempotency_keys (key,fingerprint,operation_id,created_at,expires_at) VALUES (?,?,?,?,?)`,
 			rec.Key, rec.Fingerprint, rec.OperationID, rec.CreatedAt, rec.ExpiresAt); err != nil {
 			return wrapConflict(err, "idempotency key already exists")
+		}
+	}
+	for _, d := range deliveries {
+		if d.CreatedAt.IsZero() {
+			d.CreatedAt = time.Now().UTC()
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO webhook_deliveries (service_id,dedupe_key,operation_id,created_at) VALUES (?,?,?,?)`,
+			d.ServiceID, d.DedupeKey, d.OperationID, d.CreatedAt); err != nil {
+			return wrapConflict(err, "webhook delivery already exists")
 		}
 	}
 	return tx.Commit()

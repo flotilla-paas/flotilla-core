@@ -26,6 +26,13 @@ func configuredWebhookRef(ref string) string {
 	return r
 }
 
+func desiredWebhookRef(serviceRef string, ref *string) string {
+	if ref != nil && strings.TrimSpace(*ref) != "" {
+		return *ref
+	}
+	return serviceRef
+}
+
 func (c *Controller) newWebhookSecret() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -89,23 +96,15 @@ func (c *Controller) ensureWebhookConfig(ctx context.Context, serviceID store.Se
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, "", err
 	}
-	desired := sv.GitRef
-	if ref != nil && strings.TrimSpace(*ref) != "" {
-		desired = *ref
-	}
-	return c.createWebhookConfigLocked(ctx, sv, desired)
+	return c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, ref))
 }
 
 func (c *Controller) GetWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, error) {
-	cfg, _, err := c.EnsureWebhookConfig(ctx, serviceID)
-	if err != nil {
-		return nil, err
-	}
-	return cfg, nil
+	return c.st.GetWebhookConfig(ctx, serviceID)
 }
 
 func (c *Controller) OpenWebhookConfig(ctx context.Context, serviceID store.ServiceID) (*store.WebhookConfig, string, error) {
-	cfg, err := c.GetWebhookConfig(ctx, serviceID)
+	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -128,11 +127,7 @@ func (c *Controller) RotateWebhookSecret(ctx context.Context, serviceID store.Se
 	}
 	cfg, err := c.st.GetWebhookConfig(ctx, serviceID)
 	if errors.Is(err, store.ErrNotFound) {
-		desired := sv.GitRef
-		if ref != nil && strings.TrimSpace(*ref) != "" {
-			desired = *ref
-		}
-		return c.createWebhookConfigLocked(ctx, sv, desired)
+		return c.createWebhookConfigLocked(ctx, sv, desiredWebhookRef(sv.GitRef, ref))
 	}
 	if err != nil {
 		return nil, "", err

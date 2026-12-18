@@ -49,20 +49,27 @@ func (s *Server) getWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, newWebhookResponse(serviceID, cfg))
 }
 
-func (s *Server) rotateWebhook(w http.ResponseWriter, r *http.Request) {
+func decodeWebhookRef(r *http.Request) (*string, bool) {
 	var body struct {
 		Ref    *string `json:"ref"`
 		Branch *string `json:"branch"`
 	}
 	if r.Body != nil {
 		if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
-			return
+			return nil, false
 		}
 	}
-	ref := body.Ref
-	if ref == nil {
-		ref = body.Branch
+	if body.Ref != nil {
+		return body.Ref, true
+	}
+	return body.Branch, true
+}
+
+func (s *Server) rotateWebhook(w http.ResponseWriter, r *http.Request) {
+	ref, ok := decodeWebhookRef(r)
+	if !ok {
+		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
+		return
 	}
 	serviceID := store.ServiceID(r.PathValue("id"))
 	cfg, secret, err := s.ctrl.RotateWebhookSecret(r.Context(), serviceID, ref)
@@ -76,19 +83,10 @@ func (s *Server) rotateWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Ref    *string `json:"ref"`
-		Branch *string `json:"branch"`
-	}
-	if r.Body != nil {
-		if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
-			return
-		}
-	}
-	ref := body.Ref
-	if ref == nil {
-		ref = body.Branch
+	ref, ok := decodeWebhookRef(r)
+	if !ok {
+		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
+		return
 	}
 	serviceID := store.ServiceID(r.PathValue("id"))
 	cfg, secret, err := s.ctrl.ConfigureWebhook(r.Context(), serviceID, ref)
@@ -159,7 +157,21 @@ type gitWebhookPayload struct {
 	EventName   string          `json:"event_name"`
 	Action      string          `json:"action"`
 	Zen         string          `json:"zen"`
+	Deleted     bool            `json:"deleted"`
 	Commits     []webhookCommit `json:"commits"`
+}
+
+func zeroWebhookSHA(value string) bool {
+	sha := strings.TrimSpace(value)
+	if len(sha) < 40 {
+		return false
+	}
+	for _, ch := range sha {
+		if ch != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 func firstNonEmpty(values ...string) string {
@@ -206,10 +218,6 @@ func webhookDeliveryKey(r *http.Request) string {
 }
 
 func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
-	if err := s.reserveAttempt("webhook:" + s.clientKey(r)); err != nil {
-		s.writeAuthError(w, r, err)
-		return
-	}
 	serviceID := store.ServiceID(r.PathValue("service"))
 	cfg, secret, err := s.ctrl.OpenWebhookConfig(r.Context(), serviceID)
 	if err != nil {
@@ -226,14 +234,20 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	present, valid := verifyWebhookSignature(r, body, secret)
-	if !present {
-		writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "webhook signature required", nil)
-		return
-	}
-	if !valid {
+	rateKey := "webhook:" + s.clientKey(r)
+	if !present || !valid {
+		if err := s.reserveAttempt(rateKey); err != nil {
+			s.writeAuthError(w, r, err)
+			return
+		}
+		if !present {
+			writeErr(w, r, http.StatusUnauthorized, codeUnauthenticated, "webhook signature required", nil)
+			return
+		}
 		writeErr(w, r, http.StatusForbidden, codeForbidden, "invalid webhook signature", nil)
 		return
 	}
+	s.auth.ResetAttempts(rateKey)
 	if reason, ignored := webhookHeaderEvent(r); ignored {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "reason": reason})
 		return
@@ -258,6 +272,10 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if payload.Zen != "" && payload.Ref == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "reason": "ping"})
+		return
+	}
+	if payload.Deleted || zeroWebhookSHA(payload.After) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "reason": "deleted"})
 		return
 	}
 	payloadRef := reconciler.NormalizeWebhookRef(payload.Ref)
@@ -303,21 +321,13 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 	if metadata != "" {
 		metadata = "git-webhook:" + metadata
 	}
-	op, _, err := s.ctrl.StartDeploy(r.Context(), serviceID, metadata, reconciler.OperationOptions{RequestMetadata: requestID(r)})
+	op, _, err := s.ctrl.StartDeploy(r.Context(), serviceID, metadata, reconciler.OperationOptions{
+		RequestMetadata:   requestID(r),
+		WebhookDedupeKeys: keys,
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	for _, key := range keys {
-		if err := s.ctrl.Store().CreateWebhookDelivery(r.Context(), &store.WebhookDelivery{
-			ServiceID:   serviceID,
-			DedupeKey:   key,
-			OperationID: op.ID,
-			CreatedAt:   time.Now().UTC(),
-		}); err != nil {
-			s.fail(w, r, err)
-			return
-		}
 	}
 	writeOperation(w, http.StatusAccepted, op)
 }

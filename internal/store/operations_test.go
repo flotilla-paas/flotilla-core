@@ -164,3 +164,58 @@ func TestCreateOperationWithEventRollsBackOnIdempotencyConflict(t *testing.T) {
 		t.Fatalf("rolled back events = %+v err=%v", events, err)
 	}
 }
+
+func TestCreateOperationWithDeliveriesRollsBackOnDeliveryConflict(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	_, sv := seedService(t, st)
+	now := time.Now().UTC()
+	existing := &Operation{
+		ID:            lifecycle.OperationID("op_existing_delivery"),
+		ServiceID:     sv.ID,
+		ProjectID:     sv.ProjectID,
+		EnvironmentID: sv.EnvironmentID,
+		Kind:          lifecycle.OperationDeploy,
+		Status:        lifecycle.OperationPending,
+		Stage:         lifecycle.StageQueued,
+		Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.CreateOperation(ctx, existing); err != nil {
+		t.Fatalf("create existing operation: %v", err)
+	}
+	if err := st.CreateWebhookDelivery(ctx, &WebhookDelivery{ServiceID: sv.ID, DedupeKey: "delivery:1", OperationID: existing.ID, CreatedAt: now}); err != nil {
+		t.Fatalf("create existing delivery: %v", err)
+	}
+	op := &Operation{
+		ID:            lifecycle.OperationID("op_delivery_rolled_back"),
+		ServiceID:     sv.ID,
+		ProjectID:     sv.ProjectID,
+		EnvironmentID: sv.EnvironmentID,
+		Kind:          lifecycle.OperationDeploy,
+		Status:        lifecycle.OperationPending,
+		Stage:         lifecycle.StageQueued,
+		Progress:      lifecycle.Progress{Stage: lifecycle.StageQueued},
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	ev := &OperationEvent{
+		OperationID: op.ID,
+		Kind:        lifecycle.EventDeploy,
+		Stage:       lifecycle.StageQueued,
+		Status:      lifecycle.OperationPending,
+		Progress:    op.Progress,
+		CreatedAt:   now,
+	}
+	deliveries := []*WebhookDelivery{{ServiceID: sv.ID, DedupeKey: "delivery:2", OperationID: op.ID, CreatedAt: now}, {ServiceID: sv.ID, DedupeKey: "delivery:1", OperationID: op.ID, CreatedAt: now}}
+	if err := st.CreateOperationWithEventAndDeliveries(ctx, op, ev, nil, deliveries); !errors.Is(err, ErrConflict) {
+		t.Fatalf("create atomic operation with deliveries error = %v, want conflict", err)
+	}
+	if _, err := st.GetOperation(ctx, op.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled back operation lookup error = %v, want not found", err)
+	}
+	if _, err := st.GetWebhookDelivery(ctx, sv.ID, "delivery:2"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled back delivery lookup error = %v, want not found", err)
+	}
+}

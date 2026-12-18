@@ -655,16 +655,17 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, secret, err := s.ctrl.EnsureWebhookConfig(r.Context(), sv.ID)
 	if err != nil {
+		if derr := s.ctrl.Store().DeleteService(context.WithoutCancel(r.Context()), sv.ID); derr != nil {
+			s.ctrl.Logf("rollback service %s: %v", sv.ID, derr)
+		}
 		s.fail(w, r, err)
 		return
 	}
-	wr := newWebhookResponse(sv.ID, cfg)
-	wr.Secret = secret
 	writeJSON(w, http.StatusCreated, struct {
 		*store.Service
 		WebhookSecret string          `json:"webhook_secret,omitempty"`
 		Webhook       webhookResponse `json:"webhook"`
-	}{Service: sv, WebhookSecret: secret, Webhook: wr})
+	}{Service: sv, WebhookSecret: secret, Webhook: newWebhookResponse(sv.ID, cfg)})
 }
 
 func (s *Server) getService(w http.ResponseWriter, r *http.Request) {

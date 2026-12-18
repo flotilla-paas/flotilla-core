@@ -21,6 +21,7 @@ type OperationOptions struct {
 	IdempotencyKey         store.IdempotencyKey
 	IdempotencyFingerprint string
 	RollbackOf             store.ReleaseID
+	WebhookDedupeKeys      []string
 }
 
 func firstOperationOptions(opts []OperationOptions) OperationOptions {
@@ -186,10 +187,45 @@ func (c *Controller) createOperationFromState(ctx context.Context, sv *store.Ser
 			ExpiresAt:   now.Add(24 * time.Hour),
 		}
 	}
+	var deliveries []*store.WebhookDelivery
+	for _, key := range opts.WebhookDedupeKeys {
+		deliveries = append(deliveries, &store.WebhookDelivery{
+			ServiceID:   sv.ID,
+			DedupeKey:   key,
+			OperationID: op.ID,
+			CreatedAt:   now,
+		})
+	}
 	type atomicOperationStore interface {
 		CreateOperationWithEvent(context.Context, *store.Operation, *store.OperationEvent, *store.IdempotencyRecord) error
 	}
-	if atomic, ok := c.st.(atomicOperationStore); ok {
+	type atomicDeliveryStore interface {
+		CreateOperationWithEventAndDeliveries(context.Context, *store.Operation, *store.OperationEvent, *store.IdempotencyRecord, []*store.WebhookDelivery) error
+	}
+	if len(deliveries) > 0 {
+		if atomic, ok := c.st.(atomicDeliveryStore); ok {
+			if err := atomic.CreateOperationWithEventAndDeliveries(ctx, op, ev, rec, deliveries); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := c.st.CreateOperation(ctx, op); err != nil {
+				return nil, err
+			}
+			if err := c.st.AppendOperationEvent(ctx, ev); err != nil {
+				return nil, err
+			}
+			if rec != nil {
+				if err := c.st.CreateIdempotencyRecord(ctx, rec); err != nil {
+					return nil, err
+				}
+			}
+			for _, d := range deliveries {
+				if err := c.st.CreateWebhookDelivery(ctx, d); err != nil {
+					return nil, err
+				}
+			}
+		}
+	} else if atomic, ok := c.st.(atomicOperationStore); ok {
 		if err := atomic.CreateOperationWithEvent(ctx, op, ev, rec); err != nil {
 			return nil, err
 		}

@@ -43,7 +43,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if publicAPIPath(path) {
+		if publicAPIPath(r.Method, path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -157,12 +157,34 @@ func normalizeOrigin(origin string) string {
 	return strings.TrimRight(strings.TrimSpace(origin), "/")
 }
 
-func publicAPIPath(path string) bool {
+func publicAPIPath(method, path string) bool {
 	switch path {
 	case "/api/v1/health", "/api/v1/version", "/api/v1/auth/login":
 		return true
 	}
-	return strings.HasPrefix(path, "/api/v1/webhooks/git/")
+	return method == http.MethodPost && gitWebhookPath(path)
+}
+
+func gitWebhookPath(path string) bool {
+	const prefix = "/api/v1/webhooks/git/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	service := strings.TrimPrefix(path, prefix)
+	if service == "" {
+		return false
+	}
+	for _, ch := range service {
+		switch {
+		case ch >= 'a' && ch <= 'z':
+		case ch >= 'A' && ch <= 'Z':
+		case ch >= '0' && ch <= '9':
+		case ch == '_', ch == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func mutation(method string) bool {
