@@ -149,6 +149,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/services/{id}/releases", s.listReleases)
 	m.HandleFunc("GET /api/v1/services/{id}/events", s.listEvents)
 	m.HandleFunc("GET /api/v1/services/{id}/domains", s.listDomains)
+	m.HandleFunc("POST /api/v1/services/{id}/domains", s.addDomain)
+	m.HandleFunc("DELETE /api/v1/services/{id}/domains/{domain_id}", s.deleteDomain)
+	m.HandleFunc("POST /api/v1/services/{id}/domains/{domain_id}/verify", s.verifyDomain)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics", s.metrics)
 	m.HandleFunc("GET /api/v1/services/{id}/logs", s.logs)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics/stream", s.metricsStream)
@@ -835,12 +838,50 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
-	ds, err := s.ctrl.Store().ListDomains(r.Context(), store.ServiceID(r.PathValue("id")))
+	ds, err := s.ctrl.ListDomains(r.Context(), store.ServiceID(r.PathValue("id")))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writePage(w, r, "domains", pageModels(ds, func(d *store.Domain) (string, time.Time) { return string(d.ID), d.CreatedAt }), false)
+}
+
+func (s *Server) addDomain(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Hostname string `json:"hostname"`
+		Domain   string `json:"domain"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
+		return
+	}
+	hostname := body.Hostname
+	if strings.TrimSpace(hostname) == "" {
+		hostname = body.Domain
+	}
+	d, err := s.ctrl.AddDomain(r.Context(), store.ServiceID(r.PathValue("id")), hostname)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, d)
+}
+
+func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
+	if err := s.ctrl.DeleteDomain(r.Context(), store.ServiceID(r.PathValue("id")), store.DomainID(r.PathValue("domain_id"))); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
+	d, err := s.ctrl.VerifyDomain(r.Context(), store.ServiceID(r.PathValue("id")), store.DomainID(r.PathValue("domain_id")))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {

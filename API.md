@@ -296,7 +296,7 @@ SID=$(curl -s -XPOST $API/environments/$EID/services -d '{"name":"whoami","type"
 OP=$(curl -s -XPOST $API/services/$SID/deploy | jq -r .operation_id)
 curl -s $API/operations/$OP
 H=$(curl -s $API/services/$SID/domains | jq -r '.domains[0].hostname')
-curl -sI http://$H/                  # route $H to nginx; terminate TLS at your edge for HTTPS
+curl -sI http://$H/                  # route $H to nginx and point DNS at the platform; vhosts redirect to HTTPS
 
 # 2. Scale to 3 + confirm load-balancing
 curl -s -XPOST $API/services/$SID/scale -d '{"replicas":3}'

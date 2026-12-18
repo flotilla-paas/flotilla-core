@@ -14,6 +14,7 @@ import (
 
 	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/build"
+	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/persistence"
@@ -32,12 +33,28 @@ type Controller struct {
 
 	buildLogs *LogBus
 
-	locksMu          sync.Mutex
-	serviceLocks     map[store.ServiceID]*sync.Mutex
-	projectLocks     map[store.ProjectID]*keyedLock
-	environmentLocks map[store.EnvironmentID]*keyedLock
-	publicSuffix     string
-	backupsDir       string
+	locksMu             sync.Mutex
+	serviceLocks        map[store.ServiceID]*sync.Mutex
+	projectLocks        map[store.ProjectID]*keyedLock
+	environmentLocks    map[store.EnvironmentID]*keyedLock
+	publicSuffix        string
+	backupsDir          string
+	publicAddress       string
+	publicDomain        string
+	certs               *certmanager.Manager
+	localTest           bool
+	localTLSCert        string
+	localTLSKey         string
+	systemCertMu        sync.Mutex
+	systemCertRetry     map[string]systemCertRetryState
+	systemRouteDirty    bool
+	systemRouteAttempts int
+	systemRouteNext     time.Time
+}
+
+type systemCertRetryState struct {
+	attempts int
+	next     time.Time
 }
 
 type keyedLock struct {
@@ -457,6 +474,12 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 	if err := c.st.CreateService(ctx, sv); err != nil {
 		return nil, "", err
 	}
+	if _, err := c.EnsureDomain(ctx, sv); err != nil {
+		if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
+			c.logf("rollback service %s: %v", sv.ID, derr)
+		}
+		return nil, "", err
+	}
 	secret := ""
 	if c.sealer != nil {
 		var err error
@@ -519,20 +542,6 @@ func validateServiceFields(kind store.ServiceType, src store.SourceType, image, 
 		return fmt.Errorf("%w: replicas must be >= 1", ErrValidation)
 	}
 	return nil
-}
-
-func subdomainFor(p *store.Project, s *store.Service) string {
-	base := s.Slug + "-" + p.Slug
-
-	suffix := strings.TrimPrefix(string(s.ID), "svc_")
-	if len(suffix) > 6 {
-		suffix = suffix[:6]
-	}
-	label := base + "-" + suffix
-	if len(label) > 50 {
-		label = label[:50]
-	}
-	return strings.Trim(label, "-")
 }
 
 type UpdateSpecInput struct {
@@ -637,36 +646,83 @@ func (c *Controller) EnsureDomain(ctx context.Context, s *store.Service) (*store
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range domains {
-		if d.Managed {
-			return d, nil
-		}
-	}
 	p, err := c.st.GetProject(ctx, s.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	sub := subdomainFor(p, s)
-	var host string
+	e, err := c.st.GetEnvironment(ctx, s.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	expectedHost := c.managedHostname(s, e, p)
+	for _, d := range domains {
+		if isManagedDomain(d) {
+			oldHost := d.Hostname
+			changed := d.Type != store.DomainManaged || !d.Managed || d.Status != store.DomainActive || d.UpdatedAt.IsZero()
+			if !strings.EqualFold(oldHost, expectedHost) {
+				d.Hostname = expectedHost
+				changed = true
+			}
+			targetBefore, instructionsBefore := d.DNSVerificationTarget, d.DNSInstructions
+			c.applyDNSTarget(d)
+			if d.DNSVerificationTarget != targetBefore || d.DNSInstructions != instructionsBefore {
+				changed = true
+			}
+			if changed {
+				d.Managed = true
+				d.Type = store.DomainManaged
+				d.Status = store.DomainActive
+				if d.CertificateStatus == "" {
+					d.CertificateStatus = store.CertificatePending
+				}
+				if d.UpdatedAt.IsZero() {
+					d.UpdatedAt = time.Now().UTC()
+				}
+				if err := c.st.UpdateDomain(ctx, d); err != nil {
+					return nil, err
+				}
+				if !strings.EqualFold(oldHost, expectedHost) && c.certs != nil {
+					if err := c.certs.Remove(oldHost); err != nil {
+						return nil, err
+					}
+				}
+			}
+			return d, nil
+		}
+	}
+	host := expectedHost
 	if c.ingress != nil {
-		host, err = c.ingress.AllocateHostname(ctx, sub)
+		sub := host
+		if strings.HasSuffix(host, "."+c.publicSuffix) {
+			sub = strings.TrimSuffix(host, "."+c.publicSuffix)
+		}
+		allocated, err := c.ingress.AllocateHostname(ctx, sub)
 		if err != nil {
 			return nil, fmt.Errorf("allocate hostname: %w", err)
 		}
-	} else {
-		host = sub + "." + c.publicSuffix
+		host = allocated
 	}
+	now := time.Now().UTC()
 	d := &store.Domain{
-		ID:        store.DomainID(NewID("dom")),
-		ServiceID: s.ID,
-		Hostname:  host,
-		Managed:   true,
-		CreatedAt: time.Now().UTC(),
+		ID:                store.DomainID(NewID("dom")),
+		ServiceID:         s.ID,
+		Hostname:          host,
+		Managed:           true,
+		Type:              store.DomainManaged,
+		Status:            store.DomainActive,
+		CertificateStatus: store.CertificatePending,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
+	c.applyDNSTarget(d)
 	if err := c.st.CreateDomain(ctx, d); err != nil {
 		return nil, err
 	}
 	return d, nil
+}
+
+func (c *Controller) managedHostname(s *store.Service, e *store.Environment, p *store.Project) string {
+	return ManagedHostname(s.Slug, e.Slug, p.Slug, c.publicSuffix)
 }
 
 func (c *Controller) hostnames(ctx context.Context, serviceID store.ServiceID) ([]string, error) {
@@ -1115,10 +1171,8 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 }
 
 func (c *Controller) convergeRelease(ctx context.Context, sv *store.Service, rel *store.Release, env map[string]string) (backend.ServiceState, error) {
-	if sv.Type == store.TypeWeb {
-		if _, err := c.EnsureDomain(ctx, sv); err != nil {
-			return backend.ServiceState{}, err
-		}
+	if _, err := c.EnsureDomain(ctx, sv); err != nil {
+		return backend.ServiceState{}, err
 	}
 	envCopy := make(map[string]string, len(env))
 	for k, v := range env {
@@ -1755,6 +1809,7 @@ func (l *Loop) Start(ctx context.Context) {
 func (l *Loop) Stop() { l.once.Do(func() { close(l.stop) }) }
 
 func (l *Loop) tick(ctx context.Context) {
+	l.c.RenewCertificates(ctx)
 	svcs, err := l.c.st.ListAllServices(ctx)
 	if err != nil {
 		return

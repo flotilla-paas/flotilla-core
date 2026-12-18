@@ -1231,10 +1231,8 @@ func (c *Controller) commitBackend(ctx context.Context, op *store.Operation) err
 	if err != nil {
 		return err
 	}
-	if sv.Type == store.TypeWeb {
-		if _, derr := c.EnsureDomain(ctx, sv); derr != nil {
-			return derr
-		}
+	if _, derr := c.EnsureDomain(ctx, sv); derr != nil {
+		return derr
 	}
 	env, err := c.envFromSnapshot(rel.EnvSnapshot)
 	if err != nil {

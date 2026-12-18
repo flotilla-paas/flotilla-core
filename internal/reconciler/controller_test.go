@@ -867,8 +867,11 @@ func TestLoopProcessesDatabaseServices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list domains: %v", err)
 	}
-	if len(domains) != 0 {
-		t.Fatalf("database service got %d domains, want 0", len(domains))
+	if len(domains) != 1 {
+		t.Fatalf("database service got %d domains, want 1", len(domains))
+	}
+	if domains[0].Hostname != "cache.production.data.flotilla.local" || !domains[0].Managed || domains[0].Status != store.DomainActive {
+		t.Fatalf("database service managed domain = %+v", domains[0])
 	}
 }
 
