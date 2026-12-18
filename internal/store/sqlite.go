@@ -38,6 +38,25 @@ func closeRows(rows *sql.Rows) {
 	}
 }
 
+func (s *SQLiteStore) withTx(ctx context.Context, fn func(*sql.Tx) error) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
+		}
+	}()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func wrapConflict(err error, message string) error {
 	if err == nil {
 		return nil
@@ -364,60 +383,51 @@ func (s *SQLiteStore) UpdateRelease(ctx context.Context, r *Release) error {
 	return err
 }
 
-func (s *SQLiteStore) CommitRollback(ctx context.Context, sv *Service, rel *Release, vars []*EnvVar) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
-			}
-		}
-	}()
-	if _, err = tx.ExecContext(ctx, `DELETE FROM env_vars WHERE service_id=?`, sv.ID); err != nil {
-		return err
-	}
-	for _, v := range vars {
-		if _, err = tx.ExecContext(ctx,
-			`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)`,
-			v.ID, v.ServiceID, v.Key, v.Sealed, boolToInt(v.Secret), v.UpdatedAt); err != nil {
+func (s *SQLiteStore) CommitRollback(ctx context.Context, sv *Service, rel *Release, vars []*EnvVar) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM env_vars WHERE service_id=?`, sv.ID); err != nil {
 			return err
 		}
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE services SET desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
-		rel.ID, rel.ID, time.Now().UTC(), sv.ID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE releases SET status=? WHERE service_id=? AND id<>? AND status=?`,
-		ReleaseInactive, sv.ID, rel.ID, ReleaseActive); err != nil {
-		return err
-	}
-	relRes, err := tx.ExecContext(ctx,
-		`UPDATE releases SET status=?,message=? WHERE id=? AND service_id=?`,
-		ReleaseActive, "", rel.ID, sv.ID)
-	if err != nil {
-		return err
-	}
-	relN, err := relRes.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if relN == 0 {
-		return ErrNotFound
-	}
-	return tx.Commit()
+		for _, v := range vars {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)`,
+				v.ID, v.ServiceID, v.Key, v.Sealed, boolToInt(v.Secret), v.UpdatedAt); err != nil {
+				return err
+			}
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE services SET desired_release_id=?,active_release_id=?,updated_at=? WHERE id=?`,
+			rel.ID, rel.ID, time.Now().UTC(), sv.ID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE releases SET status=? WHERE service_id=? AND id<>? AND status=?`,
+			ReleaseInactive, sv.ID, rel.ID, ReleaseActive); err != nil {
+			return err
+		}
+		relRes, err := tx.ExecContext(ctx,
+			`UPDATE releases SET status=?,message=? WHERE id=? AND service_id=?`,
+			ReleaseActive, "", rel.ID, sv.ID)
+		if err != nil {
+			return err
+		}
+		relN, err := relRes.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if relN == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteStore) UpsertEnvVar(ctx context.Context, e *EnvVar) error {

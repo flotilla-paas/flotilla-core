@@ -29,103 +29,86 @@ func (s *SQLiteStore) CreateAdmin(ctx context.Context, a *Admin) error {
 	return wrapConflict(err, "admin already exists")
 }
 
-func (s *SQLiteStore) CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
-			}
+func (s *SQLiteStore) CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var admins int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&admins); err != nil {
+			return err
 		}
-	}()
-	var admins int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&admins); err != nil {
-		return err
-	}
-	if admins > 0 {
-		return fmt.Errorf("%w: setup already completed", ErrConflict)
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE one_time_tokens SET used_at=? WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
-		now, tokenHash, purpose, now)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
-		a.ID, a.Username, a.PasswordHash, a.CreatedAt, a.UpdatedAt); err != nil {
-		return wrapConflict(err, "admin already exists")
-	}
-	return tx.Commit()
+		if admins > 0 {
+			return fmt.Errorf("%w: setup already completed", ErrConflict)
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE one_time_tokens SET used_at=? WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
+			now, tokenHash, purpose, now)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
+			a.ID, a.Username, a.PasswordHash, a.CreatedAt, a.UpdatedAt); err != nil {
+			return wrapConflict(err, "admin already exists")
+		}
+		return nil
+	})
 }
 
-func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
+func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE admins SET password_hash=?,updated_at=? WHERE id=?`, passwordHash, now, adminID)
 		if err != nil {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
-			}
+			return err
 		}
-	}()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE admins SET password_hash=?,updated_at=? WHERE id=?`, passwordHash, now, adminID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE sessions SET revoked_at=? WHERE admin_id=? AND revoked_at IS NULL`, now, adminID); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL`, now); err != nil {
-		return err
-	}
-	return tx.Commit()
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET revoked_at=? WHERE admin_id=? AND revoked_at IS NULL`, now, adminID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL`, now); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
-func (s *SQLiteStore) ReplaceOneTimeToken(ctx context.Context, t *OneTimeToken) (err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
-			}
+func (s *SQLiteStore) ReplaceOneTimeToken(ctx context.Context, t *OneTimeToken) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM one_time_tokens WHERE purpose=? AND used_at IS NULL`, t.Purpose); err != nil {
+			return err
 		}
-	}()
-	if _, err = tx.ExecContext(ctx,
-		`DELETE FROM one_time_tokens WHERE purpose=? AND used_at IS NULL`, t.Purpose); err != nil {
-		return err
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO one_time_tokens (id,purpose,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)`,
+			t.ID, t.Purpose, t.TokenHash, t.CreatedAt, t.ExpiresAt); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteStore) ValidOneTimeToken(ctx context.Context, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) (bool, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM one_time_tokens WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
+		tokenHash, purpose, now).Scan(&count); err != nil {
+		return false, err
 	}
-	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO one_time_tokens (id,purpose,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)`,
-		t.ID, t.Purpose, t.TokenHash, t.CreatedAt, t.ExpiresAt); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return count > 0, nil
 }
 
 func (s *SQLiteStore) CreateSession(ctx context.Context, sess *Session) error {
@@ -163,10 +146,20 @@ func (s *SQLiteStore) GetSessionByTokenHash(ctx context.Context, tokenHash strin
 }
 
 func (s *SQLiteStore) TouchSession(ctx context.Context, sessionID SessionID, lastSeen, idleExpires time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE sessions SET last_seen_at=?,idle_expires_at=? WHERE id=? AND revoked_at IS NULL`,
 		lastSeen, idleExpires, sessionID)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) RevokeSession(ctx context.Context, sessionID SessionID, now time.Time) error {
@@ -259,9 +252,19 @@ func scanAPIToken(sc interface{ Scan(...any) error }) (*APIToken, error) {
 }
 
 func (s *SQLiteStore) TouchAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE api_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) RevokeAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {

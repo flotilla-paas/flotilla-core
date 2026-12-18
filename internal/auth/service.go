@@ -115,12 +115,8 @@ func (s *Service) Now() time.Time {
 	return s.now().UTC()
 }
 
-func (s *Service) AllowAttempt(key string) bool {
-	return s.limiter.allow(key)
-}
-
-func (s *Service) RecordFailure(key string) {
-	s.limiter.fail(key)
+func (s *Service) BeginAttempt(key string) bool {
+	return s.limiter.attempt(key)
 }
 
 func (s *Service) ResetAttempts(key string) {
@@ -191,6 +187,9 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (*st
 		UpdatedAt:    now,
 	}
 	if err := s.st.CreateAdmin(ctx, admin); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return nil, ErrSetupComplete
+		}
 		return nil, err
 	}
 	return admin, nil
@@ -200,6 +199,15 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 	if setupToken == "" || password == "" {
 		return nil, ErrValidation
 	}
+	now := s.Now()
+	tokenHash := hashToken(setupToken)
+	valid, err := s.st.ValidOneTimeToken(ctx, tokenHash, store.OneTimeTokenSetup, now)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return nil, ErrUnauthenticated
+	}
 	if strings.TrimSpace(username) == "" {
 		username = s.cfg.AdminUsername
 	}
@@ -207,7 +215,6 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 	if err != nil {
 		return nil, err
 	}
-	now := s.Now()
 	admin := &store.Admin{
 		ID:           store.AdminID(newID("adm_")),
 		Username:     strings.TrimSpace(username),
@@ -215,7 +222,7 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.st.CreateAdminWithOneTimeToken(ctx, admin, hashToken(setupToken), store.OneTimeTokenSetup, now); err != nil {
+	if err := s.st.CreateAdminWithOneTimeToken(ctx, admin, tokenHash, store.OneTimeTokenSetup, now); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, ErrUnauthenticated
 		}
@@ -307,6 +314,9 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string, now tim
 	session.LastSeenAt = now
 	session.IdleExpiresAt = idle
 	if err := s.st.TouchSession(ctx, session.ID, now, idle); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
 		return nil, err
 	}
 	return &Principal{Admin: admin, Session: session}, nil
@@ -334,6 +344,9 @@ func (s *Service) authenticateAPIToken(ctx context.Context, token string, now ti
 		return nil, err
 	}
 	if err := s.st.TouchAPIToken(ctx, apiToken.ID, now); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
 		return nil, err
 	}
 	apiToken.LastUsedAt = &now
@@ -452,11 +465,11 @@ func randomToken(prefix string) (string, error) {
 func newID(prefix string) string {
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {
-		return prefix + strconvFallback()
+		return prefix + timestampFallback()
 	}
 	return prefix + hex.EncodeToString(b)
 }
 
-func strconvFallback() string {
+func timestampFallback() string {
 	return hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
 }

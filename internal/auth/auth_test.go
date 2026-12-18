@@ -234,24 +234,41 @@ func TestAPITokenLifecycleAndPasswordChangeRevocation(t *testing.T) {
 func TestRateLimiterWindow(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	limiter := newRateLimiter(2, time.Minute, func() time.Time { return now })
-	if !limiter.allow("a") {
+	if !limiter.attempt("a") {
 		t.Fatal("initial attempt blocked")
 	}
-	limiter.fail("a")
-	limiter.fail("a")
-	if limiter.allow("a") {
+	if !limiter.attempt("a") {
+		t.Fatal("second attempt blocked")
+	}
+	if limiter.attempt("a") {
 		t.Fatal("third attempt allowed")
 	}
-	if !limiter.allow("b") {
+	if !limiter.attempt("b") {
 		t.Fatal("independent key blocked")
 	}
 	now = now.Add(2 * time.Minute)
-	if !limiter.allow("a") {
+	if !limiter.attempt("a") {
 		t.Fatal("window did not reset")
 	}
-	limiter.fail("a")
 	limiter.reset("a")
-	if !limiter.allow("a") {
+	if !limiter.attempt("a") {
 		t.Fatal("reset did not clear key")
+	}
+}
+
+func TestRateLimiterEvictsExpiredEntries(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	limiter := newRateLimiter(1, time.Minute, func() time.Time { return now })
+	for i := 0; i < 20; i++ {
+		if !limiter.attempt(strings.Repeat("k", i+1)) {
+			t.Fatalf("attempt %d blocked", i)
+		}
+	}
+	now = now.Add(2 * time.Minute)
+	if !limiter.attempt("fresh") {
+		t.Fatal("fresh attempt blocked")
+	}
+	if len(limiter.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(limiter.entries))
 	}
 }
