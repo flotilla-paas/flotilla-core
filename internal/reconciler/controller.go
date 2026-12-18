@@ -1507,11 +1507,7 @@ func (c *Controller) ResolveIntent(ctx context.Context, serviceID store.ServiceI
 }
 
 func (c *Controller) Destroy(ctx context.Context, serviceID store.ServiceID) error {
-	sv, err := c.st.GetService(ctx, serviceID)
-	if err != nil {
-		return err
-	}
-	op, err := c.StartDestroy(ctx, serviceID, sv.Type == store.TypeDatabase)
+	op, err := c.StartDestroy(ctx, serviceID, false)
 	if err != nil {
 		return err
 	}

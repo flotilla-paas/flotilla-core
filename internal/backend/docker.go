@@ -568,7 +568,7 @@ func (d *DockerBackend) waitHelper(ctx context.Context, containerID ContainerID,
 }
 
 func (d *DockerBackend) ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error {
-	containerID, err := d.helperContainer(ctx, spec.Name, spec.Image, "tar -C /data -cf - .", false)
+	containerID, err := d.helperContainer(ctx, spec.Name, helperImage, "tar -C /data -cf - .", false)
 	if err != nil {
 		return err
 	}
@@ -605,7 +605,7 @@ func (d *DockerBackend) ArchiveVolume(ctx context.Context, spec VolumeSpec, dst 
 }
 
 func (d *DockerBackend) RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error {
-	containerID, err := d.helperContainer(ctx, spec.Name, spec.Image, "tar -C /data -xf -", true)
+	containerID, err := d.helperContainer(ctx, spec.Name, helperImage, "find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} \\; && tar -C /data -xf -", true)
 	if err != nil {
 		return err
 	}

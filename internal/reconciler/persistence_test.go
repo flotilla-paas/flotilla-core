@@ -6,7 +6,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/flotilla-paas/flotilla-core/internal/backend"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/persistence"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
@@ -166,4 +165,93 @@ func TestRestoreFailureReportsAndKeepsServiceRecoverable(t *testing.T) {
 	}
 }
 
-var _ backend.VolumeBackend = (*fakeBackend)(nil)
+func TestDestroyPurgesBackupArchives(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	ctrl.SetBackupsDir(t.TempDir())
+	be.archiveData = []byte("backup-content")
+	sv := createDatabaseService(t, ctrl, store.EnginePostgres, "postgres:16", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	backup, err := ctrl.CreateBackup(ctx, sv.ID)
+	if err != nil {
+		t.Fatalf("create backup: %v", err)
+	}
+	archivePath, err := persistence.BackupPath(ctrl.BackupsDir(), backup.ID)
+	if err != nil {
+		t.Fatalf("backup path: %v", err)
+	}
+	if err := ctrl.Destroy(ctx, sv.ID); !errors.Is(err, ErrValidation) {
+		t.Fatalf("controller database destroy error = %v, want validation", err)
+	}
+	op, err := ctrl.StartDestroy(ctx, sv.ID, true)
+	if err != nil {
+		t.Fatalf("start purge destroy: %v", err)
+	}
+	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
+		t.Fatalf("wait purge destroy: %v", err)
+	}
+	if _, err := os.Stat(archivePath); !os.IsNotExist(err) {
+		t.Fatalf("backup archive after destroy: %v", err)
+	}
+	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
+		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
+	}
+}
+
+func TestPurgeNonDatabaseDeletesExplicitVolume(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Web")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("list environments: %v", err)
+	}
+	sv, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID:     p.ID,
+		EnvironmentID: envs[0].ID,
+		Name:          "web",
+		Type:          store.TypeWeb,
+		Source:        store.SourceImage,
+		Image:         "busybox",
+		DataPath:      "/data",
+	})
+	if err != nil {
+		t.Fatalf("create web service: %v", err)
+	}
+	op, err := ctrl.StartDestroy(ctx, sv.ID, true)
+	if err != nil {
+		t.Fatalf("start purge destroy: %v", err)
+	}
+	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
+		t.Fatalf("wait purge destroy: %v", err)
+	}
+	if len(be.deleteVolumes) != 1 || be.deleteVolumes[0] != persistence.VolumeName(sv.ID) {
+		t.Fatalf("delete volumes = %v, want %q", be.deleteVolumes, persistence.VolumeName(sv.ID))
+	}
+}
+
+func TestBackupStopsAndRestartsService(t *testing.T) {
+	ctx := context.Background()
+	ctrl, be := newTestController(t)
+	ctrl.SetBackupsDir(t.TempDir())
+	be.archiveData = []byte("backup-content")
+	sv := createDatabaseService(t, ctrl, store.EngineRedis, "redis:7", "")
+	if _, err := ctrl.Deploy(ctx, sv.ID); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	reconcileBefore := be.reconcileCalls
+	if _, err := ctrl.CreateBackup(ctx, sv.ID); err != nil {
+		t.Fatalf("create backup: %v", err)
+	}
+	if be.destroyCalls != 1 {
+		t.Fatalf("destroy calls during backup = %d, want 1", be.destroyCalls)
+	}
+	if be.reconcileCalls <= reconcileBefore {
+		t.Fatal("backup did not restart service")
+	}
+}

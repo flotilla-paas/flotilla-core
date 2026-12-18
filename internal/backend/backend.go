@@ -72,12 +72,6 @@ type VolumeSpec struct {
 	Image     string
 }
 
-type VolumeBackend interface {
-	ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
-	RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
-	DeleteVolume(ctx context.Context, spec VolumeSpec) error
-}
-
 type Backend interface {
 	Reconcile(ctx context.Context, intent Intent) (ServiceState, error)
 	Scale(ctx context.Context, intent Intent) error
@@ -86,4 +80,7 @@ type Backend interface {
 	Rollback(ctx context.Context, sid store.ServiceID, rid store.ReleaseID) error
 	Destroy(ctx context.Context, sid store.ServiceID) error
 	RemoveNetwork(ctx context.Context, name string) error
+	ArchiveVolume(ctx context.Context, spec VolumeSpec, dst io.Writer) error
+	RestoreVolume(ctx context.Context, spec VolumeSpec, src io.Reader) error
+	DeleteVolume(ctx context.Context, spec VolumeSpec) error
 }

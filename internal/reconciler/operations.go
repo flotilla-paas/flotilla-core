@@ -1281,15 +1281,7 @@ func (c *Controller) performDestroy(ctx context.Context, op *store.Operation) er
 	if !op.PurgeData {
 		return nil
 	}
-	sv, err := c.st.GetService(ctx, op.ServiceID)
-	if err == nil && sv.Type != store.TypeDatabase {
-		return nil
-	}
-	volumes, ok := c.be.(backend.VolumeBackend)
-	if !ok {
-		return nil
-	}
-	return volumes.DeleteVolume(ctx, backend.VolumeSpec{
+	return c.be.DeleteVolume(ctx, backend.VolumeSpec{
 		ServiceID: op.ServiceID,
 		Name:      persistence.VolumeName(op.ServiceID),
 	})
@@ -1513,6 +1505,9 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 	case lifecycle.OperationScale:
 		return c.finalizeScaleLocked(ctx, sv, updated)
 	case lifecycle.OperationDestroy:
+		if err := c.deleteServiceBackupArchives(ctx, updated.ServiceID); err != nil {
+			return fmt.Errorf("delete backups for destroyed service %s: %w", updated.ServiceID, err)
+		}
 		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
 			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
 		}
