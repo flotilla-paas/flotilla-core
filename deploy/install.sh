@@ -9,12 +9,8 @@ STATE_ROOT="${FLOTILLA_ROOT:-/var/lib/flotilla}"
 PUBLIC_SUFFIX="${FLOTILLA_PUBLIC_SUFFIX:-flotilla.local}"
 INGRESS_MODE="${FLOTILLA_INGRESS_MODE:-generic}"
 TRUSTED_PROXIES="${FLOTILLA_TRUSTED_PROXIES-127.0.0.1,::1}"
-TRUSTED_PROXY_SECRET="${FLOTILLA_TRUSTED_PROXY_SECRET-}"
 NGINX_CONF_DIR="${FLOTILLA_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
 UNIT_PATH="/etc/systemd/system/flotillad.service"
-PROXY_ENV_PATH="$STATE_ROOT/data/trusted-proxy.env"
-PROXY_SECRET_PATH="$STATE_ROOT/data/trusted-proxy-secret"
-PROXY_NGINX_PATH="$STATE_ROOT/data/trusted-proxy-nginx.conf"
 
 run_root() {
   if [ "$(id -u)" -eq 0 ]; then
@@ -24,14 +20,13 @@ run_root() {
   fi
 }
 
-check_single_line() {
-  case "$1" in
-    *$'\n'*|*$'\r'*) echo "!! $2 must not contain newlines" >&2; exit 1 ;;
+require_single_line() {
+  case "$2" in
+    *$'\n'*|*$'\r'*) printf '!! %s must not contain newlines\n' "$1" >&2; exit 1 ;;
   esac
 }
 
 systemd_env_value() {
-  check_single_line "$1" "$2"
   local value="$1"
   value="${value//\\/\\\\}"
   value="${value//\"/\\\"}"
@@ -39,17 +34,18 @@ systemd_env_value() {
 }
 
 sed_replacement() {
-  check_single_line "$1" "rendered service value"
   printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
-}
-
-nginx_value() {
-  check_single_line "$1" "FLOTILLA_TRUSTED_PROXY_SECRET"
-  printf '%s' "$1" | sed -e 's/[\\"$]/\\&/g'
 }
 
 echo "==> Flotilla install from $ROOT"
 echo "    root=$STATE_ROOT listen=$LISTEN suffix=$PUBLIC_SUFFIX ingress=$INGRESS_MODE trusted_proxies=$TRUSTED_PROXIES"
+
+require_single_line ROOT "$ROOT"
+require_single_line FLOTILLA_ROOT "$STATE_ROOT"
+require_single_line FLOTILLA_LISTEN "$LISTEN"
+require_single_line FLOTILLA_PUBLIC_SUFFIX "$PUBLIC_SUFFIX"
+require_single_line FLOTILLA_INGRESS_MODE "$INGRESS_MODE"
+require_single_line FLOTILLA_TRUSTED_PROXIES "$TRUSTED_PROXIES"
 
 if ! command -v go >/dev/null 2>&1; then
   export PATH="$PATH:/usr/local/go/bin"
@@ -75,38 +71,13 @@ run_root mkdir -p "$NGINX_CONF_DIR"
 run_root ln -sf "$ROOT/deploy/flotilla-maps.conf" "$NGINX_CONF_DIR/flotilla-maps.conf"
 
 tmp_unit="$(mktemp)"
-tmp_proxy_env="$(mktemp)"
-tmp_proxy_secret="$(mktemp)"
-tmp_proxy_nginx="$(mktemp)"
-trap 'rm -f "$tmp_unit" "$tmp_proxy_env" "$tmp_proxy_secret" "$tmp_proxy_nginx"' EXIT
-if [ -n "$TRUSTED_PROXIES" ]; then
-  if [ -z "$TRUSTED_PROXY_SECRET" ]; then
-    if run_root test -s "$PROXY_SECRET_PATH"; then
-      TRUSTED_PROXY_SECRET="$(run_root cat "$PROXY_SECRET_PATH")"
-    else
-      TRUSTED_PROXY_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    fi
-  fi
-  printf '%s\n' "$TRUSTED_PROXY_SECRET" > "$tmp_proxy_secret"
-  run_root install -m 0600 "$tmp_proxy_secret" "$PROXY_SECRET_PATH"
-  printf 'FLOTILLA_TRUSTED_PROXY_SECRET="%s"\n' "$(systemd_env_value "$TRUSTED_PROXY_SECRET" "FLOTILLA_TRUSTED_PROXY_SECRET")" > "$tmp_proxy_env"
-  run_root install -m 0600 "$tmp_proxy_env" "$PROXY_ENV_PATH"
-  {
-    printf "proxy_set_header X-Real-IP \$remote_addr;\n"
-    printf "proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\n"
-    printf 'proxy_set_header X-Flotilla-Proxy-Secret "%s";\n' "$(nginx_value "$TRUSTED_PROXY_SECRET")"
-  } > "$tmp_proxy_nginx"
-  run_root install -m 0600 "$tmp_proxy_nginx" "$PROXY_NGINX_PATH"
-else
-  run_root rm -f "$PROXY_ENV_PATH" "$PROXY_NGINX_PATH"
-fi
+trap 'rm -f "$tmp_unit"' EXIT
 ROOT_SED="$(sed_replacement "$ROOT")"
 STATE_ROOT_SED="$(sed_replacement "$STATE_ROOT")"
 LISTEN_SED="$(sed_replacement "$LISTEN")"
 PUBLIC_SUFFIX_SED="$(sed_replacement "$PUBLIC_SUFFIX")"
 INGRESS_MODE_SED="$(sed_replacement "$INGRESS_MODE")"
-TRUSTED_PROXIES_SED="$(sed_replacement "$(systemd_env_value "$TRUSTED_PROXIES" "FLOTILLA_TRUSTED_PROXIES")")"
-PROXY_ENV_SED="$(sed_replacement "$PROXY_ENV_PATH")"
+TRUSTED_PROXIES_SED="$(sed_replacement "$(systemd_env_value "$TRUSTED_PROXIES")")"
 sed \
   -e "s|@ROOT@|$ROOT_SED|g" \
   -e "s|@STATE_ROOT@|$STATE_ROOT_SED|g" \
@@ -114,7 +85,6 @@ sed \
   -e "s|@PUBLIC_SUFFIX@|$PUBLIC_SUFFIX_SED|g" \
   -e "s|@INGRESS_MODE@|$INGRESS_MODE_SED|g" \
   -e "s|@TRUSTED_PROXIES@|$TRUSTED_PROXIES_SED|g" \
-  -e "s|@PROXY_ENV@|$PROXY_ENV_SED|g" \
   "$ROOT/deploy/flotillad.service" > "$tmp_unit"
 run_root install -m 0644 "$tmp_unit" "$UNIT_PATH"
 run_root systemctl daemon-reload

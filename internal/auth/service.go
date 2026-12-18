@@ -29,7 +29,6 @@ type Config struct {
 	ConsoleOrigin       string
 	AllowedOrigins      []string
 	TrustedProxies      []string
-	TrustedProxySecret  string
 	SetupTokenPath      string
 	SessionIdleTTL      time.Duration
 	SessionAbsoluteTTL  time.Duration

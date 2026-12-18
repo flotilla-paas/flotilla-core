@@ -14,7 +14,6 @@ func clearAuthEnv(t *testing.T) {
 		"FLOTILLA_CONSOLE_ORIGIN",
 		"FLOTILLA_CORS_ORIGINS",
 		"FLOTILLA_TRUSTED_PROXIES",
-		"FLOTILLA_TRUSTED_PROXY_SECRET",
 		"FLOTILLA_LOCAL_TEST",
 		"FLOTILLA_LOCAL_TEST_MODE",
 	} {
@@ -57,14 +56,10 @@ func TestLegacyCookieDomainsIncludeExplicitPriorOverride(t *testing.T) {
 func TestTrustedProxiesParsing(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("FLOTILLA_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8")
-	t.Setenv("FLOTILLA_TRUSTED_PROXY_SECRET", " shared-secret ")
 	cfg := Default()
 	want := []string{"127.0.0.1", "10.0.0.0/8"}
 	if !reflect.DeepEqual(cfg.TrustedProxies, want) {
 		t.Fatalf("trusted proxies = %v, want %v", cfg.TrustedProxies, want)
-	}
-	if cfg.TrustedProxySecret != "shared-secret" {
-		t.Fatalf("trusted proxy secret = %q", cfg.TrustedProxySecret)
 	}
 }
 
