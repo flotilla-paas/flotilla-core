@@ -130,6 +130,107 @@ func TestAuthSingletonIndexMigratesExistingDatabase(t *testing.T) {
 	}
 }
 
+func TestCreateSessionWithHandoffRollsBackOnHandoffFailure(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	admin := &Admin{ID: "adm_1", Username: "admin", PasswordHash: "hash", CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	base := &Session{
+		ID:                "ses_base",
+		AdminID:           admin.ID,
+		TokenHash:         "base-hash",
+		CSRFToken:         "csrf",
+		CreatedAt:         now,
+		LastSeenAt:        now,
+		IdleExpiresAt:     now.Add(time.Hour),
+		AbsoluteExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := st.CreateSession(ctx, base); err != nil {
+		t.Fatalf("create base session: %v", err)
+	}
+	if err := st.CreateConsoleHandoff(ctx, &ConsoleHandoff{ID: "chf_base", SessionID: base.ID, TokenHash: "dup-token-hash", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+		t.Fatalf("create base handoff: %v", err)
+	}
+	orphan := &Session{
+		ID:                "ses_orphan",
+		AdminID:           admin.ID,
+		TokenHash:         "orphan-hash",
+		CSRFToken:         "csrf2",
+		CreatedAt:         now,
+		LastSeenAt:        now,
+		IdleExpiresAt:     now.Add(time.Hour),
+		AbsoluteExpiresAt: now.Add(24 * time.Hour),
+	}
+	badHandoff := &ConsoleHandoff{ID: "chf_dup", SessionID: orphan.ID, TokenHash: "dup-token-hash", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := st.CreateSessionWithConsoleHandoffIfPasswordUnchanged(ctx, admin.ID, admin.PasswordHash, orphan, badHandoff); err == nil {
+		t.Fatal("duplicate handoff insert succeeded")
+	}
+	if _, err := st.GetSessionByTokenHash(ctx, "orphan-hash"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan session lookup error = %v", err)
+	}
+}
+
+func TestConsoleHandoffAndConsoleSessionPruning(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	admin := &Admin{ID: "adm_1", Username: "admin", PasswordHash: "hash", CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	session := &Session{
+		ID:                "ses_1",
+		AdminID:           admin.ID,
+		TokenHash:         "session-hash",
+		CSRFToken:         "csrf",
+		CreatedAt:         now,
+		LastSeenAt:        now,
+		IdleExpiresAt:     now.Add(24 * time.Hour),
+		AbsoluteExpiresAt: now.Add(48 * time.Hour),
+	}
+	if err := st.CreateSession(ctx, session); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := st.CreateConsoleHandoff(ctx, &ConsoleHandoff{ID: "chf_expired", SessionID: session.ID, TokenHash: "expired-hash", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+		t.Fatalf("create expired handoff: %v", err)
+	}
+	later := now.Add(2 * time.Minute)
+	if err := st.CreateConsoleHandoff(ctx, &ConsoleHandoff{ID: "chf_live", SessionID: session.ID, TokenHash: "live-hash", CreatedAt: later, ExpiresAt: later.Add(time.Minute)}); err != nil {
+		t.Fatalf("create live handoff: %v", err)
+	}
+	var count int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM console_handoffs WHERE token_hash='expired-hash'`).Scan(&count); err != nil {
+		t.Fatalf("count expired handoff: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expired handoff retained: %d", count)
+	}
+	if _, err := st.ExchangeConsoleHandoff(ctx, "live-hash", later, &ConsoleSession{ID: "cses_1", TokenHash: "console-hash", CreatedAt: later}); err != nil {
+		t.Fatalf("exchange handoff: %v", err)
+	}
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM console_handoffs WHERE token_hash='live-hash'`).Scan(&count); err != nil {
+		t.Fatalf("count consumed handoff: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("consumed handoff retained: %d", count)
+	}
+	if err := st.RevokeSession(ctx, session.ID, later); err != nil {
+		t.Fatalf("revoke session: %v", err)
+	}
+	if err := st.CreateConsoleHandoff(ctx, &ConsoleHandoff{ID: "chf_after", SessionID: session.ID, TokenHash: "after-hash", CreatedAt: later, ExpiresAt: later.Add(time.Minute)}); err != nil {
+		t.Fatalf("create cleanup handoff: %v", err)
+	}
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM console_sessions WHERE token_hash='console-hash'`).Scan(&count); err != nil {
+		t.Fatalf("count console sessions: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("revoked console session retained: %d", count)
+	}
+}
+
 func TestExchangeConsoleHandoffIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)

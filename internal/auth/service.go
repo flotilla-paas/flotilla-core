@@ -23,21 +23,22 @@ var (
 )
 
 type Config struct {
-	CookieName         string
-	CookieDomain       string
-	ConsoleCookieName  string
-	ConsoleOrigin      string
-	AllowedOrigins     []string
-	TrustedProxies     []string
-	SetupTokenPath     string
-	SessionIdleTTL     time.Duration
-	SessionAbsoluteTTL time.Duration
-	ConsoleHandoffTTL  time.Duration
-	SetupTokenTTL      time.Duration
-	RateLimitWindow    time.Duration
-	RateLimitMax       int
-	AdminUsername      string
-	Now                func() time.Time
+	CookieName          string
+	CookieDomain        string
+	LegacyCookieDomains []string
+	ConsoleCookieName   string
+	ConsoleOrigin       string
+	AllowedOrigins      []string
+	TrustedProxies      []string
+	SetupTokenPath      string
+	SessionIdleTTL      time.Duration
+	SessionAbsoluteTTL  time.Duration
+	ConsoleHandoffTTL   time.Duration
+	SetupTokenTTL       time.Duration
+	RateLimitWindow     time.Duration
+	RateLimitMax        int
+	AdminUsername       string
+	Now                 func() time.Time
 }
 
 func DefaultConfig() Config {
@@ -300,17 +301,24 @@ func (s *Service) startSession(ctx context.Context, admin *store.Admin) (*LoginR
 		IdleExpiresAt:     now.Add(s.cfg.SessionIdleTTL),
 		AbsoluteExpiresAt: now.Add(s.cfg.SessionAbsoluteTTL),
 	}
-	if err := s.st.CreateSessionIfPasswordUnchanged(ctx, admin.ID, admin.PasswordHash, session); err != nil {
+	handoffRaw, err := randomToken("hnd_")
+	if err != nil {
+		return nil, err
+	}
+	handoff := &store.ConsoleHandoff{
+		ID:        store.ConsoleHandoffID(newID("chf_")),
+		SessionID: session.ID,
+		TokenHash: hashToken(handoffRaw),
+		CreatedAt: now,
+		ExpiresAt: now.Add(s.cfg.ConsoleHandoffTTL),
+	}
+	if err := s.st.CreateSessionWithConsoleHandoffIfPasswordUnchanged(ctx, admin.ID, admin.PasswordHash, session, handoff); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, ErrInvalidCredentials
 		}
 		return nil, err
 	}
-	handoff, err := s.CreateConsoleHandoff(ctx, session)
-	if err != nil {
-		return nil, err
-	}
-	return &LoginResult{Admin: admin, Session: session, Token: raw, CSRFToken: csrf, ConsoleHandoff: handoff}, nil
+	return &LoginResult{Admin: admin, Session: session, Token: raw, CSRFToken: csrf, ConsoleHandoff: handoffRaw}, nil
 }
 
 func (s *Service) CreateConsoleHandoff(ctx context.Context, session *store.Session) (string, error) {

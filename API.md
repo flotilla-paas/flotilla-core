@@ -47,7 +47,7 @@ longer public: unauthenticated requests return `401`, and authenticated calls re
 | Method | Path | Body | Description |
 |---|---|---|---|
 | POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once. → `201` Admin |
-| POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the host-only session cookie and expires any legacy domain-scoped session cookie. → `200` `{admin,session,csrf_token,console_handoff}` |
+| POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the host-only session cookie and expires any legacy domain-scoped session cookies (prior default domain and any configured `FLOTILLA_COOKIE_DOMAIN`). → `200` `{admin,session,csrf_token,console_handoff}` |
 | POST | `/auth/logout` | — | Revoke the current session (if any) and clear the cookie |
 | POST | `/auth/logout-all` | — | Revoke all sessions for the admin |
 | GET | `/auth/session` | — | Current admin plus `csrf_token` for cookie mutations |
@@ -79,8 +79,9 @@ The control plane also serves Console system routes used only on the Console hos
 `flotilla_console_session` cookie (`HttpOnly; Secure; SameSite=Lax`) before redirecting to `/`;
 `GET /auth/console/verify` validates that cookie for nginx `auth_request` (`204` when valid,
 `401` otherwise). The Console cookie is never accepted for `/api/v1` authentication, and both
-cookies are host-only so managed service origin requests receive neither. CORS uses the exact
-origin allowlist from config with credentials enabled.
+cookies are host-only so managed service origin requests receive neither. Consumed/expired
+handoffs and revoked or expired Console sessions are pruned as new auth artifacts are created.
+CORS uses the exact origin allowlist from config with credentials enabled.
 
 ---
 

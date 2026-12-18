@@ -94,6 +94,7 @@ type Store interface {
 
 	CreateSession(ctx context.Context, s *Session) error
 	CreateSessionIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, s *Session) error
+	CreateSessionWithConsoleHandoffIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, s *Session, h *ConsoleHandoff) error
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error)
 	TouchSession(ctx context.Context, s SessionID, lastSeen, idleExpires time.Time) error
 	RevokeSession(ctx context.Context, s SessionID, now time.Time) error

@@ -139,32 +139,83 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, sess *Session) error {
 	return err
 }
 
+func insertSessionTx(ctx context.Context, tx *sql.Tx, sess *Session) error {
+	var revoked any
+	if sess.RevokedAt != nil {
+		revoked = *sess.RevokedAt
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO sessions (id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		sess.ID, sess.AdminID, sess.TokenHash, sess.CSRFToken, sess.CreatedAt, sess.LastSeenAt,
+		sess.IdleExpiresAt, sess.AbsoluteExpiresAt, revoked)
+	return err
+}
+
+func checkAdminPasswordTx(ctx context.Context, tx *sql.Tx, adminID AdminID, passwordHash string) error {
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id=?`, adminID).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if current != passwordHash {
+		return ErrConflict
+	}
+	return nil
+}
+
+func pruneConsoleAuthTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM console_handoffs WHERE used_at IS NOT NULL OR expires_at<=?`, now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		`DELETE FROM console_sessions WHERE revoked_at IS NOT NULL OR session_id IN (
+			SELECT id FROM sessions WHERE revoked_at IS NOT NULL OR idle_expires_at<=? OR absolute_expires_at<=?
+		)`, now, now)
+	return err
+}
+
+func insertConsoleHandoffTx(ctx context.Context, tx *sql.Tx, h *ConsoleHandoff) error {
+	var used any
+	if h.UsedAt != nil {
+		used = *h.UsedAt
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO console_handoffs (id,session_id,token_hash,created_at,expires_at,used_at) VALUES (?,?,?,?,?,?)`,
+		h.ID, h.SessionID, h.TokenHash, h.CreatedAt, h.ExpiresAt, used)
+	return err
+}
+
 func (s *SQLiteStore) CreateSessionIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, sess *Session) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		var current string
-		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id=?`, adminID).Scan(&current); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
+		if err := checkAdminPasswordTx(ctx, tx, adminID, passwordHash); err != nil {
 			return err
 		}
-		if current != passwordHash {
-			return ErrConflict
+		return insertSessionTx(ctx, tx, sess)
+	})
+}
+
+func (s *SQLiteStore) CreateSessionWithConsoleHandoffIfPasswordUnchanged(ctx context.Context, adminID AdminID, passwordHash string, sess *Session, h *ConsoleHandoff) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := checkAdminPasswordTx(ctx, tx, adminID, passwordHash); err != nil {
+			return err
 		}
-		var revoked any
-		if sess.RevokedAt != nil {
-			revoked = *sess.RevokedAt
+		if err := pruneConsoleAuthTx(ctx, tx, sess.CreatedAt); err != nil {
+			return err
 		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO sessions (id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at)
-			 VALUES (?,?,?,?,?,?,?,?,?)`,
-			sess.ID, sess.AdminID, sess.TokenHash, sess.CSRFToken, sess.CreatedAt, sess.LastSeenAt,
-			sess.IdleExpiresAt, sess.AbsoluteExpiresAt, revoked)
-		return err
+		if err := insertSessionTx(ctx, tx, sess); err != nil {
+			return err
+		}
+		return insertConsoleHandoffTx(ctx, tx, h)
 	})
 }
 
 const sessionColumns = `id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at`
+
+const qualifiedSessionColumns = `s.id,s.admin_id,s.token_hash,s.csrf_token,s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,s.revoked_at`
 
 func scanSession(row *sql.Row) (*Session, error) {
 	var sess Session
@@ -206,14 +257,12 @@ func (s *SQLiteStore) RevokeAllSessions(ctx context.Context, adminID AdminID, no
 }
 
 func (s *SQLiteStore) CreateConsoleHandoff(ctx context.Context, h *ConsoleHandoff) error {
-	var used any
-	if h.UsedAt != nil {
-		used = *h.UsedAt
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO console_handoffs (id,session_id,token_hash,created_at,expires_at,used_at) VALUES (?,?,?,?,?,?)`,
-		h.ID, h.SessionID, h.TokenHash, h.CreatedAt, h.ExpiresAt, used)
-	return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := pruneConsoleAuthTx(ctx, tx, h.CreatedAt); err != nil {
+			return err
+		}
+		return insertConsoleHandoffTx(ctx, tx, h)
+	})
 }
 
 func consumeConsoleHandoffTx(ctx context.Context, tx *sql.Tx, tokenHash string, now time.Time) (*Session, error) {
@@ -230,11 +279,18 @@ func consumeConsoleHandoffTx(ctx context.Context, tx *sql.Tx, tokenHash string, 
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return scanSession(tx.QueryRowContext(ctx,
-		`SELECT s.id,s.admin_id,s.token_hash,s.csrf_token,s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,s.revoked_at
+	sess, err := scanSession(tx.QueryRowContext(ctx,
+		`SELECT `+qualifiedSessionColumns+`
 		 FROM console_handoffs h JOIN sessions s ON s.id=h.session_id
 		 WHERE h.token_hash=? AND s.revoked_at IS NULL AND s.idle_expires_at>? AND s.absolute_expires_at>?`,
 		tokenHash, now, now))
+	if err != nil {
+		return nil, err
+	}
+	if err := pruneConsoleAuthTx(ctx, tx, now); err != nil {
+		return nil, err
+	}
+	return sess, nil
 }
 
 func (s *SQLiteStore) ConsumeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time) (*Session, error) {
@@ -275,14 +331,19 @@ func (s *SQLiteStore) ExchangeConsoleHandoff(ctx context.Context, tokenHash stri
 }
 
 func (s *SQLiteStore) CreateConsoleSession(ctx context.Context, cs *ConsoleSession) error {
-	var revoked any
-	if cs.RevokedAt != nil {
-		revoked = *cs.RevokedAt
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO console_sessions (id,session_id,token_hash,created_at,revoked_at) VALUES (?,?,?,?,?)`,
-		cs.ID, cs.SessionID, cs.TokenHash, cs.CreatedAt, revoked)
-	return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := pruneConsoleAuthTx(ctx, tx, cs.CreatedAt); err != nil {
+			return err
+		}
+		var revoked any
+		if cs.RevokedAt != nil {
+			revoked = *cs.RevokedAt
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO console_sessions (id,session_id,token_hash,created_at,revoked_at) VALUES (?,?,?,?,?)`,
+			cs.ID, cs.SessionID, cs.TokenHash, cs.CreatedAt, revoked)
+		return err
+	})
 }
 
 func (s *SQLiteStore) GetConsoleSessionByTokenHash(ctx context.Context, tokenHash string) (*ConsoleSession, *Session, error) {
@@ -290,8 +351,7 @@ func (s *SQLiteStore) GetConsoleSessionByTokenHash(ctx context.Context, tokenHas
 	var sess Session
 	var csRevoked, sessRevoked sql.NullTime
 	err := s.db.QueryRowContext(ctx,
-		`SELECT c.id,c.session_id,c.token_hash,c.created_at,c.revoked_at,
-		        s.id,s.admin_id,s.token_hash,s.csrf_token,s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,s.revoked_at
+		`SELECT c.id,c.session_id,c.token_hash,c.created_at,c.revoked_at,`+qualifiedSessionColumns+`
 		 FROM console_sessions c JOIN sessions s ON s.id=c.session_id
 		 WHERE c.token_hash=?`, tokenHash).
 		Scan(&cs.ID, &cs.SessionID, &cs.TokenHash, &cs.CreatedAt, &csRevoked,
