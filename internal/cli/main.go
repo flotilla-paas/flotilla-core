@@ -121,6 +121,18 @@ func (a *App) Run(args []string) error {
 		return a.runLogs(rest)
 	case "metrics":
 		return a.runMetrics(rest)
+	case "env", "envs":
+		return a.runEnv(rest)
+	case "domains":
+		return a.runDomains(rest)
+	case "attachments":
+		return a.runAttachments(rest)
+	case "tokens":
+		return a.runTokens(rest)
+	case "backups":
+		return a.runBackups(rest)
+	case "webhook":
+		return a.runWebhook(rest)
 	default:
 		return usagef("unknown command %q", command)
 	}
@@ -166,10 +178,16 @@ Commands:
   deploy <service> [--wait]
   scale <service> --replicas N [--wait]
   rollback <service> --release <release> [--wait]
-  destroy <service> --yes [--wait]
+  destroy <service> --yes [--purge-data] [--wait]
   operations list|get|wait|cancel
   logs <service> [--tail N] [--since T] [--filter S] [--follow]
   metrics <service> [--range 5m|1h|24h]
+  env list|set|import|delete <service> [options]
+  domains list|add|remove <service> [options]
+  attachments list|add|remove <service> [options]
+  tokens create|list|revoke [options]
+  backups create|list|get|download|restore|delete [options]
+  webhook show|rotate <service> [--ref branch]
   whoami | status
 
 Global options:

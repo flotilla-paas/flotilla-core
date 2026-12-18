@@ -15,6 +15,8 @@ type RequestID string
 type AdminID string
 type ContainerID string
 type BackupID string
+type DomainID string
+type AttachmentID string
 
 type OperationStatus string
 type OperationKind string
@@ -23,6 +25,7 @@ type TokenScope string
 type ServiceType string
 type SourceType string
 type EngineType string
+type DomainStatus string
 
 const (
 	OperationPending   OperationStatus = "pending"

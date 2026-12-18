@@ -12,6 +12,8 @@ func actionFlagDefs(includeReplicas bool, includeRelease bool) map[string]flagDe
 	defs := map[string]flagDef{
 		"yes":           {Canonical: "yes"},
 		"y":             {Canonical: "yes"},
+		"purge-data":    {Canonical: "purge-data"},
+		"purge":         {Canonical: "purge-data"},
 		"wait":          {Canonical: "wait"},
 		"timeout":       {Canonical: "timeout", TakesValue: true},
 		"poll":          {Canonical: "poll", TakesValue: true},
@@ -206,7 +208,7 @@ func (a *App) runDestroy(args []string) error {
 		return err
 	}
 	if res.help {
-		return a.printHelp("usage: flotilla destroy <service> --yes [--wait]")
+		return a.printHelp("usage: flotilla destroy <service> --yes [--purge-data] [--wait]")
 	}
 	serviceRef, err := requirePositional(res, 0, "service")
 	if err != nil {
@@ -223,7 +225,11 @@ func (a *App) runDestroy(args []string) error {
 		return err
 	}
 	path := "/services/" + pathSegment(serviceRef)
-	raw, err := client.DoJSON(context.Background(), http.MethodDelete, path, nil, map[string]any{}, a.requestOptions())
+	body := map[string]any{}
+	if res.boolValue("purge-data") {
+		body["purge_data"] = true
+	}
+	raw, err := client.DoJSON(context.Background(), http.MethodDelete, path, nil, body, a.requestOptions())
 	if err != nil {
 		return err
 	}
