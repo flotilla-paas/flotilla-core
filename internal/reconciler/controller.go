@@ -550,6 +550,11 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 		unlock()
 		return nil, err
 	}
+	if in.GitRef != nil {
+		if werr := c.SetWebhookRef(ctx, serviceID, sv.GitRef); werr != nil {
+			c.Logf("update webhook ref %s: %v", serviceID, werr)
+		}
+	}
 	if sv.ActiveReleaseID != "" {
 		op, oerr := c.startRestartLocked(ctx, sv)
 		unlock()

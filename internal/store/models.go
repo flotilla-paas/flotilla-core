@@ -293,3 +293,19 @@ type OperationFilter struct {
 	ProjectID     ProjectID
 	Status        lifecycle.OperationStatus
 }
+
+type WebhookConfig struct {
+	ServiceID    ServiceID  `json:"service_id"`
+	Ref          string     `json:"ref"`
+	SecretSealed string     `json:"-"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	RotatedAt    *time.Time `json:"rotated_at,omitempty"`
+}
+
+type WebhookDelivery struct {
+	ServiceID   ServiceID             `json:"service_id"`
+	DedupeKey   string                `json:"dedupe_key"`
+	OperationID lifecycle.OperationID `json:"operation_id"`
+	CreatedAt   time.Time             `json:"created_at"`
+}

@@ -36,6 +36,7 @@ type Server struct {
 	auth           *auth.Service
 	allowedOrigins map[string]struct{}
 	idempotencyMu  sync.Mutex
+	webhookMu      sync.Mutex
 }
 
 type apiErrorBody struct {
@@ -110,6 +111,11 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/services/{id}/metrics", s.metrics)
 	m.HandleFunc("GET /api/v1/services/{id}/logs", s.logs)
 	m.HandleFunc("GET /api/v1/services/{id}/metrics/stream", s.metricsStream)
+
+	m.HandleFunc("GET /api/v1/services/{id}/webhook", s.getWebhook)
+	m.HandleFunc("POST /api/v1/services/{id}/webhook", s.createWebhook)
+	m.HandleFunc("POST /api/v1/services/{id}/webhook/rotate", s.rotateWebhook)
+	m.HandleFunc("POST /api/v1/webhooks/git/{service}", s.gitWebhook)
 
 	m.HandleFunc("GET /api/v1/services/{id}/env", s.listEnv)
 	m.HandleFunc("PUT /api/v1/services/{id}/env", s.setEnv)
@@ -647,7 +653,18 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, sv)
+	cfg, secret, err := s.ctrl.EnsureWebhookConfig(r.Context(), sv.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	wr := newWebhookResponse(sv.ID, cfg)
+	wr.Secret = secret
+	writeJSON(w, http.StatusCreated, struct {
+		*store.Service
+		WebhookSecret string          `json:"webhook_secret,omitempty"`
+		Webhook       webhookResponse `json:"webhook"`
+	}{Service: sv, WebhookSecret: secret, Webhook: wr})
 }
 
 func (s *Server) getService(w http.ResponseWriter, r *http.Request) {

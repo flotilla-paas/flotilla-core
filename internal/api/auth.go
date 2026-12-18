@@ -162,7 +162,7 @@ func publicAPIPath(path string) bool {
 	case "/api/v1/health", "/api/v1/version", "/api/v1/auth/login":
 		return true
 	}
-	return false
+	return strings.HasPrefix(path, "/api/v1/webhooks/git/")
 }
 
 func mutation(method string) bool {

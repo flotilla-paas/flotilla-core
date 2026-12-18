@@ -122,6 +122,7 @@ var migrations = []migration{
 	{version: 4, up: migrateAuthSingleton},
 	{version: 5, up: migrateOperations},
 	{version: 6, up: migrateReleaseSnapshots},
+	{version: 7, up: migrateWebhooks},
 }
 
 func migrate(db *sql.DB) error {
@@ -417,6 +418,28 @@ UPDATE releases SET
   replicas = COALESCE((SELECT CASE WHEN replicas > 0 THEN replicas ELSE 1 END FROM services WHERE services.id = releases.service_id), replicas),
   engine = COALESCE((SELECT engine FROM services WHERE services.id = releases.service_id), engine)
 WHERE EXISTS (SELECT 1 FROM services WHERE services.id = releases.service_id)
+`)
+	return err
+}
+
+func migrateWebhooks(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS webhook_configs (
+  service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL,
+  secret_sealed TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL,
+  rotated_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  dedupe_key TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL,
+  PRIMARY KEY(service_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_operation ON webhook_deliveries(operation_id);
 `)
 	return err
 }

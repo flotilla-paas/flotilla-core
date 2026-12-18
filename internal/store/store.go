@@ -73,6 +73,12 @@ type Store interface {
 	CreateIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error
 	DeleteIdempotencyRecord(ctx context.Context, key IdempotencyKey) error
 
+	CreateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error
+	GetWebhookConfig(ctx context.Context, serviceID ServiceID) (*WebhookConfig, error)
+	UpdateWebhookConfig(ctx context.Context, cfg *WebhookConfig) error
+	GetWebhookDelivery(ctx context.Context, serviceID ServiceID, key string) (*WebhookDelivery, error)
+	CreateWebhookDelivery(ctx context.Context, d *WebhookDelivery) error
+
 	GetAdmin(ctx context.Context) (*Admin, error)
 	CreateAdmin(ctx context.Context, a *Admin) error
 	CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) error
