@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -41,6 +42,9 @@ func main() {
 
 	cfg := config.Default()
 	logf("starting; root=%s listen=%s", cfg.Root, cfg.ListenAddr)
+	if isLoopbackListen(cfg.ListenAddr) && len(cfg.TrustedProxies) == 0 {
+		logf("WARNING: listener %s is loopback with no FLOTILLA_TRUSTED_PROXIES; forwarded headers will be ignored for rate-limit keys", cfg.ListenAddr)
+	}
 
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -128,6 +132,19 @@ func main() {
 	if err := srv.Shutdown(shctx); err != nil {
 		logf("shutdown: %v", err)
 	}
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func makeAuthConfig(cfg config.Config) auth.Config {
