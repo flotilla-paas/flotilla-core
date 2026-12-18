@@ -112,7 +112,11 @@ func (c *Controller) archiveVolumeToTemp(ctx context.Context, dir, pattern strin
 	}
 	info, err := os.Stat(tmpName)
 	if err != nil {
-		return "", 0, fmt.Errorf("stat archive: %w", err)
+		statErr := fmt.Errorf("stat archive: %w", err)
+		if restartErr := restartOnError(); restartErr != nil {
+			return "", 0, errors.Join(statErr, fmt.Errorf("restart service: %w", restartErr))
+		}
+		return "", 0, statErr
 	}
 	cleanup = false
 	return tmpName, info.Size(), nil

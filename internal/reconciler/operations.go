@@ -1522,9 +1522,6 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 				return err
 			}
 		}
-		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
-			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
-		}
 		if deleteVolume {
 			if err := c.be.DeleteVolume(ctx, backend.VolumeSpec{
 				ServiceID: updated.ServiceID,
@@ -1532,6 +1529,9 @@ func (c *Controller) finalizeSucceededLocked(ctx context.Context, sv *store.Serv
 			}); err != nil {
 				return fmt.Errorf("delete destroyed service volume %s: %w", updated.ServiceID, err)
 			}
+		}
+		if err := c.st.DeleteService(ctx, updated.ServiceID); err != nil {
+			return fmt.Errorf("delete destroyed service %s: %w", updated.ServiceID, err)
 		}
 	case lifecycle.OperationRestore:
 	case lifecycle.OperationRollback, lifecycle.OperationConfigChange, lifecycle.OperationRestart:

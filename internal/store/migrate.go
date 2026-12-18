@@ -126,6 +126,7 @@ var migrations = []migration{
 	{version: 8, up: migratePendingWebhookDeploys},
 	{version: 9, up: migrateConsoleSessions},
 	{version: 10, up: migratePersistenceBackups},
+	{version: 11, up: migrateBackupRetention},
 }
 
 func migrate(db *sql.DB) error {
@@ -459,6 +460,27 @@ CREATE TABLE IF NOT EXISTS webhook_pending_deploys (
 CREATE INDEX IF NOT EXISTS idx_webhook_pending_deploys_service ON webhook_pending_deploys(service_id, created_at, operation_id);
 `)
 	return err
+}
+
+func migrateBackupRetention(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE backups RENAME TO backups_legacy_retention`,
+		`CREATE TABLE backups (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL
+)`,
+		`INSERT INTO backups (id,service_id,filename,size_bytes,created_at) SELECT id,service_id,filename,size_bytes,created_at FROM backups_legacy_retention`,
+		`DROP TABLE backups_legacy_retention`,
+		`CREATE INDEX IF NOT EXISTS idx_backups_service ON backups(service_id, created_at DESC, id DESC)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrationEnvironmentID(pid ProjectID) EnvironmentID {

@@ -372,7 +372,7 @@ func TestBackupStopsAndRestartsService(t *testing.T) {
 	}
 }
 
-func TestPurgeDestroyDeletesVolumeAfterServiceRemoval(t *testing.T) {
+func TestPurgeDestroyDeletesVolumeBeforeServiceRemoval(t *testing.T) {
 	ctx := context.Background()
 	ctrl, be := newTestController(t)
 	sv := createDatabaseService(t, ctrl, store.EnginePostgres, "postgres:16", "")
@@ -390,8 +390,8 @@ func TestPurgeDestroyDeletesVolumeAfterServiceRemoval(t *testing.T) {
 	if _, err := ctrl.WaitOperation(context.Background(), op.ID); err != nil {
 		t.Fatalf("wait purge destroy: %v", err)
 	}
-	if !errors.Is(deleteErr, store.ErrNotFound) {
-		t.Fatalf("service at volume deletion error = %v, want not found", deleteErr)
+	if deleteErr != nil {
+		t.Fatalf("service lookup during volume deletion error = %v, want existing service", deleteErr)
 	}
 }
 
@@ -411,8 +411,8 @@ func TestPurgeDestroyVolumeFailureReportsWithoutResurrection(t *testing.T) {
 	if err == nil || final.Status != lifecycle.OperationFailed {
 		t.Fatalf("destroy final=%+v err=%v, want failure", final, err)
 	}
-	if _, gerr := ctrl.Store().GetService(ctx, sv.ID); !errors.Is(gerr, store.ErrNotFound) {
-		t.Fatalf("service after failed volume delete = %v, want not found", gerr)
+	if _, gerr := ctrl.Store().GetService(ctx, sv.ID); gerr != nil {
+		t.Fatalf("service after failed volume delete = %v, want retained service", gerr)
 	}
 }
 
