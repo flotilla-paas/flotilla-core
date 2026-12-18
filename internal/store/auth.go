@@ -1,0 +1,287 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+func (s *SQLiteStore) GetAdmin(ctx context.Context) (*Admin, error) {
+	var a Admin
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id,username,password_hash,created_at,updated_at FROM admins ORDER BY created_at,id LIMIT 1`).
+		Scan(&a.ID, &a.Username, &a.PasswordHash, &a.CreatedAt, &a.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *SQLiteStore) CreateAdmin(ctx context.Context, a *Admin) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
+		a.ID, a.Username, a.PasswordHash, a.CreatedAt, a.UpdatedAt)
+	return wrapConflict(err, "admin already exists")
+}
+
+func (s *SQLiteStore) CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
+		}
+	}()
+	var admins int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&admins); err != nil {
+		return err
+	}
+	if admins > 0 {
+		return fmt.Errorf("%w: setup already completed", ErrConflict)
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE one_time_tokens SET used_at=? WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
+		now, tokenHash, purpose, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
+		a.ID, a.Username, a.PasswordHash, a.CreatedAt, a.UpdatedAt); err != nil {
+		return wrapConflict(err, "admin already exists")
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
+		}
+	}()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE admins SET password_hash=?,updated_at=? WHERE id=?`, passwordHash, now, adminID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE sessions SET revoked_at=? WHERE admin_id=? AND revoked_at IS NULL`, now, adminID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL`, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) ReplaceOneTimeToken(ctx context.Context, t *OneTimeToken) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				err = fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
+		}
+	}()
+	if _, err = tx.ExecContext(ctx,
+		`DELETE FROM one_time_tokens WHERE purpose=? AND used_at IS NULL`, t.Purpose); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO one_time_tokens (id,purpose,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)`,
+		t.ID, t.Purpose, t.TokenHash, t.CreatedAt, t.ExpiresAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) CreateSession(ctx context.Context, sess *Session) error {
+	var revoked any
+	if sess.RevokedAt != nil {
+		revoked = *sess.RevokedAt
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		sess.ID, sess.AdminID, sess.TokenHash, sess.CSRFToken, sess.CreatedAt, sess.LastSeenAt,
+		sess.IdleExpiresAt, sess.AbsoluteExpiresAt, revoked)
+	return err
+}
+
+func (s *SQLiteStore) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error) {
+	var sess Session
+	var revoked sql.NullTime
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id,admin_id,token_hash,csrf_token,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at
+		 FROM sessions WHERE token_hash=?`, tokenHash).
+		Scan(&sess.ID, &sess.AdminID, &sess.TokenHash, &sess.CSRFToken, &sess.CreatedAt, &sess.LastSeenAt,
+			&sess.IdleExpiresAt, &sess.AbsoluteExpiresAt, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if revoked.Valid {
+		t := revoked.Time
+		sess.RevokedAt = &t
+	}
+	return &sess, nil
+}
+
+func (s *SQLiteStore) TouchSession(ctx context.Context, sessionID SessionID, lastSeen, idleExpires time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET last_seen_at=?,idle_expires_at=? WHERE id=? AND revoked_at IS NULL`,
+		lastSeen, idleExpires, sessionID)
+	return err
+}
+
+func (s *SQLiteStore) RevokeSession(ctx context.Context, sessionID SessionID, now time.Time) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, sessionID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) RevokeAllSessions(ctx context.Context, adminID AdminID, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET revoked_at=? WHERE admin_id=? AND revoked_at IS NULL`, now, adminID)
+	return err
+}
+
+func (s *SQLiteStore) CreateAPIToken(ctx context.Context, t *APIToken) error {
+	var expires, revoked any
+	if t.ExpiresAt != nil {
+		expires = *t.ExpiresAt
+	}
+	if t.RevokedAt != nil {
+		revoked = *t.RevokedAt
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO api_tokens (id,name,scope,token_hash,prefix,created_at,expires_at,last_used_at,revoked_at)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.Name, t.Scope, t.TokenHash, t.Prefix, t.CreatedAt, expires, t.LastUsedAt, revoked)
+	return err
+}
+
+func (s *SQLiteStore) ListAPITokens(ctx context.Context) ([]*APIToken, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id,name,scope,token_hash,prefix,created_at,expires_at,last_used_at,revoked_at
+		 FROM api_tokens ORDER BY created_at DESC,id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer closeRows(rows)
+	var out []*APIToken
+	for rows.Next() {
+		t, err := scanAPIToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (*APIToken, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id,name,scope,token_hash,prefix,created_at,expires_at,last_used_at,revoked_at
+		 FROM api_tokens WHERE token_hash=?`, tokenHash)
+	t, err := scanAPIToken(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return t, err
+}
+
+func scanAPIToken(sc interface{ Scan(...any) error }) (*APIToken, error) {
+	var t APIToken
+	var expires, used, revoked sql.NullTime
+	err := sc.Scan(&t.ID, &t.Name, &t.Scope, &t.TokenHash, &t.Prefix, &t.CreatedAt, &expires, &used, &revoked)
+	if err != nil {
+		return nil, err
+	}
+	if expires.Valid {
+		v := expires.Time
+		t.ExpiresAt = &v
+	}
+	if used.Valid {
+		v := used.Time
+		t.LastUsedAt = &v
+	}
+	if revoked.Valid {
+		v := revoked.Time
+		t.RevokedAt = &v
+	}
+	return &t, nil
+}
+
+func (s *SQLiteStore) TouchAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE api_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
+	return err
+}
+
+func (s *SQLiteStore) RevokeAPIToken(ctx context.Context, tokenID APITokenID, now time.Time) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, tokenID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) RevokeAllAPITokens(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL`, now)
+	return err
+}

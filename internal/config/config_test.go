@@ -1,0 +1,54 @@
+package config
+
+import (
+	"reflect"
+	"testing"
+)
+
+func clearAuthEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"FLOTILLA_PUBLIC_DOMAIN",
+		"FLOTILLA_PUBLIC_SUFFIX",
+		"FLOTILLA_COOKIE_DOMAIN",
+		"FLOTILLA_CONSOLE_ORIGIN",
+		"FLOTILLA_CORS_ORIGINS",
+		"FLOTILLA_LOCAL_TEST",
+		"FLOTILLA_LOCAL_TEST_MODE",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestAuthConfigDefaultsFromPublicDomain(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("FLOTILLA_PUBLIC_DOMAIN", "example.com")
+	cfg := Default()
+	if cfg.PublicDomain != "example.com" || cfg.PublicSuffix != "example.com" {
+		t.Fatalf("public domain/suffix = %q/%q", cfg.PublicDomain, cfg.PublicSuffix)
+	}
+	if cfg.CookieDomain != ".example.com" {
+		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
+	}
+	if cfg.ConsoleOrigin != "https://console.example.com" {
+		t.Fatalf("console origin = %q", cfg.ConsoleOrigin)
+	}
+	want := []string{"https://example.com", "https://console.example.com"}
+	if !reflect.DeepEqual(cfg.CORSOrigins, want) {
+		t.Fatalf("cors origins = %v, want %v", cfg.CORSOrigins, want)
+	}
+}
+
+func TestLocalTestModeAndExplicitCORS(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("FLOTILLA_LOCAL_TEST", "true")
+	t.Setenv("FLOTILLA_CORS_ORIGINS", "https://one.test, https://two.test")
+	cfg := Default()
+	if !cfg.LocalTest || cfg.PublicDomain != "flotilla.test" || cfg.PublicSuffix != "flotilla.test" {
+		t.Fatalf("local test config = %+v", cfg)
+	}
+	want := []string{"https://one.test", "https://two.test"}
+	if !reflect.DeepEqual(cfg.CORSOrigins, want) {
+		t.Fatalf("cors origins = %v, want %v", cfg.CORSOrigins, want)
+	}
+}

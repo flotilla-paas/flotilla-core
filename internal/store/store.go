@@ -61,5 +61,25 @@ type Store interface {
 	CreateEvent(ctx context.Context, e *DeployEvent) error
 	ListEventsPage(ctx context.Context, serviceID ServiceID, before time.Time, beforeID EventID, limit int) ([]*DeployEvent, error)
 
+	GetAdmin(ctx context.Context) (*Admin, error)
+	CreateAdmin(ctx context.Context, a *Admin) error
+	CreateAdminWithOneTimeToken(ctx context.Context, a *Admin, tokenHash string, purpose OneTimeTokenPurpose, now time.Time) error
+	SetAdminPasswordAndRevokeAll(ctx context.Context, adminID AdminID, passwordHash string, now time.Time) error
+
+	ReplaceOneTimeToken(ctx context.Context, t *OneTimeToken) error
+
+	CreateSession(ctx context.Context, s *Session) error
+	GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error)
+	TouchSession(ctx context.Context, s SessionID, lastSeen, idleExpires time.Time) error
+	RevokeSession(ctx context.Context, s SessionID, now time.Time) error
+	RevokeAllSessions(ctx context.Context, adminID AdminID, now time.Time) error
+
+	CreateAPIToken(ctx context.Context, t *APIToken) error
+	ListAPITokens(ctx context.Context) ([]*APIToken, error)
+	GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (*APIToken, error)
+	TouchAPIToken(ctx context.Context, t APITokenID, now time.Time) error
+	RevokeAPIToken(ctx context.Context, t APITokenID, now time.Time) error
+	RevokeAllAPITokens(ctx context.Context, now time.Time) error
+
 	Close() error
 }

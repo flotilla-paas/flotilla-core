@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/docker/docker v27.3.1+incompatible
+	golang.org/x/crypto v0.61.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -36,7 +37,7 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	gotest.tools/v3 v3.5.2 // indirect
 	modernc.org/libc v1.80.1 // indirect

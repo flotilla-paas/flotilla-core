@@ -38,7 +38,18 @@ func (stubBackend) Destroy(context.Context, store.ServiceID) error { return nil 
 
 func (stubBackend) RemoveNetwork(context.Context, string) error { return nil }
 
-func newTestAPI(t *testing.T) http.Handler {
+type bearerHandler struct {
+	http.Handler
+	token string
+}
+
+func (h bearerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+h.token)
+	h.Handler.ServeHTTP(w, clone)
+}
+
+func newTestServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "flotilla.db"))
@@ -56,7 +67,21 @@ func newTestAPI(t *testing.T) http.Handler {
 	}
 	ctrl := reconciler.NewController(st, stubBackend{}, nil, sealer, nil, nil, func(string, ...any) {})
 	ctrl.SetPublicSuffix("example.com")
-	return New(ctrl).Handler()
+	srv := New(ctrl)
+	if _, err := srv.Auth().Bootstrap(context.Background(), "admin", "test-password"); err != nil {
+		t.Fatalf("bootstrap admin: %v", err)
+	}
+	_, raw, err := srv.Auth().CreateAPIToken(context.Background(), "test", nil)
+	if err != nil {
+		t.Fatalf("create api token: %v", err)
+	}
+	return srv, raw
+}
+
+func newTestAPI(t *testing.T) http.Handler {
+	t.Helper()
+	srv, token := newTestServer(t)
+	return bearerHandler{Handler: srv.Handler(), token: token}
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body string) (int, map[string]any) {

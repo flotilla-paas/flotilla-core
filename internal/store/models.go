@@ -155,3 +155,62 @@ type DeployEvent struct {
 	Message   string      `json:"message"`
 	CreatedAt time.Time   `json:"created_at"`
 }
+
+type AdminID string
+type SessionID string
+type APITokenID string
+type OneTimeTokenID string
+
+type TokenScope string
+
+const (
+	TokenScopeAdmin TokenScope = "admin"
+)
+
+type OneTimeTokenPurpose string
+
+const (
+	OneTimeTokenSetup OneTimeTokenPurpose = "setup"
+	OneTimeTokenReset OneTimeTokenPurpose = "reset"
+)
+
+type Admin struct {
+	ID           AdminID   `json:"id"`
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type Session struct {
+	ID                SessionID  `json:"id"`
+	AdminID           AdminID    `json:"admin_id"`
+	TokenHash         string     `json:"-"`
+	CSRFToken         string     `json:"-"`
+	CreatedAt         time.Time  `json:"created_at"`
+	LastSeenAt        time.Time  `json:"last_seen_at"`
+	IdleExpiresAt     time.Time  `json:"idle_expires_at"`
+	AbsoluteExpiresAt time.Time  `json:"absolute_expires_at"`
+	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
+}
+
+type APIToken struct {
+	ID         APITokenID `json:"id"`
+	Name       string     `json:"name"`
+	Scope      TokenScope `json:"scope"`
+	TokenHash  string     `json:"-"`
+	Prefix     string     `json:"prefix"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+}
+
+type OneTimeToken struct {
+	ID        OneTimeTokenID      `json:"id"`
+	Purpose   OneTimeTokenPurpose `json:"purpose"`
+	TokenHash string              `json:"-"`
+	CreatedAt time.Time           `json:"created_at"`
+	ExpiresAt time.Time           `json:"expires_at"`
+	UsedAt    *time.Time          `json:"used_at,omitempty"`
+}

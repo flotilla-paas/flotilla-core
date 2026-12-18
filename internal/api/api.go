@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
@@ -29,8 +30,10 @@ const (
 )
 
 type Server struct {
-	ctrl *reconciler.Controller
-	mux  *http.ServeMux
+	ctrl           *reconciler.Controller
+	mux            *http.ServeMux
+	auth           *auth.Service
+	allowedOrigins map[string]struct{}
 }
 
 type apiErrorBody struct {
@@ -44,20 +47,56 @@ type apiErrorEnvelope struct {
 	Request string       `json:"request_id"`
 }
 
-func New(ctrl *reconciler.Controller) *Server {
-	s := &Server{ctrl: ctrl, mux: http.NewServeMux()}
+func New(ctrl *reconciler.Controller, authConfig ...auth.Config) *Server {
+	cfg := auth.DefaultConfig()
+	if len(authConfig) > 0 {
+		cfg = authConfig[0]
+	}
+	origins := make(map[string]struct{}, len(cfg.AllowedOrigins)+1)
+	for _, origin := range cfg.AllowedOrigins {
+		origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+		if origin != "" {
+			origins[origin] = struct{}{}
+		}
+	}
+	if console := strings.TrimRight(strings.TrimSpace(cfg.ConsoleOrigin), "/"); console != "" {
+		origins[console] = struct{}{}
+	}
+	s := &Server{ctrl: ctrl, mux: http.NewServeMux(), auth: auth.New(ctrl.Store(), cfg), allowedOrigins: origins}
 	s.routes()
 	return s
 }
 
+func (s *Server) Auth() *auth.Service {
+	return s.auth
+}
+
 func (s *Server) Handler() http.Handler {
-	return requestIDMiddleware(envelopeMiddleware(logMiddleware(s.mux)))
+	return requestIDMiddleware(s.corsMiddleware(s.authMiddleware(envelopeMiddleware(logMiddleware(s.mux)))))
 }
 
 func (s *Server) routes() {
 	m := s.mux
 	m.HandleFunc("GET /api/v1/health", s.health)
 	m.HandleFunc("GET /api/v1/version", s.version)
+
+	m.HandleFunc("POST /api/v1/setup", s.setup)
+	m.HandleFunc("POST /api/v1/auth/login", s.login)
+	m.HandleFunc("POST /api/v1/auth/logout", s.logout)
+	m.HandleFunc("POST /api/v1/auth/logout-all", s.logoutAll)
+	m.HandleFunc("GET /api/v1/auth/session", s.sessionInfo)
+	m.HandleFunc("POST /api/v1/auth/password", s.changePassword)
+	m.HandleFunc("POST /api/v1/auth/change-password", s.changePassword)
+	m.HandleFunc("POST /api/v1/auth/tokens", s.createToken)
+	m.HandleFunc("GET /api/v1/auth/tokens", s.listTokens)
+	m.HandleFunc("DELETE /api/v1/auth/tokens/{id}", s.revokeToken)
+	m.HandleFunc("POST /api/v1/auth/tokens/{id}/revoke", s.revokeToken)
+	m.HandleFunc("POST /api/v1/tokens", s.createToken)
+	m.HandleFunc("GET /api/v1/tokens", s.listTokens)
+	m.HandleFunc("DELETE /api/v1/tokens/{id}", s.revokeToken)
+
+	m.HandleFunc("GET /login", s.loginPage)
+	m.HandleFunc("POST /login", s.loginForm)
 
 	m.HandleFunc("POST /api/v1/projects", s.createProject)
 	m.HandleFunc("GET /api/v1/projects", s.listProjects)
