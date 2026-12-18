@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flotilla Status</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0b1017; color: #e2e8f0; }
+    main { max-width: 44rem; margin: 0 auto; padding: 4rem 1.5rem; }
+    h1 { color: #5eead4; }
+    .card { border: 1px solid #243244; background: #121a24; border-radius: .5rem; padding: 1rem; }
+    .ok { color: #6ee7b7; } .bad { color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Flotilla Status</h1>
+    <div class="card">
+      <p>Control plane API: <strong id="api-status">checking…</strong></p>
+      <p>Checked from this browser against <code id="api-host"></code>.</p>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var host = window.location.hostname.replace(/^(status\.)?/, "api.");
+      var url = window.location.protocol + "//" + host + "/api/v1/health";
+      document.getElementById("api-host").textContent = host;
+      var out = document.getElementById("api-status");
+      fetch(url, { credentials: "omit" }).then(function (r) {
+        out.textContent = r.ok ? "operational" : "degraded (" + r.status + ")";
+        out.className = r.ok ? "ok" : "bad";
+      }).catch(function () {
+        out.textContent = "unreachable";
+        out.className = "bad";
+      });
+    })();
+  </script>
+</body>
+</html>
