@@ -241,18 +241,24 @@ All callers use the interface, so no reconciler/api changes are needed.
 ## 8. Routing, hostnames, and TLS
 
 - **Default (`FLOTILLA_INGRESS_MODE=generic`)**: managed hostnames are
-  `<sub>.<FLOTILLA_PUBLIC_SUFFIX>`, allocated directly in the intent store with no metadata
-  or external API calls. Route that DNS suffix to the VM yourself. nginx serves the actual
-  public hostname (`server_name <host>`), sets `Host $host`, and sets `X-Forwarded-Proto
-  $scheme`.
+  `<service>.<env>.<project>.<FLOTILLA_PUBLIC_SUFFIX>`, allocated directly in the intent store
+  with no metadata or external API calls. Route that DNS suffix to the VM yourself. nginx
+  serves the actual public hostname (`server_name <host>`), sets `Host $host`, and sets
+  `X-Forwarded-Proto $scheme`.
 - **Explicit platform mode (`FLOTILLA_INGRESS_MODE=platform`)**: uses the Abacus IMDSv2
   metadata and `addPersonalAgentComputerHostname` adapter (`internal/router/ingress.go`) and
   maps public hostnames to `<first-label>.<FLOTILLA_INTERNAL_SUFFIX>` with
   `Host $http_x_original_host` / `X-Forwarded-Proto $http_x_forwarded_proto` for that
   platform's front proxy. Startup logs a warning and falls back to the configured public
   suffix if metadata is unavailable.
-- **TLS boundary**: v0 nginx vhosts listen on HTTP port 80 only. TLS is terminated by an
-  external proxy/load balancer in front of nginx; Flotilla does not manage certificates.
+- **TLS boundary**: v1 nginx vhosts serve built-in exact-hostname TLS. `api.`/`console.` system
+  routes and service domains use ACME HTTP-01 certificates renewed around 30 days before
+  expiry, rendering `/.well-known/acme-challenge/`, an HTTP-to-HTTPS redirect, and the vhost
+  certificate references atomically through the nginx manager. Let's Encrypt production is the
+  default and an explicit directory override selects staging/non-production. ACME account and
+  certificate material live under `$FLOTILLA_ROOT/certs` with restrictive permissions. Local
+  `.test` hostnames use a configured CA-issued certificate/key covering the local hostnames;
+  wildcard/DNS-01 certificates and external-terminator mode are deferred.
 - WebSocket upgrades use the shared `deploy/flotilla-maps.conf` (`$connection_upgrade` map).
 - Vhosts are rendered to `deploy/flotilla-svc-<id>.conf`, validated as a candidate with
   `nginx -t -c` before replacement, atomically replaced, symlinked into
@@ -289,7 +295,7 @@ EID=$(curl -s "${AUTH[@]}" $API/projects/$PID/environments | jq -r '.environment
 SID=$(curl -s "${AUTH[@]}" -XPOST $API/environments/$EID/services -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s "${AUTH[@]}" -XPOST $API/services/$SID/deploy
 H=$(curl -s "${AUTH[@]}" $API/services/$SID/domains | jq -r '.domains[0].hostname')
-curl -s http://$H/     # route $H to nginx; terminate TLS at your edge for HTTPS
+curl -s http://$H/     # route $H to nginx and point DNS at the platform; vhosts redirect to HTTPS
 ```
 
 Also install from scratch with `deploy/install.sh` (idempotent): builds the binary, installs

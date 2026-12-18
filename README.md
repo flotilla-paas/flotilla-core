@@ -9,11 +9,13 @@ mock. Every feature listed under "What works" below is exercised through automat
 the live HTTP API against real Docker containers.
 
 > **Routing and TLS:** the default `generic` ingress mode allocates
-> `<sub>.<FLOTILLA_PUBLIC_SUFFIX>` hostnames that you route yourself and serves the actual
-> public hostname with nginx. The platform-specific Abacus adapter is opt-in with
-> `FLOTILLA_INGRESS_MODE=platform`. v0 nginx vhosts listen on HTTP behind an external TLS
-> terminator; Flotilla does not manage certificates. The architecture contract is in
-> [`docs/ARCHITECTURE-v0.md`](./docs/ARCHITECTURE-v0.md).
+> `<service>.<env>.<project>.<FLOTILLA_PUBLIC_SUFFIX>` hostnames that you route yourself and
+> serves the actual public hostname with nginx. The platform-specific Abacus adapter is opt-in
+> with `FLOTILLA_INGRESS_MODE=platform`. v1 nginx vhosts support built-in exact-hostname ACME
+> HTTP-01 certificates with HTTP-to-HTTPS redirects, plus a local CA certificate mode for
+> `.test` hostnames. Wildcard/DNS-01 certificates and external-terminator mode are deferred.
+> The architecture contract is in [`docs/ARCHITECTURE-v0.md`](./docs/ARCHITECTURE-v0.md) and
+> [`docs/V1-CONTRACT.md`](./docs/V1-CONTRACT.md).
 
 > **New here / continuing development on another machine?** Read
 > **[`DEVELOPMENT.md`](./DEVELOPMENT.md)** — it is the complete build/run/extend guide,
@@ -45,8 +47,8 @@ Flotilla turns a single Linux VM with Docker + nginx into a mini platform-as-a-s
 - Create a **project** (an isolated namespace with its own Docker bridge network).
 - Add a **web service** from either a prebuilt **image** or a **git repo** (Dockerfile build,
   or zero-config **Nixpacks** build for Node/Python/Go/… when there is no Dockerfile).
-- Get an automatic **`*.<your-domain>` URL** within seconds (route it and terminate TLS at
-  your edge proxy; see the ingress note above).
+- Get an automatic **`<service>.<env>.<project>.<your-domain>` URL** within seconds
+  (with built-in exact-hostname ACME TLS or local `.test` CA TLS; see the ingress note above).
 - **Scale** to N replicas, load-balanced across containers by nginx.
 - **Zero-downtime rolling deploys** with a health gate that **auto-aborts to the last-good
   release** if the new one is unhealthy.
@@ -90,8 +92,8 @@ SQLite intent store and encryption key kept under `$FLOTILLA_ROOT/data`
                     │  flotilla_<svc>_<release>_<hash>_<idx>         │
                     └────────────────────────────────────────────────┘
                                               ▲
-             nginx (:80)  ──upstream──────────┘   TLS terminates at the edge;
-             *.<your-domain> vhosts              app sees X-Forwarded-Proto
+             nginx (:80/:443) ──upstream──────┘   Flotilla manages exact-hostname
+             *.<your-domain> vhosts              ACME/local CA TLS and redirects
 ```
 
 - **Intent store** (desired state) is SQLite behind a `store.Store` repository interface, so
@@ -100,8 +102,9 @@ SQLite intent store and encryption key kept under `$FLOTILLA_ROOT/data`
   `backend.Backend` interface — the single seam the future `K3sBackend` plugs into.
 - **DockerBackend** is the v0 implementation: replicas as containers on a per-project bridge
   network; nginx upstream load-balances; rolling deploy with a health gate.
-- **Router** allocates `<sub>.<public-suffix>` subdomains and atomically validates,
-  replaces, and reloads nginx vhosts (restoring the previous config on reload failure).
+- **Router** allocates `<service>.<env>.<project>.<public-suffix>` hostnames, renders system
+  routes (`api.`/`console.`), and atomically validates, replaces, and reloads nginx vhosts
+  (restoring the previous config on reload failure).
 
 See [`DEVELOPMENT.md`](./DEVELOPMENT.md) for the full module map and the exact `Backend`
 interface contract.
@@ -147,7 +150,7 @@ EID=$(curl -s "${AUTH[@]}" $API/projects/$PID/environments | jq -r '.environment
 SID=$(curl -s "${AUTH[@]}" -XPOST $API/environments/$EID/services \
   -d '{"name":"whoami","type":"web","source":"image","image":"traefik/whoami:latest","container_port":80,"health_path":"/","replicas":1}' | jq -r .id)
 curl -s "${AUTH[@]}" -XPOST $API/services/$SID/deploy
-curl -s "${AUTH[@]}" $API/services/$SID/domains        # -> hostname; route it to nginx / your TLS edge
+curl -s "${AUTH[@]}" $API/services/$SID/domains        # -> hostname; route it to nginx and point DNS at the platform
 ```
 
 `deploy/install.sh` renders `deploy/flotillad.service` for the checkout path and the
@@ -163,7 +166,7 @@ Full curl walkthrough (git/Nixpacks build, scale, env, rollback, attach) is in
 | Capability | Status | How it was verified |
 |---|---|---|
 | Project / service / release CRUD | ✅ | REST calls, SQLite persistence |
-| Deploy from prebuilt image | ✅ | `traefik/whoami` live through nginx; TLS at edge |
+| Deploy from prebuilt image | ✅ | `traefik/whoami` live through nginx; built-in TLS |
 | Deploy from git repo — Dockerfile | ✅ | BuildKit path in builder (Dockerfile detected) |
 | Deploy from git repo — **Nixpacks (no Dockerfile)** | ✅ | Node app built via Nixpacks, served through nginx |
 | Auto subdomain + generic nginx routing | ✅ | actual public hostname routed via nginx |
