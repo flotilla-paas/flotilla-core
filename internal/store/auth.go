@@ -282,9 +282,3 @@ func (s *SQLiteStore) RevokeAPIToken(ctx context.Context, tokenID APITokenID, no
 	}
 	return nil
 }
-
-func (s *SQLiteStore) RevokeAllAPITokens(ctx context.Context, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE api_tokens SET revoked_at=? WHERE revoked_at IS NULL`, now)
-	return err
-}

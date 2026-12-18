@@ -80,7 +80,6 @@ type Store interface {
 	GetAPITokenByTokenHash(ctx context.Context, tokenHash string) (*APIToken, error)
 	TouchAPIToken(ctx context.Context, t APITokenID, now time.Time) error
 	RevokeAPIToken(ctx context.Context, t APITokenID, now time.Time) error
-	RevokeAllAPITokens(ctx context.Context, now time.Time) error
 
 	Close() error
 }

@@ -119,6 +119,7 @@ var migrations = []migration{
 	{version: 1, up: migrateInitial},
 	{version: 2, up: migrateEnvironments},
 	{version: 3, up: migrateAuth},
+	{version: 4, up: migrateAuthSingleton},
 }
 
 func migrate(db *sql.DB) error {
@@ -279,7 +280,6 @@ CREATE TABLE IF NOT EXISTS admins (
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_singleton ON admins((1));
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   admin_id TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
@@ -313,6 +313,11 @@ CREATE TABLE IF NOT EXISTS one_time_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_one_time_tokens_hash ON one_time_tokens(token_hash);
 `)
+	return err
+}
+
+func migrateAuthSingleton(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_singleton ON admins((1))`)
 	return err
 }
 

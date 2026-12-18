@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -88,5 +89,43 @@ func TestTouchRevokedSessionAndTokenReturnsNotFound(t *testing.T) {
 	}
 	if err := st.TouchAPIToken(ctx, token.ID, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("touch revoked token error = %v", err)
+	}
+}
+
+func TestAuthSingletonIndexMigratesExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "flotilla.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `DROP INDEX idx_admins_singleton`); err != nil {
+		t.Fatalf("drop index: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=4`); err != nil {
+		t.Fatalf("remove migration version: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("close reopened: %v", err)
+		}
+	}()
+	now := time.Now().UTC()
+	if _, err := st.db.ExecContext(ctx,
+		`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
+		"adm_1", "admin", "hash", now, now); err != nil {
+		t.Fatalf("insert first admin: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx,
+		`INSERT INTO admins (id,username,password_hash,created_at,updated_at) VALUES (?,?,?,?,?)`,
+		"adm_2", "other", "hash", now, now); err == nil {
+		t.Fatal("second admin insert succeeded after singleton index migration")
 	}
 }

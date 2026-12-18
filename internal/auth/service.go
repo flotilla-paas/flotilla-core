@@ -57,10 +57,6 @@ type Principal struct {
 	APIToken *store.APIToken
 }
 
-func (p *Principal) SessionAuthenticated() bool {
-	return p.Session != nil
-}
-
 type LoginResult struct {
 	Admin     *store.Admin
 	Session   *store.Session
@@ -94,7 +90,9 @@ func New(st store.Store, cfg Config) *Service {
 	if cfg.RateLimitMax == 0 {
 		cfg.RateLimitMax = 10
 	}
-	if !cfg.AllowInsecureCookies {
+	if cfg.AllowInsecureCookies {
+		cfg.SecureCookies = false
+	} else {
 		cfg.SecureCookies = true
 	}
 	if cfg.AdminUsername == "" {
@@ -171,20 +169,9 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (*st
 	if password == "" {
 		return nil, ErrValidation
 	}
-	if strings.TrimSpace(username) == "" {
-		username = s.cfg.AdminUsername
-	}
-	hash, err := HashPassword(password)
+	admin, err := s.newAdmin(username, password, s.Now())
 	if err != nil {
 		return nil, err
-	}
-	now := s.Now()
-	admin := &store.Admin{
-		ID:           store.AdminID(newID("adm_")),
-		Username:     strings.TrimSpace(username),
-		PasswordHash: hash,
-		CreatedAt:    now,
-		UpdatedAt:    now,
 	}
 	if err := s.st.CreateAdmin(ctx, admin); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -208,19 +195,9 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 	if !valid {
 		return nil, ErrUnauthenticated
 	}
-	if strings.TrimSpace(username) == "" {
-		username = s.cfg.AdminUsername
-	}
-	hash, err := HashPassword(password)
+	admin, err := s.newAdmin(username, password, now)
 	if err != nil {
 		return nil, err
-	}
-	admin := &store.Admin{
-		ID:           store.AdminID(newID("adm_")),
-		Username:     strings.TrimSpace(username),
-		PasswordHash: hash,
-		CreatedAt:    now,
-		UpdatedAt:    now,
 	}
 	if err := s.st.CreateAdminWithOneTimeToken(ctx, admin, tokenHash, store.OneTimeTokenSetup, now); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -229,6 +206,23 @@ func (s *Service) Setup(ctx context.Context, setupToken, username, password stri
 		return nil, err
 	}
 	return admin, nil
+}
+
+func (s *Service) newAdmin(username, password string, now time.Time) (*store.Admin, error) {
+	if strings.TrimSpace(username) == "" {
+		username = s.cfg.AdminUsername
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return &store.Admin{
+		ID:           store.AdminID(newID("adm_")),
+		Username:     strings.TrimSpace(username),
+		PasswordHash: hash,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}, nil
 }
 
 func (s *Service) Login(ctx context.Context, username, password string) (*LoginResult, error) {
@@ -443,10 +437,6 @@ func (s *Service) ListAPITokens(ctx context.Context) ([]*store.APIToken, error) 
 
 func (s *Service) RevokeAPIToken(ctx context.Context, tokenID store.APITokenID) error {
 	return s.st.RevokeAPIToken(ctx, tokenID, s.Now())
-}
-
-func (s *Service) RevokeAllAPITokens(ctx context.Context) error {
-	return s.st.RevokeAllAPITokens(ctx, s.Now())
 }
 
 func hashToken(raw string) string {

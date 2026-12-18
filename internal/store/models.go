@@ -171,7 +171,6 @@ type OneTimeTokenPurpose string
 
 const (
 	OneTimeTokenSetup OneTimeTokenPurpose = "setup"
-	OneTimeTokenReset OneTimeTokenPurpose = "reset"
 )
 
 type Admin struct {
