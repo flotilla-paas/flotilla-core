@@ -25,7 +25,6 @@ type Config struct {
 	IngressMode    string
 
 	PublicDomain        string
-	CookieDomain        string
 	LegacyCookieDomains []string
 	ConsoleOrigin       string
 	CORSOrigins         []string
@@ -54,8 +53,7 @@ func Default() Config {
 		InternalSuffix:      envOr("FLOTILLA_INTERNAL_SUFFIX", "vm.internal"),
 		IngressMode:         envOr("FLOTILLA_INGRESS_MODE", "generic"),
 		PublicDomain:        publicDomain,
-		CookieDomain:        "",
-		LegacyCookieDomains: legacyCookieDomains(publicDomain),
+		LegacyCookieDomains: NormalizeCookieDomains(publicDomain, os.Getenv("FLOTILLA_COOKIE_DOMAIN")),
 		ConsoleOrigin:       consoleOrigin,
 		CORSOrigins:         envList("FLOTILLA_CORS_ORIGINS", []string{"https://" + publicDomain, consoleOrigin}),
 		TrustedProxies:      envList("FLOTILLA_TRUSTED_PROXIES", nil),
@@ -63,10 +61,10 @@ func Default() Config {
 	}
 }
 
-func legacyCookieDomains(publicDomain string) []string {
+func NormalizeCookieDomains(values ...string) []string {
 	var out []string
 	seen := map[string]struct{}{}
-	for _, raw := range []string{publicDomain, os.Getenv("FLOTILLA_COOKIE_DOMAIN")} {
+	for _, raw := range values {
 		domain := strings.TrimSpace(raw)
 		if domain == "" {
 			continue

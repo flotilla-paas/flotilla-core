@@ -30,9 +30,6 @@ func TestAuthConfigDefaultsFromPublicDomain(t *testing.T) {
 	if cfg.PublicDomain != "example.com" || cfg.PublicSuffix != "example.com" {
 		t.Fatalf("public domain/suffix = %q/%q", cfg.PublicDomain, cfg.PublicSuffix)
 	}
-	if cfg.CookieDomain != "" {
-		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
-	}
 	if !reflect.DeepEqual(cfg.LegacyCookieDomains, []string{".example.com"}) {
 		t.Fatalf("legacy cookie domains = %v", cfg.LegacyCookieDomains)
 	}
@@ -53,9 +50,6 @@ func TestLegacyCookieDomainsIncludeExplicitPriorOverride(t *testing.T) {
 	want := []string{".flotilla.example.com", ".example.com"}
 	if !reflect.DeepEqual(cfg.LegacyCookieDomains, want) {
 		t.Fatalf("legacy cookie domains = %v, want %v", cfg.LegacyCookieDomains, want)
-	}
-	if cfg.CookieDomain != "" {
-		t.Fatalf("cookie domain = %q", cfg.CookieDomain)
 	}
 }
 

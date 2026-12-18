@@ -42,7 +42,7 @@ func newAuthTestServer(t *testing.T, cfg auth.Config) (*Server, *store.SQLiteSto
 
 func authTestConfig() auth.Config {
 	cfg := auth.DefaultConfig()
-	cfg.CookieDomain = ".example.test"
+	cfg.LegacyCookieDomains = []string{".example.test"}
 	cfg.ConsoleOrigin = "https://console.example.test"
 	cfg.AllowedOrigins = []string{"https://example.test", "https://console.example.test"}
 	return cfg
@@ -924,7 +924,6 @@ func TestLegacyDomainSessionCookieIsExpired(t *testing.T) {
 
 func TestAuthRejectionExpiresAllLegacyDomainSessionCookies(t *testing.T) {
 	cfg := authTestConfig()
-	cfg.CookieDomain = ""
 	cfg.LegacyCookieDomains = []string{".example.test", ".legacy.test"}
 	srv, _ := newAuthTestServer(t, cfg)
 	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {

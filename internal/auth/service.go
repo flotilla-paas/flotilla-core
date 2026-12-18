@@ -24,7 +24,6 @@ var (
 
 type Config struct {
 	CookieName          string
-	CookieDomain        string
 	LegacyCookieDomains []string
 	ConsoleCookieName   string
 	ConsoleOrigin       string

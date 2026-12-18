@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
+	"github.com/flotilla-paas/flotilla-core/internal/config"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
 )
 
@@ -343,7 +344,7 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, value string, session *
 
 func (s *Server) clearLegacySessionCookie(w http.ResponseWriter) {
 	cfg := s.auth.Config()
-	for _, domain := range legacyCookieDomains(cfg.CookieDomain, cfg.LegacyCookieDomains) {
+	for _, domain := range config.NormalizeCookieDomains(cfg.LegacyCookieDomains...) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     cfg.CookieName,
 			Value:    "",
@@ -356,26 +357,6 @@ func (s *Server) clearLegacySessionCookie(w http.ResponseWriter) {
 			Expires:  time.Unix(1, 0).UTC(),
 		})
 	}
-}
-
-func legacyCookieDomains(single string, multiple []string) []string {
-	var out []string
-	seen := map[string]struct{}{}
-	all := append([]string{single}, multiple...)
-	for _, raw := range all {
-		domain := strings.TrimSpace(raw)
-		if domain == "" {
-			continue
-		}
-		domain = "." + strings.TrimPrefix(domain, ".")
-		key := strings.ToLower(domain)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, domain)
-	}
-	return out
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
