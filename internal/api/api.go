@@ -64,7 +64,45 @@ func New(ctrl *reconciler.Controller, cfg auth.Config) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return requestIDMiddleware(s.corsMiddleware(s.authMiddleware(envelopeMiddleware(logMiddleware(s.mux)))))
+	return requestIDMiddleware(s.corsMiddleware(s.authMiddleware(s.legacyCookieMiddleware(envelopeMiddleware(logMiddleware(s.mux))))))
+}
+
+type legacyCookieWriter struct {
+	http.ResponseWriter
+	s     *Server
+	wrote bool
+}
+
+func (w *legacyCookieWriter) writeLegacy() {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	w.s.clearLegacySessionCookie(w.ResponseWriter)
+}
+
+func (w *legacyCookieWriter) WriteHeader(code int) {
+	w.writeLegacy()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *legacyCookieWriter) Write(b []byte) (int, error) {
+	w.writeLegacy()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *legacyCookieWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *Server) legacyCookieMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lw := &legacyCookieWriter{ResponseWriter: w, s: s}
+		next.ServeHTTP(lw, r)
+		lw.writeLegacy()
+	})
 }
 
 func (s *Server) routes() {

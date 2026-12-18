@@ -340,22 +340,18 @@ func (s *Service) ExchangeConsoleHandoff(ctx context.Context, token string) (*Co
 		return nil, ErrUnauthenticated
 	}
 	now := s.Now()
-	session, err := s.st.ConsumeConsoleHandoff(ctx, hashToken(token), now)
-	if err != nil {
-		return nil, authLookupError(err)
-	}
 	raw, err := randomToken("flc_")
 	if err != nil {
 		return nil, err
 	}
 	consoleSession := &store.ConsoleSession{
 		ID:        store.ConsoleSessionID(newID("cses_")),
-		SessionID: session.ID,
 		TokenHash: hashToken(raw),
 		CreatedAt: now,
 	}
-	if err := s.st.CreateConsoleSession(ctx, consoleSession); err != nil {
-		return nil, err
+	session, err := s.st.ExchangeConsoleHandoff(ctx, hashToken(token), now, consoleSession)
+	if err != nil {
+		return nil, authLookupError(err)
 	}
 	return &ConsoleLoginResult{Session: session, ConsoleSession: consoleSession, Token: raw}, nil
 }

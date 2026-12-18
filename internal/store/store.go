@@ -100,6 +100,7 @@ type Store interface {
 	RevokeAllSessions(ctx context.Context, adminID AdminID, now time.Time) error
 	CreateConsoleHandoff(ctx context.Context, h *ConsoleHandoff) error
 	ConsumeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time) (*Session, error)
+	ExchangeConsoleHandoff(ctx context.Context, tokenHash string, now time.Time, cs *ConsoleSession) (*Session, error)
 	CreateConsoleSession(ctx context.Context, cs *ConsoleSession) error
 	GetConsoleSessionByTokenHash(ctx context.Context, tokenHash string) (*ConsoleSession, *Session, error)
 

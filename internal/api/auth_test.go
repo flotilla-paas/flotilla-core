@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/auth"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
@@ -680,12 +681,12 @@ func TestSessionCookieScopeIsHostOnly(t *testing.T) {
 	cookies := rec.Result().Cookies()
 	var session *http.Cookie
 	for _, c := range cookies {
-		if c.Name == "flotilla_session" {
+		if c.Name == "flotilla_session" && c.Domain == "" {
 			session = c
 		}
 	}
-	if session == nil || session.Domain != "" {
-		t.Fatalf("session cookie = %+v", session)
+	if session == nil {
+		t.Fatalf("session cookie = %+v", cookies)
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -846,5 +847,101 @@ func TestConsoleHandoffEndpointRequiresCookieCSRFAndSession(t *testing.T) {
 	})
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("bearer handoff status = %d body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestLegacyDomainSessionCookieIsExpired(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	apiURL := mustURL(t, "https://api.example.test/")
+	serviceURL := mustURL(t, "https://app-demo.example.test/")
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+	jar.SetCookies(apiURL, []*http.Cookie{{Name: "flotilla_session", Value: "legacy", Path: "/", Domain: ".example.test", Secure: true, HttpOnly: true}})
+	if got := jar.Cookies(serviceURL); len(got) != 1 {
+		t.Fatalf("legacy service cookies = %+v", got)
+	}
+	healthReq := httptest.NewRequest(http.MethodGet, apiURL.String()+"api/v1/health", nil)
+	healthReq.AddCookie(&http.Cookie{Name: "flotilla_session", Value: "legacy"})
+	healthRec := httptest.NewRecorder()
+	h.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("health status = %d body = %s", healthRec.Code, healthRec.Body.String())
+	}
+	var healthLegacy *http.Cookie
+	for _, c := range healthRec.Result().Cookies() {
+		if c.Name == "flotilla_session" && c.Domain == "example.test" {
+			healthLegacy = c
+		}
+	}
+	if healthLegacy == nil || healthLegacy.MaxAge >= 0 {
+		t.Fatalf("health legacy cookie clear = %+v", healthLegacy)
+	}
+	jar.SetCookies(apiURL, healthRec.Result().Cookies())
+	if got := jar.Cookies(serviceURL); len(got) != 0 {
+		t.Fatalf("service host retained cookies after health: %+v", got)
+	}
+	jar.SetCookies(apiURL, []*http.Cookie{{Name: "flotilla_session", Value: "legacy", Path: "/", Domain: ".example.test", Secure: true, HttpOnly: true}})
+	req := httptest.NewRequest(http.MethodPost, apiURL.String()+"api/v1/auth/login", strings.NewReader(`{"password":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var hostOnly *http.Cookie
+	var legacy *http.Cookie
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name != "flotilla_session" {
+			continue
+		}
+		switch cookie.Domain {
+		case "":
+			hostOnly = cookie
+		case "example.test":
+			legacy = cookie
+		}
+	}
+	if hostOnly == nil || hostOnly.MaxAge <= 0 {
+		t.Fatalf("host-only cookie = %+v", hostOnly)
+	}
+	if legacy == nil || legacy.MaxAge >= 0 || !legacy.Expires.Before(time.Unix(2, 0)) {
+		t.Fatalf("legacy cookie clear = %+v", legacy)
+	}
+	jar.SetCookies(apiURL, rec.Result().Cookies())
+	if got := jar.Cookies(serviceURL); len(got) != 0 {
+		t.Fatalf("service host retained cookies: %+v", got)
+	}
+	if got := jar.Cookies(apiURL); len(got) != 1 || got[0].Value != hostOnly.Value {
+		t.Fatalf("api host cookies = %+v", got)
+	}
+}
+
+func TestLogoutExpiresLegacyDomainSessionCookie(t *testing.T) {
+	srv, _ := newAuthTestServer(t, authTestConfig())
+	h := srv.Handler()
+	if _, err := srv.auth.Bootstrap(context.Background(), "admin", "password123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	cookie, csrf := loginCookie(t, h)
+	rr := requestJSON(t, h, http.MethodPost, "/api/v1/auth/logout", `{}`, map[string]string{
+		"Origin": "https://console.example.test", "X-CSRF-Token": csrf,
+	}, cookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logout status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var legacy *http.Cookie
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == "flotilla_session" && c.Domain == "example.test" {
+			legacy = c
+		}
+	}
+	if legacy == nil || legacy.MaxAge >= 0 {
+		t.Fatalf("legacy logout cookie = %+v", legacy)
 	}
 }

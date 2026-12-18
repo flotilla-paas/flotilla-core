@@ -129,3 +129,46 @@ func TestAuthSingletonIndexMigratesExistingDatabase(t *testing.T) {
 		t.Fatal("second admin insert succeeded after singleton index migration")
 	}
 }
+
+func TestExchangeConsoleHandoffIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	admin := &Admin{ID: "adm_1", Username: "admin", PasswordHash: "hash", CreatedAt: now, UpdatedAt: now}
+	if err := st.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	session := &Session{
+		ID:                "ses_1",
+		AdminID:           admin.ID,
+		TokenHash:         "session-hash",
+		CSRFToken:         "csrf",
+		CreatedAt:         now,
+		LastSeenAt:        now,
+		IdleExpiresAt:     now.Add(time.Hour),
+		AbsoluteExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := st.CreateSession(ctx, session); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	handoff := &ConsoleHandoff{ID: "chf_1", SessionID: session.ID, TokenHash: "handoff-hash", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := st.CreateConsoleHandoff(ctx, handoff); err != nil {
+		t.Fatalf("create handoff: %v", err)
+	}
+	existing := &ConsoleSession{ID: "cses_dup", SessionID: session.ID, TokenHash: "existing-hash", CreatedAt: now}
+	if err := st.CreateConsoleSession(ctx, existing); err != nil {
+		t.Fatalf("create existing console session: %v", err)
+	}
+	dup := &ConsoleSession{ID: "cses_dup", TokenHash: "dup-hash", CreatedAt: now}
+	if _, err := st.ExchangeConsoleHandoff(ctx, "handoff-hash", now, dup); err == nil {
+		t.Fatal("exchange with duplicate console session succeeded")
+	}
+	fresh := &ConsoleSession{ID: "cses_fresh", TokenHash: "fresh-hash", CreatedAt: now}
+	sess, err := st.ExchangeConsoleHandoff(ctx, "handoff-hash", now, fresh)
+	if err != nil || sess.ID != session.ID || fresh.SessionID != session.ID {
+		t.Fatalf("retry exchange = %+v, %+v, %v", sess, fresh, err)
+	}
+	if _, err := st.ExchangeConsoleHandoff(ctx, "handoff-hash", now, &ConsoleSession{ID: "cses_late", TokenHash: "late-hash", CreatedAt: now}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reused handoff error = %v", err)
+	}
+}

@@ -341,13 +341,34 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, value string, session *
 	http.SetCookie(w, s.hostOnlyCookie(cfg.ConsoleCookieName, value, maxAge, expires))
 }
 
+func (s *Server) clearLegacySessionCookie(w http.ResponseWriter) {
+	cfg := s.auth.Config()
+	domain := strings.TrimSpace(cfg.CookieDomain)
+	if domain == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     cfg.CookieName,
+		Value:    "",
+		Path:     "/",
+		Domain:   domain,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0).UTC(),
+	})
+}
+
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	cfg := s.auth.Config()
 	http.SetCookie(w, s.sessionCookie(token, int(cfg.SessionAbsoluteTTL.Seconds()), s.auth.Now().Add(cfg.SessionAbsoluteTTL)))
+	s.clearLegacySessionCookie(w)
 }
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, s.sessionCookie("", -1, time.Unix(1, 0).UTC()))
+	s.clearLegacySessionCookie(w)
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +664,11 @@ func (s *Server) consoleComplete(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	result, err := s.auth.ExchangeConsoleHandoff(r.Context(), strings.TrimSpace(r.URL.Query().Get("token")))
 	if err != nil {
-		http.Error(w, "invalid handoff", http.StatusUnauthorized)
+		if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrInvalidCredentials) {
+			http.Error(w, "invalid handoff", http.StatusUnauthorized)
+			return
+		}
+		s.writeAuthError(w, r, err)
 		return
 	}
 	s.setConsoleCookie(w, result.Token, result.Session)

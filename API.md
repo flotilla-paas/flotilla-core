@@ -47,7 +47,7 @@ longer public: unauthenticated requests return `401`, and authenticated calls re
 | Method | Path | Body | Description |
 |---|---|---|---|
 | POST | `/setup` | `{"token":"…","username":"admin","password":"…"}` | Create the single admin once. → `201` Admin |
-| POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the session cookie. → `200` `{admin,session,csrf_token}` |
+| POST | `/auth/login` | `{"username":"admin","password":"…"}` | Verify password; sets the host-only session cookie and expires any legacy domain-scoped session cookie. → `200` `{admin,session,csrf_token,console_handoff}` |
 | POST | `/auth/logout` | — | Revoke the current session (if any) and clear the cookie |
 | POST | `/auth/logout-all` | — | Revoke all sessions for the admin |
 | GET | `/auth/session` | — | Current admin plus `csrf_token` for cookie mutations |
