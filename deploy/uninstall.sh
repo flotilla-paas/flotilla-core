@@ -42,6 +42,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "$PURGE_STATE" = "1" ]; then
+  case "$STATE_ROOT" in
+    ""|"/"|"."|"..") echo "error: refusing to purge unsafe state root: $STATE_ROOT" >&2; exit 2 ;;
+  esac
+fi
+
 priv() {
   if [ "$(id -u)" -eq 0 ]; then
     "$@"
