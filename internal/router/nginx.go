@@ -18,6 +18,11 @@ type tlsFiles struct {
 	keyFile  string
 }
 
+const (
+	tuningFileName            = "flotilla-http.conf"
+	serverNamesHashBucketSize = 256
+)
+
 type NginxManager struct {
 	deployDir     string
 	confDir       string
@@ -63,7 +68,123 @@ func NewNginxManager(deployDir, confDir, publicSuffix, internalSuffix string, pl
 	if err := n.ensureMap(); err != nil {
 		return nil, err
 	}
+	if err := n.ensureTuning(); err != nil {
+		return nil, err
+	}
 	return n, nil
+}
+
+func (n *NginxManager) ensureTuning() error {
+	file := filepath.Join(n.deployDir, tuningFileName)
+	link := filepath.Join(n.confDir, tuningFileName)
+	if n.hostConfigHasHashBucketSize() {
+		if err := removeIfExists(link); err != nil {
+			return err
+		}
+		return removeIfExists(file)
+	}
+	content := fmt.Sprintf("# Managed by Flotilla. Keep long managed hostnames valid in nginx.\nserver_names_hash_bucket_size %d;\n", serverNamesHashBucketSize)
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		return err
+	}
+	return n.symlink(file, tuningFileName)
+}
+
+func (n *NginxManager) hostConfigHasHashBucketSize() bool {
+	out, err := exec.Command("nginx", "-T").CombinedOutput()
+	if err == nil {
+		return configOutputSetsHashBucket(out)
+	}
+	return scanHostNginxConfigForHashBucketSize()
+}
+
+func configOutputSetsHashBucket(output []byte) bool {
+	skip := false
+	for _, raw := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "# configuration file ") {
+			skip = filepath.Base(strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(line, "# configuration file ")), ":")) == tuningFileName
+			continue
+		}
+		if skip {
+			continue
+		}
+		if lineStartsNginxDirective(line, "server_names_hash_bucket_size") {
+			return true
+		}
+	}
+	return false
+}
+
+func scanHostNginxConfigForHashBucketSize() bool {
+	paths := []string{"/etc/nginx/nginx.conf"}
+	if out, err := exec.Command("nginx", "-V").CombinedOutput(); err == nil {
+		for _, field := range strings.Fields(string(out)) {
+			if strings.HasPrefix(field, "--conf-path=") {
+				confPath := strings.TrimPrefix(field, "--conf-path=")
+				if confPath != "" {
+					paths = append([]string{confPath}, paths...)
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if scanNginxConfigFile(path, seen, map[string]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
+func scanNginxConfigFile(path string, seen map[string]bool, skip map[string]bool) bool {
+	if skip[path] || filepath.Base(path) == tuningFileName || seen[path] {
+		return false
+	}
+	seen[path] = true
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if lineStartsNginxDirective(line, "server_names_hash_bucket_size") {
+			return true
+		}
+		if strings.HasPrefix(line, "include ") {
+			pattern := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "include "), ";"))
+			if pattern == "" {
+				continue
+			}
+			if !filepath.IsAbs(pattern) {
+				pattern = filepath.Join(filepath.Dir(path), pattern)
+			}
+			matches, err := filepath.Glob(pattern)
+			if err != nil {
+				continue
+			}
+			for _, match := range matches {
+				if scanNginxConfigFile(match, seen, skip) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func lineStartsNginxDirective(line, directive string) bool {
+	if !strings.HasPrefix(line, directive) {
+		return false
+	}
+	if len(line) == len(directive) {
+		return true
+	}
+	next := line[len(directive)]
+	return next == ' ' || next == '\t' || next == ';'
 }
 
 func (n *NginxManager) ensureMap() error {
@@ -360,7 +481,7 @@ func (n *NginxManager) validateCandidate(path string) error {
 	defer unlock()
 	wrapper := filepath.Join(n.deployDir, "flotilla-nginx-test.conf")
 	mapFile := filepath.Join(n.deployDir, "flotilla-maps.conf")
-	content := fmt.Sprintf("events {}\nhttp {\n include %q;\n include %q;\n}\n", mapFile, path)
+	content := fmt.Sprintf("events {}\nhttp {\n server_names_hash_bucket_size %d;\n include %q;\n include %q;\n}\n", serverNamesHashBucketSize, mapFile, path)
 	if err := os.WriteFile(wrapper, []byte(content), 0o644); err != nil {
 		return err
 	}

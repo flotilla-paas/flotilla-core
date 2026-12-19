@@ -59,6 +59,13 @@ func writeFakeCommands(t *testing.T, dir string) {
 		t.Fatalf("mkdir bin: %v", err)
 	}
 	nginx := `#!/bin/sh
+if [ "$1" = "-T" ]; then
+  if [ -n "${HOST_HAS_HASH_BUCKET:-}" ]; then
+    echo "# configuration file /etc/nginx/nginx.conf:"
+    echo "server_names_hash_bucket_size 128;"
+  fi
+  exit 0
+fi
 if [ "$1" = "-t" ]; then
   if [ "$2" = "-c" ] && [ -n "${FAIL_NGINX_TEST:-}" ]; then
     echo "candidate failed" >&2
@@ -163,5 +170,70 @@ func TestRemoveServiceRemovesVhost(t *testing.T) {
 	}
 	if err := n.RemoveService("svc_1"); err != nil {
 		t.Fatalf("idempotent remove: %v", err)
+	}
+}
+
+func TestNewNginxManagerAddsConflictSafeHashBucketTuning(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeCommands(t, dir)
+	deploy := filepath.Join(dir, "deploy")
+	conf := filepath.Join(dir, "conf")
+	if _, err := NewNginxManager(deploy, conf, "example.com", "vm.internal", false); err != nil {
+		t.Fatalf("new nginx manager: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(deploy, tuningFileName))
+	if err != nil {
+		t.Fatalf("read tuning file: %v", err)
+	}
+	if !strings.Contains(string(data), "server_names_hash_bucket_size 256;") {
+		t.Fatalf("tuning file missing directive:\n%s", string(data))
+	}
+	if _, err := os.Lstat(filepath.Join(conf, tuningFileName)); err != nil {
+		t.Fatalf("tuning symlink missing: %v", err)
+	}
+	t.Setenv("HOST_HAS_HASH_BUCKET", "1")
+	if _, err := NewNginxManager(deploy, conf, "example.com", "vm.internal", false); err != nil {
+		t.Fatalf("new nginx manager with host directive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(deploy, tuningFileName)); !os.IsNotExist(err) {
+		t.Fatalf("tuning file should be removed when host defines directive: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(conf, tuningFileName)); !os.IsNotExist(err) {
+		t.Fatalf("tuning symlink should be removed when host defines directive: %v", err)
+	}
+}
+
+func TestConfigOutputSetsHashBucketIgnoresManagedFile(t *testing.T) {
+	managed := "# configuration file /etc/nginx/conf.d/flotilla-http.conf:\nserver_names_hash_bucket_size 256;\n# configuration file /etc/nginx/nginx.conf:\nhttp {\n}\n"
+	if configOutputSetsHashBucket([]byte(managed)) {
+		t.Fatal("managed tuning file was treated as host directive")
+	}
+	host := "# configuration file /etc/nginx/nginx.conf:\nhttp {\n server_names_hash_bucket_size 64;\n}\n# configuration file /etc/nginx/conf.d/flotilla-http.conf:\nserver_names_hash_bucket_size 256;\n"
+	if !configOutputSetsHashBucket([]byte(host)) {
+		t.Fatal("host directive was not detected")
+	}
+}
+
+func TestScanNginxConfigDetectsIncludedHashBucketDirective(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "nginx.conf")
+	included := filepath.Join(dir, "conf.d", "tuning.conf")
+	if err := os.MkdirAll(filepath.Dir(included), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(main, []byte("events {}\nhttp {\n include "+filepath.Join(dir, "conf.d", "*.conf")+";\n}\n"), 0o644); err != nil {
+		t.Fatalf("write main: %v", err)
+	}
+	if err := os.WriteFile(included, []byte("server_names_hash_bucket_size 128;\n"), 0o644); err != nil {
+		t.Fatalf("write included: %v", err)
+	}
+	if !scanNginxConfigFile(main, map[string]bool{}, map[string]bool{}) {
+		t.Fatal("included hash bucket directive was not detected")
+	}
+	if err := os.WriteFile(included, []byte("# server_names_hash_bucket_size 128;\n"), 0o644); err != nil {
+		t.Fatalf("rewrite included: %v", err)
+	}
+	if scanNginxConfigFile(main, map[string]bool{}, map[string]bool{}) {
+		t.Fatal("commented hash bucket directive was detected")
 	}
 }

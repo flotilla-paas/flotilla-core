@@ -128,7 +128,6 @@ events { worker_connections 1024; }
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
-    server_names_hash_bucket_size 128;
     access_log /var/log/nginx/access.log;
     client_body_temp_path /var/lib/nginx/tmp/client_body;
     proxy_temp_path /var/lib/nginx/tmp/proxy;
@@ -175,6 +174,9 @@ for _ in $(seq 1 60); do
 done
 if [ "$healthy" != "1" ]; then
   fail "API did not become healthy through nginx"
+fi
+if ! grep -Fq "server_names_hash_bucket_size" "$NGINX_CONF/flotilla-http.conf"; then
+  fail "daemon did not install conflict-safe nginx hash bucket tuning"
 fi
 
 if [ "$(stat -c '%a' "$STATE_ROOT/data/setup-token" 2>/dev/null || true)" != "600" ]; then
