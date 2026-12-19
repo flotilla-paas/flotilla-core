@@ -170,10 +170,13 @@ func TestLegacyV0MigrationCreatesProductionEnvironment(t *testing.T) {
 		args  []any
 	}{
 		{`INSERT INTO projects (id,name,slug,network,created_at) VALUES (?,?,?,?,?)`, []any{"prj_old", "Old", "old", "flotilla-old", now}},
-		{`INSERT INTO services (id,project_id,name,slug,type,source,image,container_port,health_path,replicas,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, []any{"svc_old", "prj_old", "Web", "web", "web", "image", "busybox:latest", 80, "/", 1, now, now}},
-		{`INSERT INTO releases (id,service_id,image,source,status,created_at) VALUES (?,?,?,?,?,?)`, []any{"rel_old", "svc_old", "busybox:latest", "image", "active", now}},
+		{`INSERT INTO services (id,project_id,name,slug,type,source,image,repo_url,git_ref,start_cmd,container_port,health_path,replicas,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, []any{"svc_old", "prj_old", "Web", "web", "web", "image", "busybox:latest", "https://example.com/web.git", "main", "--port=8080", 8080, "/ready", 2, now, now}},
+		{`INSERT INTO services (id,project_id,name,slug,type,source,image,container_port,health_path,replicas,engine,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, []any{"svc_db", "prj_old", "DB", "db", "database", "image", "postgres:16", 5432, "/", 1, "postgres", now, now}},
+		{`INSERT INTO releases (id,service_id,image,source,status,env_snapshot,created_at) VALUES (?,?,?,?,?,?,?)`, []any{"rel_old", "svc_old", "busybox:latest", "image", "active", "sealed-snapshot-value", now}},
+		{`UPDATE services SET desired_release_id=?, active_release_id=? WHERE id=?`, []any{"rel_old", "rel_old", "svc_old"}},
 		{`INSERT INTO env_vars (id,service_id,key,sealed,secret,updated_at) VALUES (?,?,?,?,?,?)`, []any{"env_old", "svc_old", "KEY", "sealed", 1, now}},
 		{`INSERT INTO domains (id,service_id,hostname,managed,created_at) VALUES (?,?,?,?,?)`, []any{"dom_old", "svc_old", "web.example.com", 1, now}},
+		{`INSERT INTO attachments (id,service_id,provider_id,env_key,created_at) VALUES (?,?,?,?,?)`, []any{"att_old", "svc_old", "svc_db", "DATABASE_URL", now}},
 		{`INSERT INTO deploy_events (id,service_id,release_id,kind,status,created_at) VALUES (?,?,?,?,?,?)`, []any{"evt_old", "svc_old", "rel_old", "deploy", "succeeded", now}},
 	}
 	for _, stmt := range stmts {
@@ -203,14 +206,25 @@ func TestLegacyV0MigrationCreatesProductionEnvironment(t *testing.T) {
 	if sv.EnvironmentID != envs[0].ID || sv.ProjectID != "prj_old" {
 		t.Fatalf("migrated service = %+v", sv)
 	}
-	if rel, err := st.GetRelease(ctx, "rel_old"); err != nil || rel.ServiceID != "svc_old" {
-		t.Fatalf("migrated release = %+v err=%v", rel, err)
+	if sv.ContainerPort != 8080 || sv.HealthPath != "/ready" || sv.Replicas != 2 || sv.StartCmd != "--port=8080" || sv.ActiveReleaseID != "rel_old" || sv.DesiredReleaseID != "rel_old" {
+		t.Fatalf("migrated service runtime continuity = %+v", sv)
+	}
+	rel, err := st.GetRelease(ctx, "rel_old")
+	if err != nil {
+		t.Fatalf("get migrated release: %v", err)
+	}
+	if rel.ServiceID != "svc_old" || rel.EnvSnapshot != "sealed-snapshot-value" || rel.ContainerPort != 8080 || rel.HealthPath != "/ready" || rel.Replicas != 2 || rel.StartCmd != "--port=8080" || rel.RepoURL != "https://example.com/web.git" || rel.GitRef != "main" {
+		t.Fatalf("migrated release snapshot = %+v", rel)
 	}
 	if vars, err := st.ListEnvVars(ctx, "svc_old"); err != nil || len(vars) != 1 || vars[0].Key != "KEY" {
 		t.Fatalf("migrated env vars = %+v err=%v", vars, err)
 	}
 	if domains, err := st.ListDomains(ctx, "svc_old"); err != nil || len(domains) != 1 || domains[0].Hostname != "web.example.com" {
 		t.Fatalf("migrated domains = %+v err=%v", domains, err)
+	}
+	atts, err := st.ListAttachments(ctx, "svc_old")
+	if err != nil || len(atts) != 1 || atts[0].ID != "att_old" || atts[0].ProviderID != "svc_db" || atts[0].EnvKey != "DATABASE_URL" {
+		t.Fatalf("migrated attachments = %+v err=%v", atts, err)
 	}
 	if events, err := st.ListEvents(ctx, "svc_old", 10); err != nil || len(events) != 1 || events[0].ID != "evt_old" {
 		t.Fatalf("migrated events = %+v err=%v", events, err)
