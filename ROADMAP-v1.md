@@ -129,6 +129,11 @@ ingress.
 
 Candidates, ordered after v1.0 unless pulled forward:
 
+- **Containerized control-plane launch**: run Flotilla itself as a pinned
+  Docker image/Compose service with a persistent state volume, documented
+  Docker-socket/provider access, router/port placement, and TLS modes. Keep one
+  shared configuration path with the host installer. See
+  [`docs/future/0008-containerized-control-plane-launch.md`](./docs/future/0008-containerized-control-plane-launch.md).
 - **Runbook catalog and recipes**: expand [`docs/RUNBOOKS.md`](./docs/RUNBOOKS.md)
   from catalog into executable harness recipes for baseline setups (website,
   web+DB, git monorepo, staging/production, operator install/upgrade/restore),
@@ -200,6 +205,7 @@ explicit migrations rather than ad hoc changes:
 | Runbook recipes and expected-gap suites | v1.x | Keep runbooks executable through the same harness/API/CLI; do not encode provider-specific networking in baseline recipes |
 | Docker single-VM → K3s fleet backend | v1.x+ | Backend interface + intent model remain the only execution boundary |
 | Deploy-only git remote / embedded git server | v1.x+ discussion | Keep build/deploy pipeline independent of source trigger; no code-host features |
+| Containerized control-plane launch | v1.x candidate | Keep state-root/config paths, system-route rendering, and Docker backend boundaries independent of systemd/host packaging |
 | HA Postgres, object storage, preview environments, autoscaling, billing | v1.x+ | Explicit versioned schema migrations and capability flags |
 
 Scope and acceptance criteria should be refined per milestone before
