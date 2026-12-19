@@ -37,13 +37,13 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 
 - [x] Clean-host install smoke completed:
   `./scripts/test-release-install.sh` (or equivalent staging) with checksums verified (evidence: 2026-12-19, commit `b2988f6`, `./scripts/test-harness.sh release`)
-- [ ] Clean-host systemd VM install/start/restart/upgrade/uninstall completed through the pinned installer URL (tracked in `0026`)
+- [x] Clean-host systemd VM install/start/restart/upgrade/uninstall completed through the staged installer over a pinned Debian 12 cloud image (evidence: 2026-12-19, commit `010acec`, `./scripts/test-harness.sh clean-host`; pinned GitHub installer URL still requires push/tag verification)
 - [ ] `flotillad` and `flotilla` report the tagged version
 - [ ] Linux amd64 and arm64 release archives and `checksums.txt` present
 - [ ] Console OCI image published to GHCR with the release tag and static assets in archive
 - [ ] Pinned installer URL verified: `https://raw.githubusercontent.com/flotilla-paas/flotilla-core/<tag>/deploy/install.sh`
 - [x] Installer refuses missing Docker with clear guidance; no unpinned URL; checksum enforced (evidence: 2026-12-19, commit `b2988f6`, `./scripts/test-harness.sh release` covers missing Docker, tamper rejection, and checksum verification; pinned tag URL reviewed in `deploy/install.sh`)
-- [ ] Upgrade from v0 SQLite database migrates in place and services attach to `production`
+- [x] Upgrade from v0 SQLite database migrates in place and services attach to `production` (evidence: 2026-12-19, commit `010acec`, `scripts/test-clean-host.sh` legacy fixture + `scripts/fixtures/v0-legacy.sql`)
 - [x] No secrets printed to persistent logs/files during install or startup (evidence: 2026-12-19, commit `b2988f6`; installer output check and dogfood daemon-log check)
 - [x] Install, manual install, upgrade, and uninstall docs checked (evidence: 2026-12-19, commit `b2988f6`; `docs/INSTALL.md` updated for `deploy/uninstall.sh`)
 - [ ] `v1.0.0` tagged after clean-host smoke; GitHub release published
