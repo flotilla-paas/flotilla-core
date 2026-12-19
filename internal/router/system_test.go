@@ -32,6 +32,8 @@ func TestRenderSystemVhostsAuthGateAndAPI(t *testing.T) {
 		"proxy_pass http://flotilla_system_api/auth/console/verify;",
 		"proxy_pass http://flotilla_system_console;",
 		"return 444;",
+		"proxy_read_timeout 300s;",
+		"proxy_send_timeout 300s;",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("system vhost missing %q:\n%s", want, out)

@@ -310,6 +310,7 @@ func (n *NginxManager) writeProxyLocation(b *strings.Builder, up, hostname strin
 	}
 	n.writeProxyHeaders(b, hostHeader, protoHeader, true)
 	b.WriteString("        proxy_read_timeout 300s;\n")
+	b.WriteString("        proxy_send_timeout 300s;\n")
 	b.WriteString("    }\n")
 }
 
@@ -382,6 +383,8 @@ func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream s
 			b.WriteString("    listen 80;\n")
 		}
 		fmt.Fprintf(&b, "    server_name %s;\n", apiSN)
+		b.WriteString("    proxy_read_timeout 300s;\n")
+		b.WriteString("    proxy_send_timeout 300s;\n")
 		if port == "80" {
 			n.writeChallengeLocation(&b)
 		}
@@ -405,6 +408,8 @@ func (n *NginxManager) renderSystemVhosts(domain, apiUpstream, consoleUpstream s
 			b.WriteString("    listen 80;\n")
 		}
 		fmt.Fprintf(&b, "    server_name %s;\n", consoleSN)
+		b.WriteString("    proxy_read_timeout 300s;\n")
+		b.WriteString("    proxy_send_timeout 300s;\n")
 		if port == "80" {
 			n.writeChallengeLocation(&b)
 		}

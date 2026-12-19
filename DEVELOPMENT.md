@@ -239,7 +239,7 @@ type Backend interface {
 
 Persistence uses the same seam: `ArchiveVolume`, `RestoreVolume`, and `DeleteVolume` are part
 of `Backend` rather than optional type-asserted extensions. `DockerBackend` backs them with a
-helper container (`alpine:3.20`) mounted on the service's deterministic named volume; restore
+pinned helper container (`alpine:3.20` digest) mounted on the service's deterministic named volume; restore
 clears the volume before extracting the archive. A `K3sBackend` would map these to volume
 snapshot/restore and PVC deletion operations.
 
