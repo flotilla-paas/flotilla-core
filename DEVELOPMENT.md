@@ -32,15 +32,34 @@ curl -fsSL https://nixpacks.com/install.sh | sudo bash
 
 ---
 
-## 2. Build
+## 2. Build and test
+
+The portable test environment runs the same suites locally and in CI, with real
+Docker, real nginx, local TLS, Go, Node, Chromium, shellcheck, and
+golangci-lint inside one container. The host needs only Docker or rootless
+Podman:
+
+```bash
+./scripts/test-harness.sh verify
+./scripts/test-harness.sh console
+./scripts/test-harness.sh integration
+./scripts/test-harness.sh release
+./scripts/test-harness.sh dogfood
+```
+
+See [`docs/TESTING.md`](./docs/TESTING.md) for the suite matrix, environment
+details, and test rules. `./scripts/test-harness.sh shell` opens an interactive
+shell in the same environment.
+
+For direct builds on a machine with the prerequisites already installed:
 
 ```bash
 export PATH=$PATH:/usr/local/go/bin
-cd /path/to/flotilla                        # or wherever you cloned the repo
-go build -o bin/flotillad ./cmd/flotillad    # ~19MB static binary
-./verify.sh                                  # Go/backend/shell gate
-./verify-console.sh                          # npm ci + Console lint/typecheck/tests/build
-./verify-integration.sh                      # Docker-gated integration suite (requires Docker)
+go build -o bin/flotillad ./cmd/flotillad
+go build -o bin/flotilla ./cmd/flotilla
+./verify.sh
+./verify-console.sh
+./verify-integration.sh
 ```
 
 ### Dependency pinning gotchas (IMPORTANT — do not "upgrade" blindly)

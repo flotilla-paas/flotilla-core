@@ -32,8 +32,8 @@ echo "==> building Console static export"
   npm run build
 )
 
-rm -rf "$OUT"
 mkdir -p "$OUT"
+find "$OUT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

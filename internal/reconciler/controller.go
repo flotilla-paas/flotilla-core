@@ -1135,7 +1135,11 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 	}
 	var cmd []string
 	if startCmd != "" && rel.Source == store.SourceImage {
-		cmd = []string{"sh", "-c", startCmd}
+		parsed, err := parseImageStartCmd(startCmd)
+		if err != nil {
+			return backend.Intent{}, fmt.Errorf("%w: start_cmd: %v", ErrValidation, err)
+		}
+		cmd = parsed
 	}
 	engine := rel.Engine
 	if engine == "" {

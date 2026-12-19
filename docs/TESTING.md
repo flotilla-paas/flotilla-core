@@ -1,0 +1,114 @@
+# Flotilla Testing
+
+Flotilla uses one portable test environment for local runs and CI.
+
+1. Every suite must run locally.
+2. Every suite must run remotely.
+3. Local and remote runs use the same launcher and the same execution environment.
+
+The launcher is `./scripts/test-harness.sh`. It builds the environment from
+[`harness/Dockerfile`](../harness/Dockerfile), copies the checked-out repository
+into an ephemeral `/workspace`, and runs the requested suite inside that
+container. The container starts a nested Docker daemon, so backend and
+deployment tests exercise real Docker rather than a network shim.
+
+The host needs only:
+
+- Linux;
+- a usable Docker daemon or rootless Podman (`docker info` or `podman info`);
+- network access for the first environment build and nested image pulls.
+
+The launcher auto-detects Docker first, then Podman. Override it with
+`FLOTILLA_TEST_RUNTIME=docker` or `FLOTILLA_TEST_RUNTIME=podman`. The container
+is privileged because nested Docker needs its own bridge network and container
+namespaces; the image is built from this repository, and only this repository's
+test code runs inside it.
+
+## Running suites
+
+```bash
+./scripts/test-harness.sh verify
+./scripts/test-harness.sh console
+./scripts/test-harness.sh integration
+./scripts/test-harness.sh release
+./scripts/test-harness.sh dogfood
+./scripts/test-harness.sh all
+```
+
+`all` runs `verify`, `console`, `integration`, and `release`. `dogfood` is a
+separate release gate because it starts the full product stack.
+
+Other useful entry points:
+
+```bash
+./scripts/test-harness.sh shell
+./scripts/test-harness.sh -- ./verify.sh
+./scripts/test-harness.sh release-build v1.0.0-rc.1
+```
+
+`release-build <tag>` writes the same Linux amd64/arm64 archives and
+`checksums.txt` into the host `./dist/` directory.
+
+The first local run builds the test environment image and is slower. Later runs
+reuse the cached image; set `FLOTILLA_REBUILD_HARNESS=1` to force a rebuild.
+
+## Suite coverage
+
+| Suite | What it proves | Runs locally | Runs in CI |
+|---|---|---|---|
+| `verify` | Go formatting, vet, unit/component tests, build, golangci-lint, opinion checks, shell syntax and shellcheck | yes | yes |
+| `console` | Locked `npm ci`, Console lint, typecheck, Vitest tests, Next static export | yes | yes |
+| `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge | yes | yes |
+| `release` | Staged release build via the harness, checksum verification, clean-prefix install, idempotent reinstall, tamper rejection, missing-Docker guidance, unit rendering | yes | yes |
+| `dogfood` | Release staging and installation followed by the full product loop with real Docker, real nginx, local TLS, API, CLI, Console, Playwright, webhook, rollback, and cleanup | yes | yes |
+| `release-build` | The exact tagged release artifacts, built in the same environment as tests | yes | release workflow |
+
+### The dogfood suite
+
+`./scripts/test-harness.sh dogfood` replaces the manual happy path in
+[`V1-DOGFOOD.md`](./V1-DOGFOOD.md) with an executable test. It runs entirely
+inside an ephemeral container and touches only container-local `/etc/hosts`,
+`/etc/nginx`, `/var/lib/nginx`, and `/tmp` state.
+
+It performs these checks in order:
+
+- stages a release with `scripts/release-build.sh`;
+- installs it with `deploy/install.sh` into a clean prefix and temporary state root;
+- verifies installed `flotillad` and `flotilla` versions;
+- generates a local CA and an exact-hostname `.test` certificate;
+- starts real nginx and `flotillad`;
+- verifies setup-token permissions (`0600`), completes setup, and removes the token file;
+- logs in with the `flotilla` CLI and runs `flotilla whoami`;
+- creates a project and deploys `traefik/whoami` with a flag-only image `start_cmd`;
+- verifies HTTPS routing, HTTP-to-HTTPS redirect, and the unauthenticated Console gate;
+- verifies write-only env metadata and a config restart Operation;
+- verifies logs SSE, metrics, exact rollback history, and a signed GitHub-style webhook push;
+- runs `console/scripts/browser-smoke.mjs` against the real TLS Console with Chromium;
+- destroys the service and confirms the API row and Docker containers are gone.
+
+The standalone release smoke is kept separate so installer regressions can be
+diagnosed without starting the full stack.
+
+## Test rules
+
+- A bug found during dogfood or a runbook gets a regression test at the lowest
+  layer that can reproduce it. The image `start_cmd` flag override is covered by
+  both a reconciler unit test and the dogfood deployment.
+- Do not put shims for Docker networking, nginx reload, or container health into
+  a correctness gate. Shims are useful for UI exploration, but they hide the
+  environment failures these gates exist to catch.
+- Each test creates unique project/service/network/volume names and temp roots,
+  and cleans up on success and failure.
+- Wait on explicit API/operation state or served HTTP responses with deadlines;
+  nginx reload and container convergence are asynchronous.
+- Missing prerequisites fail the suite; they do not silently skip a gated run.
+- Do not print secrets. Tests generate ephemeral credentials and keep them in
+  `0600` temporary files.
+- Keep CI thin: `.github/workflows/ci.yml` and `.github/workflows/release.yml`
+  call the same launcher and suites used locally.
+
+## Not automated yet
+
+The clean-host systemd VM install, v0 database upgrade fixture, real ACME
+issuance against a local Pebble server, and pinned nested image digests are
+follow-up work tracked in the workflow tickets.

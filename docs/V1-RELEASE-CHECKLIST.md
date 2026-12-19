@@ -5,9 +5,13 @@ gate below is checked.
 
 ## Internal dogfood gate (local `.test`)
 
-- [ ] `./verify.sh` passes (evidence: date, commit, output)
-- [ ] `./verify-console.sh` passes (evidence: date, commit, output)
-- [ ] `./verify-integration.sh` passes on a Docker host (evidence: date, commit, output)
+Run the same launcher locally and remotely (see `docs/TESTING.md`):
+
+- [ ] `./scripts/test-harness.sh verify` passes (evidence: date, commit, output)
+- [ ] `./scripts/test-harness.sh console` passes
+- [ ] `./scripts/test-harness.sh integration` passes
+- [ ] `./scripts/test-harness.sh release` passes
+- [ ] `./scripts/test-harness.sh dogfood` passes
 - [ ] `/etc/hosts` and local CA/mkcert setup completed
 - [ ] Admin bootstrap/setup token delivered securely and setup completed
 - [ ] CLI login with local CA works; `flotilla whoami` succeeds

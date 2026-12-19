@@ -1,0 +1,8 @@
+.git
+console/node_modules
+console/.next
+console/out
+console/tsconfig.tsbuildinfo
+dist
+bin
+*.log

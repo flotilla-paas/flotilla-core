@@ -44,11 +44,21 @@ are loose and not date commitments; details live in
 
 ## Quickstart
 
+Run every suite through the same containerized harness locally and in CI:
+
 ```bash
-./verify.sh             # Go, backend, shell, opinion checks
-./verify-console.sh     # locked npm ci, lint, typecheck, tests, static build
-./verify-integration.sh # Docker-gated integration suite (requires Docker)
+./scripts/test-harness.sh verify       # Go, backend, shell, opinion checks
+./scripts/test-harness.sh console      # locked npm ci, lint, typecheck, tests, static build
+./scripts/test-harness.sh integration  # real Docker integration suite
+./scripts/test-harness.sh release      # release installer smoke
+./scripts/test-harness.sh dogfood      # real Docker + nginx + TLS end-to-end stack
 ```
+
+The harness uses Docker or rootless Podman and the same `harness/Dockerfile`
+environment locally and remotely. See [`docs/TESTING.md`](./docs/TESTING.md).
+The underlying scripts (`./verify.sh`, `./verify-console.sh`,
+`./verify-integration.sh`) remain available for direct use on a machine that
+already has the required tools.
 
 - **API:** [`API.md`](./API.md) — `/api/v1` REST and SSE, auth, operations,
   releases, env, domains, attachments, backups, webhooks, logs, and metrics.

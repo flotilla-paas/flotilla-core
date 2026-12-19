@@ -3,6 +3,19 @@
 This runbook validates the internal dogfood gate using local `.test` hostnames,
 a local CA, and the repository's dogfood assets in `examples/dogfood/`.
 
+## Automated dogfood gate
+
+The reliable, repeatable path is the containerized harness:
+
+```bash
+./scripts/test-harness.sh dogfood
+```
+
+It stages and installs a release, then runs real Docker, nginx, `.test` TLS,
+API, CLI, Console/Playwright, webhook, rollback, env, logs, metrics, and destroy
+cleanup inside an ephemeral container. Use the manual runbook below for
+exploratory checks or for a dedicated VM with nginx bound to ports 80/443.
+
 ## 1. Hosts and local TLS
 
 Add these entries to `/etc/hosts`:

@@ -5,6 +5,8 @@ const apiUrl = (process.env.FLOTILLA_API_URL || "https://api.flotilla.test").rep
 const password = process.env.FLOTILLA_ADMIN_PASSWORD;
 const serviceName = process.env.FLOTILLA_SERVICE_NAME || "demo";
 const insecureLocal = process.env.FLOTILLA_LOCAL_CA_INSECURE === "1";
+const executablePath = process.env.FLOTILLA_CHROMIUM_EXECUTABLE || undefined;
+const noSandbox = process.env.FLOTILLA_CHROMIUM_NO_SANDBOX === "1" || (typeof process.getuid === "function" && process.getuid() === 0);
 
 if (!password) {
   console.error("FLOTILLA_ADMIN_PASSWORD is required");
@@ -15,17 +17,26 @@ function step(name) {
   console.log(`==> ${name}`);
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath } : {}),
+  ...(noSandbox ? { args: ["--no-sandbox"] } : {}),
+});
 const context = await browser.newContext({ ignoreHTTPSErrors: insecureLocal });
 const page = await context.newPage();
+const consoleErrors = [];
+page.on("pageerror", (error) => consoleErrors.push(`pageerror: ${error.message}`));
+page.on("response", (response) => {
+  if (response.status() >= 400) consoleErrors.push(`http ${response.status()}: ${response.url()}`);
+});
 let failed = false;
 
 try {
   step("login through API host and land on Console");
   await page.goto(`${apiUrl}/login`, { waitUntil: "domcontentloaded" });
+  await page.locator('input[name="username"]').fill("admin");
   await page.locator('input[type="password"]').fill(password);
   await Promise.all([
-    page.waitForURL((url) => url.origin === new URL(consoleUrl).origin || url.origin !== new URL(apiUrl).origin, { timeout: 20000 }),
+    page.waitForURL((url) => url.origin === new URL(consoleUrl).origin, { timeout: 20000 }),
     page.locator('button[type="submit"], input[type="submit"]').first().click(),
   ]);
   await page.waitForLoadState("networkidle");
@@ -83,6 +94,10 @@ try {
 } catch (error) {
   failed = true;
   console.error(`browser-smoke: failed: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`browser-smoke: url: ${page.url()}`);
+  const body = await page.locator("body").innerText().catch(() => "");
+  console.error(`browser-smoke: body: ${body.slice(0, 400).replace(/\s+/g, " ")}`);
+  if (consoleErrors.length > 0) console.error(`browser-smoke: errors: ${consoleErrors.slice(0, 8).join("; ")}`);
 } finally {
   await context.close();
   await browser.close();
