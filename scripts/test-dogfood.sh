@@ -192,6 +192,9 @@ fi
 if [ -e "$STATE_ROOT/data/setup-token" ]; then
   fail "setup token file was not removed after setup"
 fi
+if grep -Fq "$SETUP_TOKEN" "$TMP/flotillad.log" || grep -Fq "$ADMIN_PASSWORD" "$TMP/flotillad.log"; then
+  fail "daemon log leaked setup token or admin password"
+fi
 
 step "CLI login and whoami"
 printf '%s\n' "$ADMIN_PASSWORD" | FLOTILLA_CONFIG="$TMP/cli.json" "$BIN/flotilla" auth login --api-url "$API" --ca-file "$CA" --name dogfood-cli >"$TMP/cli-login.out"

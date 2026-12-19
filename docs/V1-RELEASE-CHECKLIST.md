@@ -27,6 +27,10 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 - [x] Backup create/download (0600)/restore/purge-destroy verified (dogfood + `TestDockerVolumePersistenceBackupRestoreAndPurge`)
 - [x] Operation recovery after daemon restart verified (`TestRecoverInterruptedOperationsPreservesCommittedReleaseAndRetryCreatesNew`, `TestOperationAPIRecoveryMarksInterrupted`)
 - [x] Browser smoke script passed (dogfood Playwright against real TLS Console)
+- [x] Real ACME HTTP-01 issuance and failure path verified against local pinned Pebble (`TestPebbleACMEHTTP01Integration`)
+- [x] Legacy v0 schema upgrade fixture verified (`TestLegacyV0MigrationCreatesProductionEnvironment`)
+- [x] Nested test images pinned by digest; backup helper image pinned by digest
+- [x] No setup token or admin password leaked into daemon logs during dogfood
 - [x] `v1.0.0-rc.1` tagged after dogfood gate
 
 ## Self-host release gate (`v1.0.0`)

@@ -116,8 +116,9 @@ Exercise each v1 loop and record evidence in `docs/V1-RELEASE-CHECKLIST.md`:
 
 ## 6. Browser smoke script
 
-`console/scripts/browser-smoke.mjs` is the optional Playwright smoke script
-(not part of CI yet). It reads:
+`console/scripts/browser-smoke.mjs` is the Playwright smoke script. The
+`dogfood` harness suite runs it automatically against the real TLS Console; it
+can also be run manually against a local stack. It reads:
 
 ```
 FLOTILLA_CONSOLE_URL=https://console.flotilla.test
