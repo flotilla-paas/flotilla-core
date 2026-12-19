@@ -28,7 +28,9 @@ echo "==> staging release artifacts"
 PREFIX="$TMP/prefix"
 STATE="$TMP/state"
 UNITS="$TMP/units"
-mkdir -p "$STATE/data"
+NGINX_CONF="$TMP/nginx-conf"
+mkdir -p "$STATE/data" "$NGINX_CONF"
+export FLOTILLA_NGINX_CONF_DIR="$NGINX_CONF"
 SECRET_MARKER="smoke-secret-marker-value"
 printf '%s' "$SECRET_MARKER" > "$STATE/data/setup-token"
 chmod 0600 "$STATE/data/setup-token"
@@ -50,6 +52,10 @@ if [ ! -x "$PREFIX/bin/flotillad" ] || [ ! -x "$PREFIX/bin/flotilla" ]; then
 fi
 if [ ! -f "$PREFIX/share/flotilla/console/index.html" ]; then
   echo "error: installed Console static assets missing" >&2
+  exit 1
+fi
+if [ ! -x "$PREFIX/share/flotilla/deploy/uninstall.sh" ]; then
+  echo "error: installed uninstall script missing" >&2
   exit 1
 fi
 grep -Fq "$VERSION" <<< "$("$PREFIX/bin/flotillad" version)"
@@ -94,6 +100,47 @@ fi
 echo "==> missing Docker guidance"
 if PATH="$TMP/no-docker" ./deploy/install.sh --version "$VERSION" --base-url "file://$OUT" --prefix "$TMP/nodocker-prefix" --root "$STATE" --no-systemd >/dev/null 2>&1; then
   echo "error: installer should fail without Docker" >&2
+  exit 1
+fi
+
+echo "==> uninstall preserves state and removes installed files"
+"$PREFIX/share/flotilla/deploy/uninstall.sh" \
+  --prefix "$PREFIX" \
+  --root "$STATE" \
+  --systemd-dir "$UNITS" \
+  --nginx-conf-dir "$NGINX_CONF" >/dev/null
+if [ -e "$PREFIX/bin/flotillad" ] || [ -e "$PREFIX/bin/flotilla" ] || [ -e "$PREFIX/share/flotilla" ]; then
+  echo "error: uninstall left installed files behind" >&2
+  exit 1
+fi
+if [ -e "$UNITS/flotillad.service" ]; then
+  echo "error: uninstall left systemd unit behind" >&2
+  exit 1
+fi
+if [ -e "$NGINX_CONF/flotilla-maps.conf" ]; then
+  echo "error: uninstall left nginx map behind" >&2
+  exit 1
+fi
+if [ "$(cat "$STATE/data/setup-token")" != "$SECRET_MARKER" ]; then
+  echo "error: uninstall without --purge-state modified or removed state" >&2
+  exit 1
+fi
+
+echo "==> reinstall then uninstall with state purge"
+FLOTILLA_NO_START=1 ./deploy/install.sh \
+  --version "$VERSION" \
+  --base-url "file://$OUT" \
+  --prefix "$PREFIX" \
+  --root "$STATE" \
+  --systemd-dir "$UNITS" >/dev/null
+"$PREFIX/share/flotilla/deploy/uninstall.sh" \
+  --prefix "$PREFIX" \
+  --root "$STATE" \
+  --systemd-dir "$UNITS" \
+  --nginx-conf-dir "$NGINX_CONF" \
+  --purge-state >/dev/null
+if [ -e "$STATE" ]; then
+  echo "error: uninstall --purge-state left state root behind" >&2
   exit 1
 fi
 

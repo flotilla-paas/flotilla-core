@@ -158,7 +158,7 @@ interface contract.
 
 Install a pinned release (requires Docker Engine already installed; see
 [`docs/INSTALL.md`](./docs/INSTALL.md) for manual install, upgrade, v0->v1
-migration, and uninstall):
+migration, and the installed `deploy/uninstall.sh`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh | sh

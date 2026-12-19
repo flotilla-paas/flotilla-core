@@ -101,24 +101,36 @@ curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.1/
 
 ## Uninstall
 
+The installed uninstaller is available at
+`/usr/local/share/flotilla/deploy/uninstall.sh` (and in every release
+archive under `deploy/`). It stops and removes the systemd unit, removes the
+Flotilla nginx drop-ins, binaries, Console assets, and deploy files, and
+reloads nginx when the remaining config still validates. State is retained by
+default:
+
 ```bash
-sudo systemctl disable --now flotillad
-sudo rm -f /etc/systemd/system/flotillad.service
-sudo systemctl daemon-reload
-sudo rm -rf /usr/local/share/flotilla
-sudo rm -f /usr/local/bin/flotillad /usr/local/bin/flotilla
-# Review state and secrets before deleting; this is irreversible:
-# sudo rm -rf /var/lib/flotilla
+sudo /usr/local/share/flotilla/deploy/uninstall.sh
 ```
 
-Remove your nginx vhosts and container networks/volumes manually if you no
-longer want the deployed services.
+Add `--purge-state` only when you intend to delete the database, encryption
+key, certificates, setup token, and backups:
+
+```bash
+sudo /usr/local/share/flotilla/deploy/uninstall.sh --purge-state
+```
+
+Use `--prefix`, `--root`, `--systemd-dir`, and `--nginx-conf-dir` for custom
+paths. Deployed service containers, volumes, and networks are not removed by
+the uninstaller; clean those up with Docker after reviewing them.
 
 ## Clean-host release smoke
 
 `./scripts/test-release-install.sh` stages release archives from the local
 source tree, verifies checksums, runs the installer into a clean prefix, checks
-binary versions and systemd template rendering, rejects tampered archives, and
-confirms missing-Docker guidance and that existing setup-token values are never
-printed or modified. Docker does not need to be running for this smoke test; it
-provides a stub `docker` binary to exercise the installer check.
+binary versions and systemd template rendering, rejects tampered archives,
+confirms missing-Docker guidance, verifies the uninstaller preserves state by
+default, and verifies `--purge-state` removes it. It also confirms that existing
+setup-token values are never printed or modified. Docker does not need to be
+running for this smoke test; it provides a stub `docker` binary to exercise the
+installer check. The real systemd VM lifecycle remains a separate clean-host
+gate.

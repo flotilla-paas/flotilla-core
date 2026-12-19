@@ -139,7 +139,7 @@ echo "==> checksum verified"
 
 mkdir -p "$TMPDIR/extract"
 tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR/extract"
-for required in flotillad flotilla deploy/flotillad.service deploy/flotilla-maps.conf console/index.html; do
+for required in flotillad flotilla deploy/flotillad.service deploy/flotilla-maps.conf deploy/uninstall.sh console/index.html; do
   if [ ! -e "$TMPDIR/extract/$required" ]; then
     echo "error: release archive is missing $required" >&2
     exit 1
@@ -283,3 +283,4 @@ echo "  1. Configure TLS/nginx for api.<domain> and console.<domain>."
 echo "  2. Start flotillad. On first start the admin setup token is written to $STATE_ROOT/data/setup-token (mode 0600)."
 echo "  3. Complete setup via POST /api/v1/setup using the token, then log in with: $PREFIX/bin/flotilla auth login --api-url https://api.<domain>"
 echo "  4. Never share the setup token or admin password in logs or chat."
+echo "  5. Uninstall with: $PREFIX/share/flotilla/deploy/uninstall.sh (state is retained unless --purge-state)."

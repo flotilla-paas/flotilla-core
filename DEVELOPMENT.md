@@ -89,7 +89,7 @@ The installer downloads checksum-verified archives for Linux amd64/arm64, instal
 `flotillad`, `flotilla`, and Console/deploy assets, and renders
 `deploy/flotillad.service` into `/etc/systemd/system/flotillad.service`. See
 [`docs/INSTALL.md`](./docs/INSTALL.md) for manual install, upgrades, v0->v1 migration,
-uninstall, and the clean-host release smoke test (`./scripts/test-release-install.sh`).
+uninstall via `deploy/uninstall.sh`, and the clean-host release smoke test (`./scripts/test-release-install.sh`).
 For local development, run `go run ./cmd/flotillad` or build `bin/flotillad` directly.
 
 - Runs as **root** — legitimately required: it manages Docker, writes nginx vhosts into
