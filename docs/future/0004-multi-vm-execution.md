@@ -26,6 +26,34 @@ over mTLS, drives local Docker, and reports capacity and health. Services are
 placed on machines explicitly at first, while Service remains the primary unit
 of thought in the Console, CLI, and API.
 
+## Node registry, enrollment, and access information
+
+Multi-VM needs an explicit machine record; v1.0 deliberately has no node
+registry or fleet screen because there is only one host.
+
+- A node is created by a one-time join token and an explicit join command
+  (`flotilla join --control-plane ... --token ...`), not by scanning the
+  network. Enrollment must support token expiry, single use, revocation, node
+  decommission/drain, re-enrollment, and rotation of node credentials.
+- The outbound mTLS agent reports non-secret machine facts: hostname/addresses,
+  OS/architecture, container runtime versions, resource capacity, labels,
+  agent version, last seen, and health. The control plane owns the node record;
+  machine-specific facts stay out of portable service intent.
+- `flotilla nodes` and an advanced/system Console view list nodes, status,
+  labels, placement, agent version, and offered services. Nodes are not the
+  primary navigation or default vocabulary; Service remains the unit of
+  thought.
+- Node detail includes a copyable join/upgrade command. An operator may record
+  a non-secret connection hint (`user@host[:port]`) separate from the agent's
+  reported addresses; the Console renders a copyable `ssh` command and CLI
+  `flotilla ssh <node>` can execute the local SSH client with that hint.
+  Flotilla must not store SSH private keys, proxy sessions, or require a
+  browser terminal. Break-glass remains direct SSH or the provider console;
+  audited privileged access can be delegated to an external bastion such as
+  BastionOS.
+- A true node web/serial console (LISH-style) is explicitly not part of this
+  milestone. Provider console links are at most a deep link convenience.
+
 ## Narrow candidate / scope boundary
 
 - Single control plane VM with SQLite; no HA control plane or consensus layer.
@@ -33,6 +61,9 @@ of thought in the Console, CLI, and API.
 - Agent owns local container reconciliation using the existing Backend seam.
 - Explicit placement first: assign a service to a machine; all replicas remain
   on that machine initially.
+- Node registry, enrollment/revocation, machine facts, node listing, and
+  copyable connection hints are required for this milestone; v1.0 keeps the
+  single-host surface free of fake node controls.
 - Persistent volumes stay local to the owning machine. Backups remain local
   and manual; restore can target the same or an explicitly chosen machine.
 - No live migration or automatic rescheduling of stateful workloads.
@@ -44,8 +75,9 @@ of thought in the Console, CLI, and API.
   product dependency.
 - Single-VM remains the default deployment mode and must not gain mandatory
   machine/agent concepts.
-- Console/CLI expose placement as an advanced capability without turning
-  machines or fleet health into the primary navigation or default vocabulary.
+- Console/CLI expose placement and nodes as an advanced capability without
+  turning machines or fleet health into the primary navigation or default
+  vocabulary. No browser terminal or stored SSH keys.
 
 ## What this should not become
 
@@ -59,6 +91,12 @@ later backend option behind the same execution seam.
 
 - Agent protocol over mTLS vs remote Docker API: security, reconnection, and
   operation ownership after agent/control-plane crashes.
+- Node enrollment lifecycle: token expiry/revocation, node drain/decommission,
+  re-enrollment, agent upgrade, and how node facts/connection hints are
+  reported versus operator-supplied.
+- Connection hint safety: where hints are stored, which users can see them,
+  multiple address candidates/NAT paths, and how CLI/Console make clear that
+  SSH credentials stay with the operator/provider, not Flotilla.
 - Ingress model: shared edge gateway with private connectivity vs per-worker
   ingress and DNS; how ACME HTTP-01 challenges route to the right machine.
 - Secret distribution to agents and ensuring plaintext secrets are not persisted

@@ -30,10 +30,13 @@ attachments inject connection values between services in the same environment.
 
 v1.0 has no cross-host overlay or mesh network, no NAT traversal or subnet
 routers, no edge-device agents, no private-only service routes, no raw TCP/UDP
-or host-network ingress, and no route between environments. Machine/network
-addresses are not part of persisted intent. The future provider-abstracted
-network model and the v1.0 boundary are documented in
-[`future/0006-environment-overlay-network.md`](./future/0006-environment-overlay-network.md).
+or host-network ingress, no node/fleet registry or enrollment flow, and no
+route between environments. Machine/network addresses are not part of
+persisted intent. The future provider-abstracted network model and the v1.0
+boundary are documented in
+[`future/0006-environment-overlay-network.md`](./future/0006-environment-overlay-network.md);
+node enrollment, inventory, and copyable access hints are part of
+[`future/0004-multi-vm-execution.md`](./future/0004-multi-vm-execution.md).
 
 ## Operations and lifecycle
 

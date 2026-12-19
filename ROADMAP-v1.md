@@ -141,11 +141,19 @@ Candidates, ordered after v1.0 unless pulled forward:
   external overlay integration. Start with external overlay support; do not
   build a CNI/service mesh or per-container agents. See
   [`docs/future/0006-environment-overlay-network.md`](./docs/future/0006-environment-overlay-network.md).
+- **Node ingress and firewall policy boundary**: clarify that cloud perimeter
+  firewalls, host firewall/node ingress profiles, overlay packet filtering, and
+  privileged-access audit are separate layers. Start with preflight checks and
+  recommended node rules; consider an optional node ingress/bootstrap profile
+  at install/join. See
+  [`docs/future/0007-node-ingress-and-firewall-policy.md`](./docs/future/0007-node-ingress-and-firewall-policy.md).
 - **Multi-VM execution (tentative v1.1)**: single control plane plus
   outbound-connecting worker agents driving local Docker on registered VMs;
   explicit placement first, single-VM remains the default; no HA control plane,
-  live stateful migration, or overlay networking. First personal deployment
-  target is a Proxmox host plus a few VMs. See
+  live stateful migration, or overlay networking. Includes node enrollment,
+  node listing/inventory, and copyable non-secret connection hints/`flotilla
+  ssh <node>` convenience; no stored SSH keys or browser terminal. First
+  personal deployment target is a Proxmox host plus a few VMs. See
   [`docs/future/0004-multi-vm-execution.md`](./docs/future/0004-multi-vm-execution.md).
   `K3sBackend` remains a later backend option behind the same seam.
 - **Subsystem-by-subsystem statechart refactors (post-v1.1)**: extend the v1.0
@@ -187,6 +195,8 @@ explicit migrations rather than ad hoc changes:
 | Additional service types (worker/cron/static/function) | v1.x | Service type enum and backend intent boundaries kept extensible |
 | Multi-VM agents and placement | v1.1 (tentative) | Keep machine-specific IDs out of intent; backend seam owns placement/execution; single-VM default |
 | External overlay / environment networking | v1.x+ | Keep environment network boundary, service naming, and host/gateway seams independent of any chosen mesh provider |
+| Node registry, connection hints, and node listing | v1.1 | Opaque node IDs and non-secret connection hints separate from agent facts; no SSH keys/web terminal; keep single-host UI free of fake node controls |
+| Node ingress/firewall profile | v1.x+ | Keep host-firewall backends/narrow ingress profile separate from overlay ACLs and provider firewalls; preflight/drift reporting first |
 | Runbook recipes and expected-gap suites | v1.x | Keep runbooks executable through the same harness/API/CLI; do not encode provider-specific networking in baseline recipes |
 | Docker single-VM → K3s fleet backend | v1.x+ | Backend interface + intent model remain the only execution boundary |
 | Deploy-only git remote / embedded git server | v1.x+ discussion | Keep build/deploy pipeline independent of source trigger; no code-host features |

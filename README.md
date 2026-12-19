@@ -74,6 +74,8 @@ already has the required tools.
   operator runbook catalog, with v1.0 fit and gap labels.
 - **Future network model:** [`docs/future/0006-environment-overlay-network.md`](./docs/future/0006-environment-overlay-network.md)
   — overlay/mesh/edge networking planning note.
+- **Node ingress/firewall boundary:** [`docs/future/0007-node-ingress-and-firewall-policy.md`](./docs/future/0007-node-ingress-and-firewall-policy.md)
+  — optional node ingress profile and firewall-layer ownership note.
 - **Release notes:** [`docs/release-notes-v1.0.0.md`](./docs/release-notes-v1.0.0.md).
 
 ---

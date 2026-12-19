@@ -72,6 +72,14 @@ backup and restore, failed operation recovery, and destroy/cleanup.
   payment-provider webhooks into the API service. Valuable for inbound HTTP
   webhooks, TLS, DNS, and external service env vars; keep card data with the
   payment provider. Email/fulfillment work exposes the worker gap.
+- **Authentik external/internal access split** — Authentik with a public
+  support forum (`support.example.com`) for a `customers` group and an
+  internal Git service (`git.example.com`) for an `engineers` group; apps use
+  native OIDC. Use `support.example.com`, not `/support`, unless the app itself
+  routes the path. Exposes the Authentik worker/background-service gap,
+  internal-only hostname exposure, and the separation between application
+  identity/RBAC and Flotilla operator RBAC. Flotilla does not implement the
+  IdP.
 - **Game company** — split into two runbooks:
   - **Game control plane**: website, docs, accounts API, leaderboards,
     matchmaking HTTP API, and PostgreSQL. Fits v1.0.
@@ -124,6 +132,20 @@ executable suites where possible:
 - Destroy with retained backup archives
 - Uninstall/cleanup and reinstall
 - Local `.test` CA/DNS and exact-hostname certificate setup
+- Audited privileged access (optional external companion): deploy BastionOS
+  beside Flotilla for SSH/database/Proxmox/web-admin sessions, session
+  recording, and chained audit; keep Authentik for app identity, Flotilla for
+  service lifecycle, and provider console/direct SSH as break-glass. Verify
+  license/source availability and edition gating (SIEM export/OIDC/SAML, HA,
+  multi-organization) before depending on it. Do not embed BastionOS in
+  Flotilla or merge OpenBao with Flotilla env secrets.
+- Multi-VM node enrollment and access hints (v1.1+): register a box with a
+  one-time join command/outbound mTLS agent, list nodes, and show a copyable
+  `ssh` command from an operator-provided non-secret connection hint. No web
+  terminal, no stored SSH keys, and no fake node registry in single-host
+  v1.0. Break-glass remains provider console/direct SSH.
+- Do not build a Flotilla LISH/serial console or browser web terminal; use
+  provider/web admin consoles or an audited external bastion.
 
 ## Recommended order
 
@@ -132,12 +154,14 @@ executable suites where possible:
 3. Git monorepo + signed push deploy
 4. Staging/production twin
 5. Expanded PaaS dogfood
-6. Operator install/upgrade/restore runbooks
-7. Forum and edge sensor ingestion (expected-gap evidence)
-8. Game control plane, then game serial-server boundary
-9. Home private cloud and camera/telemetry gateway
-10. Vercel-style preview platform
-11. Media/YouTube clone as a future design document
+6. Operator install/upgrade/restore runbooks; audited admin access runbook
+7. Authentik external/internal access split (expected-gap evidence)
+8. Forum and edge sensor ingestion (expected-gap evidence)
+9. Game control plane, then game serial-server boundary
+10. Home private cloud and camera/telemetry gateway
+11. Vercel-style preview platform
+12. Multi-VM node join/inventory/access hints after v1.1
+13. Media/YouTube clone as a future design document
 
 ## Capability gaps surfaced by the catalog
 
@@ -149,6 +173,9 @@ executable suites where possible:
 | Workers, cron, and one-off jobs/migrations | Worker-backed app, forum, e-commerce, media clone | Additional service types in `ROADMAP-v1.md` |
 | Non-HTTP protocols, host networking, devices, raw ports | Game serial server, cameras, home automation | `docs/future/0006-environment-overlay-network.md` |
 | Private-only services, subnet gateways, NAT traversal, edge agents | Home cloud, camera gateway, edge sensors, hybrid lab | `docs/future/0006-environment-overlay-network.md` |
+| Node enrollment/inventory and copyable box access hints | Multi-VM node join, operator access, hybrid lab | `docs/future/0004-multi-vm-execution.md` |
+| Node ingress/bootstrap profile and firewall-layer ownership | Home/private ingress, multi-VM join, good firewall hygiene | `docs/future/0007-node-ingress-and-firewall-policy.md` |
+| Application SSO/RBAC and privileged-access session audit | Authentik split, BastionOS operator runbook, agency/PaaS | External products; keep separate from Flotilla operator RBAC |
 | Cross-host Docker networking and overlay mesh | Multi-VM, edge, game, home | `docs/future/0004-multi-vm-execution.md`, `0006` |
 | Local DNS/local CA ergonomics for many private hostnames | Home cloud, camera gateway, local dogfood | Future local/private ingress work |
 | HA control plane/databases, streaming cache/CDN, autoscaling | Media/YouTube clone, high-availability B2B | v1.x+ non-goals |
@@ -162,3 +189,4 @@ executable suites where possible:
 - [`future/0002-portable-fleet-state.md`](./future/0002-portable-fleet-state.md)
 - [`future/0004-multi-vm-execution.md`](./future/0004-multi-vm-execution.md)
 - [`future/0006-environment-overlay-network.md`](./future/0006-environment-overlay-network.md)
+- [`future/0007-node-ingress-and-firewall-policy.md`](./future/0007-node-ingress-and-firewall-policy.md)

@@ -104,6 +104,32 @@ model around global IPv6.
 - **Mesh HA is not control-plane HA.** Multi-VM and portable fleet state need
   their own HA/backup story.
 
+## Firewall and access layering
+
+Do not collapse system standup, network packet filtering, host hardening, and
+system administration into one Flotilla feature. The layers are distinct:
+
+- **Cloud/provider perimeter firewall** — outside the machine; provider-owned.
+  Flotilla may eventually report/validate drift, but it cannot be the sole
+  source of truth for provider edge rules.
+- **Host firewall / node ingress profile** — required public ports (for
+  example 80/443), SSH/admin source allowlists, and Docker-aware rule handling
+  applied at install/join with dry-run, diff, and auto-revert. Optional narrow
+  host management is proposed in
+  [`0007-node-ingress-and-firewall-policy.md`](./0007-node-ingress-and-firewall-policy.md).
+- **Overlay/network packet filtering** — east-west ACLs, project/environment
+  isolation, and service-to-service policy. The overlay provider enforces
+  packet filtering; Flotilla expresses membership and reachability intent.
+- **Application/system access identity** — who may use a web app or log into a
+  host. Authentik/app OIDC covers application auth; BastionOS or the provider
+  console covers privileged access and session audit. Flotilla operator RBAC
+  is a separate concern.
+
+Flotilla should own only the node/service intent it can enforce portably, emit
+preflight/recommended rules, and make the boundary visible. It should not
+pretend to replace cloud firewalls, overlay ACLs, OpenBao, or privileged-access
+recording.
+
 ## Staged path
 
 1. **v1.0 — document the boundary.** Single-host per-environment Docker
@@ -144,6 +170,9 @@ model around global IPv6.
   the overlay is a separate daemon or part of the node agent.
 - Testability: real nested WireGuard/TUN, NAT simulation, subnet-router
   fixtures, and edge-device simulators without shimming correctness gates.
+- Firewall ownership boundary: which required ports and admin allowlists
+  belong in the node ingress profile versus provider firewall or overlay ACL,
+  and how Flotilla reports drift without lockout risk (see `0007`).
 
 ## What this should not become
 
