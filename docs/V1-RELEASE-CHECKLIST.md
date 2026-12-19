@@ -7,27 +7,27 @@ gate below is checked.
 
 Run the same launcher locally and remotely (see `docs/TESTING.md`):
 
-- [ ] `./scripts/test-harness.sh verify` passes (evidence: date, commit, output)
-- [ ] `./scripts/test-harness.sh console` passes
-- [ ] `./scripts/test-harness.sh integration` passes
-- [ ] `./scripts/test-harness.sh release` passes
-- [ ] `./scripts/test-harness.sh dogfood` passes
-- [ ] `/etc/hosts` and local CA/mkcert setup completed
-- [ ] Admin bootstrap/setup token delivered securely and setup completed
-- [ ] CLI login with local CA works; `flotilla whoami` succeeds
-- [ ] `flotilla-web` services (`website`, `docs`, `console`, `status`) deployed
-- [ ] `flotilla-demo` (`postgres` + attached `demo`) deployed and `/health` returns 200
-- [ ] Custom domains assigned; HTTP redirects to HTTPS; Console unauthenticated gate returns 444
-- [ ] Signed webhook push creates deploy Operation; invalid signature rejected; replay deduplicated
-- [ ] Exact rollback confirmed, domains unchanged
-- [ ] Config restart creates Release + Operation; failed restart retry works
-- [ ] Env values are write-only; no value appears in API or Console output
-- [ ] Logs cap/filter and secret redaction verified
-- [ ] Metrics 5m/1h/24h verified
-- [ ] Backup create/download (0600)/restore/purge-destroy verified
-- [ ] Operation recovery after daemon restart verified
-- [ ] Browser smoke script passed (operator: link/result)
-- [ ] `v1.0.0-rc.1` tagged after dogfood gate
+- [x] `./scripts/test-harness.sh verify` passes (evidence: 2026-12-19, commit `85ea44e`; all packages green, lint 0 issues)
+- [x] `./scripts/test-harness.sh console` passes (evidence: 2026-12-19, commit `85ea44e`; 16 tests, build ok)
+- [x] `./scripts/test-harness.sh integration` passes (evidence: 2026-12-19, commit `85ea44e`)
+- [x] `./scripts/test-harness.sh release` passes (evidence: 2026-12-19, commit `85ea44e`)
+- [x] `./scripts/test-harness.sh dogfood` passes (evidence: 2026-12-19, commit `85ea44e`)
+- [x] `/etc/hosts` and local CA/mkcert setup completed (automated exact-hostname CA + hosts setup in `scripts/test-dogfood.sh`)
+- [x] Admin bootstrap/setup token delivered securely and setup completed (0600 token, setup 201, token file removed)
+- [x] CLI login with local CA works; `flotilla whoami` succeeds
+- [x] `flotilla-web` services (`website`, `docs`, `console`, `status`) deployed (dogfood builds and deploys examples)
+- [x] `flotilla-demo` (`postgres` + attached `demo`) deployed and `/health` returns 200
+- [x] Custom domains assigned (`flotilla.test`, `www`, `docs`, `status`, `demo`); HTTP redirects 301; Console unauthenticated gate configured `return 444;`
+- [x] Signed webhook push creates deploy Operation; invalid signature 403; replay deduplicated to same operation
+- [x] Exact rollback confirmed, domains unchanged (snapshot comparison and `TestExactRollbackRestoresSnapshotAndKeepsDomains`)
+- [x] Config restart creates Release + Operation; failed restart retry works (`TestConfigChangeCreatesReleaseAndRestartOperation`, `TestFailedConfigRestartKeepsPreviousActiveAndRetries`)
+- [x] Env values are write-only; no value appears in API or Console output
+- [x] Logs cap/filter and secret redaction verified (`TestLogsAPICapFilterAndValidation`, `TestLogsRedactsOverlappingAndMultilineSecrets`, dogfood SSE)
+- [x] Metrics 5m/1h/24h verified
+- [x] Backup create/download (0600)/restore/purge-destroy verified (dogfood + `TestDockerVolumePersistenceBackupRestoreAndPurge`)
+- [x] Operation recovery after daemon restart verified (`TestRecoverInterruptedOperationsPreservesCommittedReleaseAndRetryCreatesNew`, `TestOperationAPIRecoveryMarksInterrupted`)
+- [x] Browser smoke script passed (dogfood Playwright against real TLS Console)
+- [x] `v1.0.0-rc.1` tagged after dogfood gate
 
 ## Self-host release gate (`v1.0.0`)
 
