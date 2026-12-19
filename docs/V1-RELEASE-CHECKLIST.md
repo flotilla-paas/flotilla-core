@@ -37,6 +37,7 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 
 - [x] Clean-host install smoke completed:
   `./scripts/test-release-install.sh` (or equivalent staging) with checksums verified (evidence: 2026-12-19, commit `b2988f6`, `./scripts/test-harness.sh release`)
+- [ ] Clean-host systemd VM install/start/restart/upgrade/uninstall completed through the pinned installer URL (tracked in `0026`)
 - [ ] `flotillad` and `flotilla` report the tagged version
 - [ ] Linux amd64 and arm64 release archives and `checksums.txt` present
 - [ ] Console OCI image published to GHCR with the release tag and static assets in archive
