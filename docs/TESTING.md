@@ -60,7 +60,7 @@ reuse the cached image; set `FLOTILLA_REBUILD_HARNESS=1` to force a rebuild.
 | `console` | Locked `npm ci`, Console lint, typecheck, Vitest tests, Next static export | yes | yes |
 | `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge | yes | yes |
 | `release` | Staged release build via the harness, checksum verification, clean-prefix install, idempotent reinstall, tamper rejection, missing-Docker guidance, unit rendering | yes | yes |
-| `dogfood` | Release staging and installation followed by the full product loop with real Docker, real nginx, local TLS, API, CLI, Console, Playwright, webhook, rollback, and cleanup | yes | yes |
+| `dogfood` | Release staging/install and the full product loop with real Docker/nginx/TLS, API, CLI, Console/Playwright, webhook rejection/replay, rollback/domain invariance, actual `flotilla-web` and `flotilla-demo` stacks, custom-domain verification, backup/restore/purge, and cleanup | yes | yes |
 | `release-build` | The exact tagged release artifacts, built in the same environment as tests | yes | release workflow |
 
 ### The dogfood suite
@@ -80,11 +80,14 @@ It performs these checks in order:
 - verifies setup-token permissions (`0600`), completes setup, and removes the token file;
 - logs in with the `flotilla` CLI and runs `flotilla whoami`;
 - creates a project and deploys `traefik/whoami` with a flag-only image `start_cmd`;
-- verifies HTTPS routing, HTTP-to-HTTPS redirect, and the unauthenticated Console gate;
+- verifies HTTPS routing, HTTP-to-HTTPS redirect, and the unauthenticated Console gate (`444` rule configured);
 - verifies write-only env metadata and a config restart Operation;
-- verifies logs SSE, metrics, exact rollback history, and a signed GitHub-style webhook push;
+- verifies logs SSE, `5m`/`1h`/`24h` metrics, exact rollback history with domains unchanged, and a signed GitHub-style webhook push plus rejected invalid signature and deduplicated replay;
 - runs `console/scripts/browser-smoke.mjs` against the real TLS Console with Chromium;
-- destroys the service and confirms the API row and Docker containers are gone.
+- builds and deploys the real `flotilla-web` stack (website/docs/console/status) and `flotilla-demo` stack (PostgreSQL + attached demo);
+- assigns and verifies custom domains (`flotilla.test`, `www`, `docs`, `status`, `demo`) with HTTPS routes and HTTP redirect;
+- creates, downloads, and restores a PostgreSQL backup, verifies `0600` archive permissions, and purge-destroys the database while retaining the archive;
+- destroys all services and confirms API rows and Docker containers are gone.
 
 The standalone release smoke is kept separate so installer regressions can be
 diagnosed without starting the full stack.

@@ -12,9 +12,13 @@ The reliable, repeatable path is the containerized harness:
 ```
 
 It stages and installs a release, then runs real Docker, nginx, `.test` TLS,
-API, CLI, Console/Playwright, webhook, rollback, env, logs, metrics, and destroy
-cleanup inside an ephemeral container. Use the manual runbook below for
-exploratory checks or for a dedicated VM with nginx bound to ports 80/443.
+API, CLI, Console/Playwright, signed webhook, invalid/replayed webhook,
+rollback/domain invariance, env restart, logs, metrics ranges, custom-domain
+DNS verification, the actual `flotilla-web` (website/docs/console/status) and
+`flotilla-demo` (PostgreSQL + attached demo) stacks, backup download/restore
+and purge-destroy, and cleanup inside an ephemeral container. Use the manual
+runbook below for exploratory checks or for a dedicated VM with nginx bound to
+ports 80/443.
 
 ## 1. Hosts and local TLS
 

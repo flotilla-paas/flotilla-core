@@ -48,6 +48,10 @@ HOST="flotilla.test"
 API="https://api.${HOST}"
 CONSOLE="https://console.${HOST}"
 SERVICE_HOST="whoami.production.dogfood.${HOST}"
+SITE_HOST="${HOST}"
+DOCS_HOST="docs.${HOST}"
+STATUS_HOST="status.${HOST}"
+DEMO_HOST="demo.${HOST}"
 CA="$TMP/certs/ca.crt"
 CERT="$TMP/certs/fullchain.pem"
 KEY="$TMP/certs/privkey.pem"
@@ -95,13 +99,24 @@ DNS.2=www.${HOST}
 DNS.3=api.${HOST}
 DNS.4=console.${HOST}
 DNS.5=${SERVICE_HOST}
+DNS.6=${SITE_HOST}
+DNS.7=www.${HOST}
+DNS.8=${DOCS_HOST}
+DNS.9=${STATUS_HOST}
+DNS.10=${DEMO_HOST}
+DNS.11=website.production.flotilla-web.${HOST}
+DNS.12=docs.production.flotilla-web.${HOST}
+DNS.13=status.production.flotilla-web.${HOST}
+DNS.14=console.production.flotilla-web.${HOST}
+DNS.15=postgres.production.flotilla-demo.${HOST}
+DNS.16=demo.production.flotilla-demo.${HOST}
 SAN
 openssl req -newkey rsa:2048 -nodes -keyout "$KEY" -out "$TMP/certs/server.csr" -config "$TMP/certs/san.cnf" >/dev/null 2>&1
 openssl x509 -req -in "$TMP/certs/server.csr" -CA "$CA" -CAkey "$TMP/certs/ca.key" -CAcreateserial -out "$CERT" -days 2 -extensions req_ext -extfile "$TMP/certs/san.cnf" >/dev/null 2>&1
 
 step "configure hosts and real nginx"
 cat >> /etc/hosts <<HOSTS
-127.0.0.1 ${HOST} www.${HOST} api.${HOST} console.${HOST} ${SERVICE_HOST}
+127.0.0.1 ${HOST} www.${HOST} api.${HOST} console.${HOST} ${SERVICE_HOST} ${DOCS_HOST} ${STATUS_HOST} ${DEMO_HOST}
 HOSTS
 rm -rf "${NGINX_CONF:?}"/*
 mkdir -p "$NGINX_CONF" /var/log/nginx /var/run /var/lib/nginx/tmp/client_body /var/lib/nginx/tmp/proxy /var/lib/nginx/tmp/fastcgi /var/lib/nginx/tmp/uwsgi /var/lib/nginx/tmp/scgi
@@ -113,6 +128,7 @@ events { worker_connections 1024; }
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
+    server_names_hash_bucket_size 128;
     access_log /var/log/nginx/access.log;
     client_body_temp_path /var/lib/nginx/tmp/client_body;
     proxy_temp_path /var/lib/nginx/tmp/proxy;
@@ -135,6 +151,7 @@ export FLOTILLA_PUBLIC_DOMAIN="$HOST"
 export FLOTILLA_CONSOLE_ORIGIN="$CONSOLE"
 export FLOTILLA_CORS_ORIGINS="https://${HOST},https://www.${HOST},${CONSOLE}"
 export FLOTILLA_LOCAL_TEST=1
+export FLOTILLA_PUBLIC_ADDRESS="127.0.0.1"
 export FLOTILLA_LOCAL_TLS_CERT="$CERT"
 export FLOTILLA_LOCAL_TLS_KEY="$KEY"
 export FLOTILLA_NGINX_CONF_DIR="$NGINX_CONF"
@@ -207,6 +224,38 @@ wait_op() {
   return 1
 }
 
+create_service() {
+  local env_id="$1" body="$2"
+  api POST "/environments/$env_id/services" "$body" | jq -r '.id'
+}
+
+deploy_service() {
+  local sid="$1" op
+  op="$(api POST "/services/$sid/deploy" '{}' | jq -r '.operation_id')"
+  wait_op "$op" 180 >/dev/null || return 1
+}
+
+add_verified_domain() {
+  local sid="$1" host="$2" domain domain_id
+  domain="$(api POST "/services/$sid/domains" "$(jq -n --arg host "$host" '{hostname:$host}')")"
+  domain_id="$(printf '%s' "$domain" | jq -r '.id')"
+  api POST "/services/$sid/domains/$domain_id/verify" '{}' >/dev/null
+  printf '%s\n' "$domain_id"
+}
+
+wait_https_body() {
+  local url="$1" needle="$2" out="$TMP/https-body.out" code=""
+  for _ in $(seq 1 30); do
+    code="$(curl -sS --cacert "$CA" -o "$out" -w '%{http_code}' "$url" 2>/dev/null || true)"
+    if [ "$code" = "200" ] && grep -Fqi -- "$needle" "$out"; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "wait_https_body failed for $url: HTTP $code" >&2
+  return 1
+}
+
 step "create project, service, and deploy whoami with flag-only start_cmd"
 PROJECT="$(api POST /projects '{"name":"Dogfood"}')"
 PROJECT_ID="$(printf '%s' "$PROJECT" | jq -r '.id')"
@@ -258,12 +307,14 @@ done
 [ "$REDIRECT_OK" = "1" ] || fail "HTTP route did not redirect (got $REDIRECT_CODE)"
 CONSOLE_GATE="$(curl -s --cacert "$CA" -o /dev/null -w '%{http_code}' "$CONSOLE/" || true)"
 [ "$CONSOLE_GATE" != "200" ] || fail "console gate allowed unauthenticated access"
+grep -Rq 'return 444;' "$NGINX_CONF" || fail "console gate is not configured to return 444"
 
 step "verify write-only env and restart operation"
 ENV_RESP="$(api PUT "/services/$SERVICE_ID/env" '{"key":"GREETING","value":"dogfood-secret-value","secret":true,"restart":true}')"
 ENV_OP="$(printf '%s' "$ENV_RESP" | jq -r '.operation_id // empty')"
 if [ -n "$ENV_OP" ]; then
-  wait_op "$ENV_OP" 120 >/dev/null || fail "env restart operation failed"
+  ENV_FINAL="$(wait_op "$ENV_OP" 120)" || fail "env restart operation failed"
+  printf '%s' "$ENV_FINAL" | jq -e '.kind == "restart" and .status == "succeeded"' >/dev/null || fail "env change did not create a successful restart operation"
 fi
 ENV_LIST="$(api GET "/services/$SERVICE_ID/env")"
 if grep -q 'dogfood-secret-value' <<<"$ENV_LIST"; then
@@ -274,12 +325,17 @@ printf '%s' "$ENV_LIST" | jq -e '.env[] | select(.key == "GREETING" and .secret 
 step "verify logs, metrics, and exact rollback"
 LOGS="$(curl -fsS --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/api/v1/services/$SERVICE_ID/logs?follow=false&tail=10")"
 grep -q '^event:' <<<"$LOGS" || fail "logs did not return SSE events"
-METRICS="$(curl -fsS --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/api/v1/services/$SERVICE_ID/metrics?range=5m")"
-[ -n "$METRICS" ] || fail "metrics response was empty"
+for metric_range in 5m 1h 24h; do
+  METRICS="$(curl -fsS --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/api/v1/services/$SERVICE_ID/metrics?range=$metric_range")"
+  [ -n "$METRICS" ] || fail "metrics $metric_range response was empty"
+done
+DOMAINS_BEFORE="$(api GET "/services/$SERVICE_ID/domains" | jq -S '.domains | map({id,hostname,managed,status})')"
 ROLLBACK="$(api POST "/services/$SERVICE_ID/rollback" "$(jq -n --arg id "$FIRST_RELEASE" '{release_id:$id}')")"
 ROLLBACK_OP="$(printf '%s' "$ROLLBACK" | jq -r '.operation_id')"
 ROLLBACK_FINAL="$(wait_op "$ROLLBACK_OP" 120)" || fail "rollback failed"
 [ "$(printf '%s' "$ROLLBACK_FINAL" | jq -r '.status')" = "succeeded" ] || fail "rollback did not succeed"
+DOMAINS_AFTER="$(api GET "/services/$SERVICE_ID/domains" | jq -S '.domains | map({id,hostname,managed,status})')"
+[ "$DOMAINS_BEFORE" = "$DOMAINS_AFTER" ] || fail "rollback changed service domains"
 api GET "/services/$SERVICE_ID/releases" | jq -e --arg id "$FIRST_RELEASE" '.releases[] | select(.rollback_of == $id)' >/dev/null || fail "rollback release history missing"
 
 step "verify signed webhook push"
@@ -289,6 +345,14 @@ WEBHOOK_SECRET="$(printf '%s' "$ROTATE" | jq -r '.secret')"
 WEBHOOK_BODY='{"ref":"refs/heads/main","after":"1111111111111111111111111111111111111111"}'
 SIGNATURE="$(printf '%s' "$WEBHOOK_BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $2}')"
 DELIVERY="dogfood-$(openssl rand -hex 8)"
+BAD_STATUS="$(curl -sS --cacert "$CA" -o /dev/null -w '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Hub-Signature-256: sha256=0000000000000000000000000000000000000000000000000000000000000000' \
+  -H 'X-GitHub-Event: push' \
+  -H "X-GitHub-Delivery: $DELIVERY" \
+  -d "$WEBHOOK_BODY" \
+  "$API/api/v1/webhooks/git/$SERVICE_ID")"
+[ "$BAD_STATUS" = "403" ] || fail "invalid webhook signature returned HTTP $BAD_STATUS"
 WEBHOOK_STATUS="$(curl -sS --cacert "$CA" -o "$TMP/webhook.json" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -H "X-Hub-Signature-256: sha256=$SIGNATURE" \
@@ -298,6 +362,16 @@ WEBHOOK_STATUS="$(curl -sS --cacert "$CA" -o "$TMP/webhook.json" -w '%{http_code
   "$API/api/v1/webhooks/git/$SERVICE_ID")"
 [ "$WEBHOOK_STATUS" = "202" ] || fail "signed webhook returned HTTP $WEBHOOK_STATUS"
 WEBHOOK_OP="$(jq -r '.operation_id // empty' "$TMP/webhook.json")"
+REPLAY_STATUS="$(curl -sS --cacert "$CA" -o "$TMP/webhook-replay.json" -w '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "X-Hub-Signature-256: sha256=$SIGNATURE" \
+  -H 'X-GitHub-Event: push' \
+  -H "X-GitHub-Delivery: $DELIVERY" \
+  -d "$WEBHOOK_BODY" \
+  "$API/api/v1/webhooks/git/$SERVICE_ID")"
+[ "$REPLAY_STATUS" = "202" ] || fail "webhook replay returned HTTP $REPLAY_STATUS"
+REPLAY_OP="$(jq -r '.operation_id // empty' "$TMP/webhook-replay.json")"
+[ "$REPLAY_OP" = "$WEBHOOK_OP" ] || fail "webhook replay returned a different operation"
 if [ -n "$WEBHOOK_OP" ]; then
   wait_op "$WEBHOOK_OP" 120 >/dev/null || fail "webhook deploy failed"
 fi
@@ -315,14 +389,89 @@ step "run browser smoke against real TLS Console"
   node scripts/browser-smoke.mjs
 )
 
-step "destroy service and verify cleanup"
-DESTROY="$(api DELETE "/services/$SERVICE_ID")"
-DESTROY_OP="$(printf '%s' "$DESTROY" | jq -r '.operation_id // empty')"
-if [ -n "$DESTROY_OP" ]; then
-  wait_op "$DESTROY_OP" 120 >/dev/null || fail "destroy operation failed"
-fi
+step "build and deploy the dogfood web and demo stacks"
+docker build -q -t flotilla-dogfood-website:latest examples/dogfood/website >/dev/null
+docker build -q -t flotilla-dogfood-docs:latest examples/dogfood/docs >/dev/null
+docker build -q -t flotilla-dogfood-status:latest examples/dogfood/status >/dev/null
+docker build -q -t flotilla-dogfood-demo:latest examples/dogfood/demo >/dev/null
+mkdir -p "$TMP/console-image"
+cp -a console/out "$TMP/console-image/out"
+cp console/nginx.conf "$TMP/console-image/nginx.conf"
+cp console/Dockerfile "$TMP/console-image/Dockerfile"
+docker build -q -t flotilla-dogfood-console:latest "$TMP/console-image" >/dev/null
+WEB_PROJECT="$(api POST /projects '{"name":"flotilla-web"}')"
+WEB_PROJECT_ID="$(printf '%s' "$WEB_PROJECT" | jq -r '.id')"
+[ "$(printf '%s' "$WEB_PROJECT" | jq -r '.slug')" = "flotilla-web" ] || fail "unexpected flotilla-web slug"
+WEB_ENV_ID="$(api GET "/projects/$WEB_PROJECT_ID/environments" | jq -r '.environments[0].id')"
+WEBSITE_ID="$(create_service "$WEB_ENV_ID" "$(jq -n '{name:"website",type:"web",source:"image",image:"flotilla-dogfood-website:latest",container_port:80,health_path:"/",replicas:1}')")"
+DOCS_ID="$(create_service "$WEB_ENV_ID" "$(jq -n '{name:"docs",type:"web",source:"image",image:"flotilla-dogfood-docs:latest",container_port:80,health_path:"/",replicas:1}')")"
+STATUS_ID="$(create_service "$WEB_ENV_ID" "$(jq -n '{name:"status",type:"web",source:"image",image:"flotilla-dogfood-status:latest",container_port:80,health_path:"/",replicas:1}')")"
+CONSOLE_ID="$(create_service "$WEB_ENV_ID" "$(jq -n '{name:"console",type:"web",source:"image",image:"flotilla-dogfood-console:latest",container_port:80,health_path:"/",replicas:1}')")"
+deploy_service "$WEBSITE_ID" || fail "website deploy failed"
+deploy_service "$DOCS_ID" || fail "docs deploy failed"
+deploy_service "$STATUS_ID" || fail "status deploy failed"
+deploy_service "$CONSOLE_ID" || fail "console service deploy failed"
+demo_project="$(api POST /projects '{"name":"flotilla-demo"}')"
+DEMO_PROJECT_ID="$(printf '%s' "$demo_project" | jq -r '.id')"
+[ "$(printf '%s' "$demo_project" | jq -r '.slug')" = "flotilla-demo" ] || fail "unexpected flotilla-demo slug"
+DEMO_ENV_ID="$(api GET "/projects/$DEMO_PROJECT_ID/environments" | jq -r '.environments[0].id')"
+POSTGRES_ID="$(create_service "$DEMO_ENV_ID" "$(jq -n '{name:"postgres",type:"database",source:"image",image:"postgres:16-alpine",container_port:5432,health_path:"/",replicas:1,engine:"postgres"}')")"
+DEMO_ID="$(create_service "$DEMO_ENV_ID" "$(jq -n '{name:"demo",type:"web",source:"image",image:"flotilla-dogfood-demo:latest",container_port:8080,health_path:"/health",replicas:1}')")"
+api PUT "/services/$POSTGRES_ID/env" '{"key":"POSTGRES_PASSWORD","value":"dogfood-db-password","secret":true,"restart":false}' >/dev/null
+deploy_service "$POSTGRES_ID" || fail "postgres deploy failed"
+api POST "/services/$DEMO_ID/attach" "$(jq -n --arg provider "$POSTGRES_ID" '{provider_id:$provider,env_key:"DATABASE_URL"}')" >/dev/null
+deploy_service "$DEMO_ID" || fail "demo deploy failed"
+
+step "assign and verify custom domains for the dogfood stack"
+WEBSITE_DOMAIN_ID="$(add_verified_domain "$WEBSITE_ID" "$SITE_HOST")"
+WEBSITE_WWW_DOMAIN_ID="$(add_verified_domain "$WEBSITE_ID" "www.${HOST}")"
+DOCS_DOMAIN_ID="$(add_verified_domain "$DOCS_ID" "$DOCS_HOST")"
+STATUS_DOMAIN_ID="$(add_verified_domain "$STATUS_ID" "$STATUS_HOST")"
+DEMO_DOMAIN_ID="$(add_verified_domain "$DEMO_ID" "$DEMO_HOST")"
+wait_https_body "https://${SITE_HOST}/" "Flotilla" || fail "apex custom domain failed"
+wait_https_body "https://www.${HOST}/" "Flotilla" || fail "www custom domain failed"
+wait_https_body "https://${DOCS_HOST}/" "Flotilla Documentation" || fail "docs custom domain failed"
+wait_https_body "https://${STATUS_HOST}/" "Flotilla Status" || fail "status custom domain failed"
+wait_https_body "https://${DEMO_HOST}/" "database=connected" || fail "demo custom domain and database attachment failed"
+[ -n "$WEBSITE_DOMAIN_ID" ] && [ -n "$WEBSITE_WWW_DOMAIN_ID" ] && [ -n "$DOCS_DOMAIN_ID" ] && [ -n "$STATUS_DOMAIN_ID" ] && [ -n "$DEMO_DOMAIN_ID" ] || fail "custom domain ids missing"
+REDIRECT_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://${SITE_HOST}/" 2>/dev/null || true)"
+[ "$REDIRECT_CODE" = "301" ] || fail "custom domain HTTP redirect returned $REDIRECT_CODE"
+CONSOLE_GATE="$(curl -s --cacert "$CA" -o /dev/null -w '%{http_code}' "$CONSOLE/" || true)"
+[ "$CONSOLE_GATE" != "200" ] || fail "console gate allowed unauthenticated access"
+grep -Rq 'return 444;' "$NGINX_CONF" || fail "console gate is not configured to return 444"
+
+step "backup, download, restore, and purge-destroy the dogfood database"
+BACKUP="$(api POST "/services/$POSTGRES_ID/backups" '{}')"
+BACKUP_ID="$(printf '%s' "$BACKUP" | jq -r '.id')"
+BACKUP_FILENAME="$(printf '%s' "$BACKUP" | jq -r '.filename')"
+[ -n "$BACKUP_ID" ] && [ "$BACKUP_ID" != "null" ] || fail "backup creation failed"
+curl -fsS --cacert "$CA" -H "Authorization: Bearer $TOKEN" -o "$TMP/backup.tar" "$API/api/v1/backups/$BACKUP_ID/download"
+[ -s "$TMP/backup.tar" ] || fail "backup download was empty"
+[ "$(stat -c '%a' "$STATE_ROOT/backups/$BACKUP_FILENAME")" = "600" ] || fail "backup archive permissions are not 0600"
+RESTORE="$(api POST "/backups/$BACKUP_ID/restore" '{}')"
+RESTORE_OP="$(printf '%s' "$RESTORE" | jq -r '.operation_id')"
+wait_op "$RESTORE_OP" 120 >/dev/null || fail "restore operation failed"
+wait_https_body "https://${DEMO_HOST}/health" "ok" || fail "demo unhealthy after restore"
+
+step "destroy services and verify cleanup"
+destroy_service() {
+  local sid="$1" body="$2" result op
+  result="$(api DELETE "/services/$sid" "$body")"
+  op="$(printf '%s' "$result" | jq -r '.operation_id // empty')"
+  if [ -n "$op" ]; then
+    wait_op "$op" 120 >/dev/null || return 1
+  fi
+}
+destroy_service "$DEMO_ID" '{}' || fail "destroy demo failed"
+destroy_service "$POSTGRES_ID" '{"purge_data":true}' || fail "destroy postgres failed"
+destroy_service "$WEBSITE_ID" '{}' || fail "destroy website failed"
+destroy_service "$DOCS_ID" '{}' || fail "destroy docs failed"
+destroy_service "$STATUS_ID" '{}' || fail "destroy status failed"
+destroy_service "$CONSOLE_ID" '{}' || fail "destroy console service failed"
+destroy_service "$SERVICE_ID" '{}' || fail "destroy service failed"
 GET_CODE="$(curl -sS --cacert "$CA" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$API/api/v1/services/$SERVICE_ID")"
 [ "$GET_CODE" = "404" ] || fail "destroyed service still returned HTTP $GET_CODE"
+[ -f "$STATE_ROOT/backups/$BACKUP_FILENAME" ] || fail "backup archive was not retained after purge destroy"
 if grep -q '^flotilla_' <<<"$(docker ps -a --format '{{.Names}}')"; then
   fail "flotilla container remained after destroy"
 fi
