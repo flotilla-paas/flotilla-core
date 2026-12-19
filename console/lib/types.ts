@@ -9,16 +9,34 @@ export type BackupID = string;
 export type TokenID = string;
 
 export type OperationStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
+export type ServiceType = "web" | "database";
+export type SourceType = "image" | "git";
+export type ReleaseStatus = "pending" | "building" | "built" | "active" | "inactive" | "failed";
+export type DomainStatus = "pending" | "verified" | "active" | "error";
+export type CertificateStatus = "none" | "pending" | "renewing" | "active" | "error";
 
 export interface Admin {
   id: string;
   username: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface SessionInfo {
   admin?: Admin;
   authenticated: boolean;
   csrf_token?: string;
+}
+
+export interface APIToken {
+  id: TokenID;
+  name: string;
+  scope?: string;
+  prefix: string;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+  revoked_at?: string;
 }
 
 export interface Project {
@@ -44,8 +62,8 @@ export interface Service {
   environment_id: EnvironmentID;
   name: string;
   slug: string;
-  type: string;
-  source: string;
+  type: ServiceType;
+  source: SourceType;
   image?: string;
   repo_url?: string;
   git_ref?: string;
@@ -67,10 +85,14 @@ export interface Operation {
   operation_id?: OperationID;
   backup_id?: BackupID;
   service_id: ServiceID;
+  project_id?: ProjectID;
+  environment_id?: EnvironmentID;
   kind: string;
   status: OperationStatus;
   stage: string;
+  progress?: { stage?: string; current?: number; total?: number };
   target_release_id?: ReleaseID;
+  previous_release_id?: ReleaseID;
   rollback_of?: ReleaseID;
   target_replicas?: number;
   purge_data?: boolean;
@@ -79,6 +101,7 @@ export interface Operation {
   message?: string;
   created_at: string;
   updated_at: string;
+  started_at?: string;
   finished_at?: string;
 }
 
@@ -88,19 +111,39 @@ export interface OperationEvent {
   kind: string;
   stage: string;
   status?: OperationStatus;
+  progress?: { stage?: string; current?: number; total?: number };
   message?: string;
+  failure_reason?: string;
   created_at: string;
+}
+
+export interface ReleaseAttachment {
+  id?: AttachmentID;
+  provider_id?: ServiceID;
+  env_key: string;
 }
 
 export interface Release {
   id: ReleaseID;
   service_id: ServiceID;
   image?: string;
-  source?: string;
-  status: string;
+  image_digest?: string;
+  source?: SourceType;
+  git_commit?: string;
+  repo_url?: string;
+  git_ref?: string;
+  build_path?: string;
+  start_cmd?: string;
+  container_port?: number;
+  health_path?: string;
+  replicas?: number;
+  engine?: string;
+  data_path?: string;
+  status: ReleaseStatus;
+  message?: string;
+  attachments?: ReleaseAttachment[];
   rollback_of?: ReleaseID;
   created_at: string;
-  message?: string;
 }
 
 export interface EnvVar {
@@ -111,15 +154,18 @@ export interface EnvVar {
 
 export interface Domain {
   id: DomainID;
+  service_id?: ServiceID;
   hostname: string;
   managed: boolean;
-  domain_type?: string;
-  status?: string;
+  type?: string;
+  status?: DomainStatus;
   dns_verification_target?: string;
   dns_instructions?: string;
-  certificate_status?: string;
+  certificate_status?: CertificateStatus;
   certificate_expires_at?: string;
   certificate_error?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Attachment {
@@ -149,9 +195,14 @@ export interface MetricPoint {
 }
 
 export interface WebhookInfo {
+  service_id?: ServiceID;
   endpoint_url?: string;
   ref?: string;
+  secret_configured?: boolean;
   secret?: string;
+  created_at?: string;
+  updated_at?: string;
+  rotated_at?: string;
 }
 
 export interface Page<T> {

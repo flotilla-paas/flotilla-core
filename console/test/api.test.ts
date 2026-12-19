@@ -33,4 +33,26 @@ describe("ApiClient", () => {
     await expect(client.get("/projects")).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
+
+  it("streams SSE events with ids and multi-line data", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode("id: 1\nevent: log\ndata: line one\n\nid: 2\nevent: log\ndata: line two\n\n"));
+        controller.close();
+      },
+    });
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    const client = new ApiClient("https://api.example.test", { fetchImpl: fetchImpl as unknown as typeof fetch });
+    const received: { event: string; data: string; id: number }[] = [];
+    await client.streamLogs("svc_1", { tail: 100, since: "1h", filter: "x", follow: false }, (event, data, id) => received.push({ event, data, id }));
+    expect(received).toEqual([
+      { event: "log", data: "line one", id: 1 },
+      { event: "log", data: "line two", id: 2 },
+    ]);
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/api/v1/services/svc_1/logs?");
+    expect(url).toContain("follow=false");
+    expect((init.headers as Record<string, string>).Accept).toBe("text/event-stream");
+  });
 });

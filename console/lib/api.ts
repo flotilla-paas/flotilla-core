@@ -26,7 +26,7 @@ export class ApiError extends Error {
 export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
   onUnauthorized?: () => void;
-  onEvent?: (event: string, data: string) => void;
+  onEvent?: (event: string, data: string, id: number) => void;
 }
 
 export function resolveApiBase(configured?: string, loc?: Pick<Location, "hostname" | "origin" | "protocol">): string {
@@ -50,7 +50,7 @@ export class ApiClient {
   private fetchImpl: typeof fetch;
   private csrfToken = "";
   private onUnauthorized?: () => void;
-  private onEvent?: (event: string, data: string) => void;
+  private onEvent?: (event: string, data: string, id: number) => void;
 
   constructor(baseUrl: string, options: ApiClientOptions = {}) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
@@ -184,39 +184,111 @@ export class ApiClient {
     return this.path(`/backups/${encodeURIComponent(backupId)}/download`);
   }
 
-  async streamOperationEvents(operationId: string, lastEventId: number, signal?: AbortSignal): Promise<void> {
-    const headers: Record<string, string> = { Accept: "text/event-stream" };
-    if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
-    const response = await this.fetchImpl(this.path(`/operations/${encodeURIComponent(operationId)}/events`), {
+  async streamEvents(
+    path: string,
+    query: URLSearchParams | undefined,
+    onEvent: (event: string, data: string, id: number) => void,
+    signal?: AbortSignal,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<void> {
+    const response = await this.fetchImpl(this.path(path, query), {
       method: "GET",
       credentials: "include",
-      headers,
+      headers: { Accept: "text/event-stream", ...extraHeaders },
       signal,
     });
+    if (response.status === 401) {
+      this.onUnauthorized?.();
+      throw new ApiError(401, "Session expired. Sign in again.", "unauthenticated");
+    }
     if (!response.ok || !response.body) {
-      throw new ApiError(response.status, "Live operation stream unavailable");
+      let envelope: ApiErrorEnvelope = {};
+      try {
+        envelope = (await response.json()) as ApiErrorEnvelope;
+      } catch {
+        envelope = {};
+      }
+      throw new ApiError(
+        response.status,
+        envelope.error?.message || `Stream failed (${response.status})`,
+        envelope.error?.code ?? "",
+        envelope.request_id ?? response.headers.get("X-Request-Id") ?? "",
+      );
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let currentEvent = "message";
+    let currentId = 0;
+    let dataLines: string[] = [];
+    const flush = () => {
+      if (dataLines.length > 0) {
+        const data = dataLines.join("\n");
+        onEvent(currentEvent, data, currentId);
+        this.onEvent?.(currentEvent, data, currentId);
+      }
+      currentEvent = "message";
+      currentId = 0;
+      dataLines = [];
+    };
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let index = buffer.indexOf("\n\n");
+      let index = buffer.indexOf("\n");
       while (index >= 0) {
-        const block = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        let event = "message";
-        let data = "";
-        for (const line of block.split("\n")) {
-          if (line.startsWith("event:")) event = line.slice(6).trim();
-          if (line.startsWith("data:")) data += line.slice(5).trim();
+        const line = buffer.slice(0, index).replace(/\r$/, "");
+        buffer = buffer.slice(index + 1);
+        if (line === "") {
+          flush();
+        } else if (line.startsWith(":")) {
+          continue;
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim() || "message";
+        } else if (line.startsWith("id:")) {
+          currentId = Number.parseInt(line.slice(3).trim(), 10) || 0;
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).replace(/^ /, ""));
         }
-        if (data) this.onEvent?.(event, data);
-        index = buffer.indexOf("\n\n");
+        index = buffer.indexOf("\n");
       }
     }
+    if (buffer.length > 0) {
+      const line = buffer.replace(/\r$/, "");
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+    }
+    flush();
+  }
+
+  async streamOperationEvents(
+    operationId: string,
+    lastEventId: number,
+    onEvent: (event: string, data: string, id: number) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
+    return this.streamEvents(`/operations/${encodeURIComponent(operationId)}/events`, undefined, onEvent, signal, headers);
+  }
+
+  async streamLogs(
+    serviceId: string,
+    params: { tail: number; since?: string; filter?: string; follow: boolean },
+    onEvent: (event: string, data: string, id: number) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const query = new URLSearchParams({ follow: String(params.follow), tail: String(params.tail) });
+    if (params.since) query.set("since", params.since);
+    if (params.filter) query.set("filter", params.filter);
+    return this.streamEvents(`/services/${encodeURIComponent(serviceId)}/logs`, query, onEvent, signal);
+  }
+
+  async streamBuildLog(
+    releaseId: string,
+    onEvent: (event: string, data: string, id: number) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.streamEvents(`/releases/${encodeURIComponent(releaseId)}/buildlog`, undefined, onEvent, signal);
   }
 }
 
