@@ -8,4 +8,5 @@ cd -- "$ROOT"
 ./verify-console.sh
 ./verify-integration.sh
 ./scripts/test-release-install.sh
+./scripts/test-clean-host.sh
 echo "test-harness-all: ok"

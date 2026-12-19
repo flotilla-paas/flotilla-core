@@ -7,7 +7,7 @@ on:
 jobs:
   harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Verify
@@ -18,5 +18,7 @@ jobs:
         run: ./scripts/test-harness.sh integration
       - name: Release smoke
         run: ./scripts/test-harness.sh release
+      - name: Clean-host VM
+        run: ./scripts/test-harness.sh clean-host
       - name: Dogfood
         run: ./scripts/test-harness.sh dogfood

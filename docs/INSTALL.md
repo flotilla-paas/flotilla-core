@@ -132,5 +132,8 @@ confirms missing-Docker guidance, verifies the uninstaller preserves state by
 default, and verifies `--purge-state` removes it. It also confirms that existing
 setup-token values are never printed or modified. Docker does not need to be
 running for this smoke test; it provides a stub `docker` binary to exercise the
-installer check. The real systemd VM lifecycle remains a separate clean-host
-gate.
+installer check. The real systemd VM lifecycle is covered by
+`./scripts/test-harness.sh clean-host`, which boots a disposable Debian 12 VM
+from a pinned cloud image and runs install, start, restart, upgrade,
+uninstall, state purge, and installer-driven v0 SQLite migration through the
+real systemd unit and nginx.

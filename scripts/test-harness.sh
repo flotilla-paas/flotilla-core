@@ -16,6 +16,7 @@ Suites:
   integration  Docker-gated Go integration suite
   release      Release build/installer smoke
   dogfood      Real end-to-end local dogfood stack (Docker + nginx + TLS)
+  clean-host   Disposable Debian VM clean-host systemd install/upgrade/uninstall + v0 upgrade
   release-build <tag>
                Build release artifacts into ./dist using the same environment
   all          verify, console, integration, release
@@ -76,6 +77,7 @@ case "$SUITE" in
   integration) CMD=(./verify-integration.sh) ;;
   release) CMD=(./scripts/test-release-install.sh) ;;
   dogfood) CMD=(./scripts/test-dogfood.sh) ;;
+  clean-host) CMD=(./scripts/test-clean-host.sh) ;;
   release-build)
     if [ $# -lt 1 ]; then
       echo "error: release-build requires a version tag" >&2

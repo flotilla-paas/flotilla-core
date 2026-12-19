@@ -32,11 +32,12 @@ test code runs inside it.
 ./scripts/test-harness.sh integration
 ./scripts/test-harness.sh release
 ./scripts/test-harness.sh dogfood
+./scripts/test-harness.sh clean-host
 ./scripts/test-harness.sh all
 ```
 
-`all` runs `verify`, `console`, `integration`, and `release`. `dogfood` is a
-separate release gate because it starts the full product stack.
+`all` runs `verify`, `console`, `integration`, `release`, and `clean-host`.
+`dogfood` is a separate release gate because it starts the full product stack.
 
 Other useful entry points:
 
@@ -54,8 +55,9 @@ reuse the cached image; set `FLOTILLA_REBUILD_HARNESS=1` to force a rebuild.
 
 Nested test images are pinned by digest: the harness base (`docker:29-dind`),
 dogfood service bases (`nginx:1.27-alpine`, `python:3.12-alpine`), PostgreSQL,
-`traefik/whoami`, and the local Pebble ACME server. Update the digests
-deliberately when refreshing test dependencies.
+`traefik/whoami`, the backup helper image (`alpine:3.20`), and the local Pebble
+ACME server. The clean-host Debian 12 cloud image is pinned by dated URL and
+SHA-512. Update these deliberately when refreshing test dependencies.
 
 ## Suite coverage
 
@@ -65,6 +67,7 @@ deliberately when refreshing test dependencies.
 | `console` | Locked `npm ci`, Console lint, typecheck, Vitest tests, Next static export | yes | yes |
 | `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge, and real ACME HTTP-01 issuance/failure/expiry-window handling against pinned Pebble | yes | yes |
 | `release` | Staged release build via the harness, checksum verification, clean-prefix install, idempotent reinstall, tamper rejection, missing-Docker guidance, unit rendering, uninstall state retention, and explicit state purge | yes | yes |
+| `clean-host` | Clean Debian 12 VM built from a pinned cloud image: systemd install/start/restart/upgrade/uninstall, secret/token handling, state retention/purge, and installer-driven v0 SQLite migration | yes | yes |
 | `dogfood` | Release staging/install and the full product loop with real Docker/nginx/TLS, API, CLI, Console/Playwright, webhook rejection/replay, rollback/domain invariance, actual `flotilla-web` and `flotilla-demo` stacks, custom-domain verification, backup/restore/purge, and cleanup | yes | yes |
 | `release-build` | The exact tagged release artifacts, built in the same environment as tests | yes | release workflow |
 
@@ -97,6 +100,18 @@ It performs these checks in order:
 The standalone release smoke is kept separate so installer regressions can be
 diagnosed without starting the full stack.
 
+### The clean-host suite
+
+`./scripts/test-harness.sh clean-host` boots a disposable Debian 12 VM with
+QEMU from a pinned cloud image baked into the harness environment (KVM when
+available, TCG fallback otherwise). Cloud-init installs Docker Engine, nginx,
+and sqlite3, then the suite runs the real release installer over systemd:
+clean install, service restart, upgrade to a second tag, uninstall with state
+preservation, reinstall, explicit `--purge-state`, and an installer-driven
+upgrade from a legacy v0 SQLite database fixture. It verifies admin/setup-token
+handling, secret-key preservation, systemd/nginx cleanup, and migrated
+environment/service/release/attachment rows.
+
 ## Test rules
 
 - A bug found during dogfood or a runbook gets a regression test at the lowest
@@ -126,9 +141,6 @@ capabilities as failures rather than hiding them with shims.
 
 ## Not automated yet
 
-The clean-host systemd VM install/start/restart/upgrade/uninstall lifecycle
-and the runbook recipes cataloged in [`RUNBOOKS.md`](./RUNBOOKS.md) are
-follow-up work tracked in the workflow tickets. The legacy v0 schema upgrade
-fixture is covered by `TestLegacyV0MigrationCreatesProductionEnvironment`;
-the installer-driven clean-host upgrade from a v0 database remains part of the
-systemd lifecycle gate.
+The broader runbook recipes cataloged in [`RUNBOOKS.md`](./RUNBOOKS.md) and
+remote delivery of the pinned GitHub installer URL after push/tag are
+follow-up work tracked in the workflow tickets.

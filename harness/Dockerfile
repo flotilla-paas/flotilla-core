@@ -15,10 +15,20 @@ RUN apk add --no-cache \
   nodejs \
   npm \
   nginx \
+  openssh-client \
   openssl \
+  qemu-img \
+  qemu-system-x86_64 \
   shellcheck \
+  xorriso \
   && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 \
   && ln -sf /root/go/bin/golangci-lint /usr/local/bin/golangci-lint
+
+RUN mkdir -p /opt/flotilla \
+  && curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --http1.1 \
+       -o /opt/flotilla/debian-12-genericcloud-amd64.qcow2 \
+       https://cloud.debian.org/images/cloud/bookworm/20261217-2695/debian-12-genericcloud-amd64-20261217-2695.qcow2 \
+  && echo "13fdbdd402156a8ba32e985c5fdf25288d6be4e0adb24a99ae3201335d0ccc960cdb484dcb9378ed7706cf56f3294bba74a4e81e2def278f3e7881abbd16d368  /opt/flotilla/debian-12-genericcloud-amd64.qcow2" | sha512sum -c -
 
 COPY go.mod go.sum /tmp/gomod/
 RUN cd /tmp/gomod && go mod download
