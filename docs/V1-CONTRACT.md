@@ -19,8 +19,9 @@ dogfood pass. It includes:
 - Bounded local logs and short-window metrics.
 
 Not in v1.0: teams/RBAC/SSO, billing, marketplace, autoscaling, preview
-environments, HA databases, object storage, alerting, tracing, K3s, or portable
-fleet restore.
+environments, HA databases, object storage, alerting, tracing, K3s, portable
+fleet restore, cross-host overlay/mesh networking, edge-device management, or
+non-HTTP protocol ingress.
 
 The original guideposts remain in force: Service is the unit of thought;
 Kubernetes vocabulary stays out of the default UX; opinionated defaults with
@@ -32,8 +33,10 @@ leak; portable, self-hostable intent.
 ### Object model
 
 - `Project -> Environment -> Service`.
-- An Environment is a full isolation boundary. It owns its services, Docker
-  network, env/secrets, domains, releases, attachments, and operations.
+- An Environment is a full isolation boundary. It owns its services, local
+  Docker bridge network, env/secrets, domains, releases, attachments, and
+  operations. v1.0 is single-host: there is no cross-host overlay/mesh,
+  NAT traversal, subnet router, edge-device agent, or non-HTTP ingress.
 - `production` is created automatically for every project. Environment cloning
   is an explicit later copy operation.
 - Project slugs are globally unique. Environment slugs are unique within a

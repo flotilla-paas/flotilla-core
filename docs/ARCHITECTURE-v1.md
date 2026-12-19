@@ -21,6 +21,20 @@ explicitly). Each environment owns its Docker network, services, env/secrets,
 domains, releases, attachments, and operations. Cross-environment attachments
 are rejected. Slugs are DNS-safe and uniqueness is scoped by parent.
 
+## Network model and non-goals
+
+v1.0 is single-host. Each environment owns a local Docker bridge network;
+services in that environment can reach each other on that host, and nginx
+provides HTTP/TLS ingress for managed and custom exact hostnames. Service
+attachments inject connection values between services in the same environment.
+
+v1.0 has no cross-host overlay or mesh network, no NAT traversal or subnet
+routers, no edge-device agents, no private-only service routes, no raw TCP/UDP
+or host-network ingress, and no route between environments. Machine/network
+addresses are not part of persisted intent. The future provider-abstracted
+network model and the v1.0 boundary are documented in
+[`future/0006-environment-overlay-network.md`](./future/0006-environment-overlay-network.md).
+
 ## Operations and lifecycle
 
 Mutating async actions (`deploy`, `scale`, `rollback`, `destroy`, config

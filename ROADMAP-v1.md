@@ -104,7 +104,9 @@ operated through the Console and CLI.
 
 Teams/RBAC/SSO/audit enterprise controls, billing/usage metering, marketplace,
 autoscaling, preview environments, HA databases, object storage, multi-region
-routing, alerting, full traces, and multi-node K3s execution.
+routing, alerting, full traces, multi-node K3s execution, cross-host
+overlay/mesh networking, edge-device management, and non-HTTP protocol
+ingress.
 
 ### Release path
 
@@ -127,6 +129,18 @@ routing, alerting, full traces, and multi-node K3s execution.
 
 Candidates, ordered after v1.0 unless pulled forward:
 
+- **Runbook catalog and recipes**: expand [`docs/RUNBOOKS.md`](./docs/RUNBOOKS.md)
+  from catalog into executable harness recipes for baseline setups (website,
+  web+DB, git monorepo, staging/production, operator install/upgrade/restore),
+  then expected-gap setups (forum, edge ingestion, game control plane, home
+  cloud, Vercel-style previews). Each failing recipe becomes evidence for a
+  platform gap rather than an undocumented workaround.
+- **Environment overlay network and edge connectivity**: design spike for a
+  network-provider abstraction, private-only service routes, stable internal
+  service DNS, host/gateway subnet routers, device enrollment, and optional
+  external overlay integration. Start with external overlay support; do not
+  build a CNI/service mesh or per-container agents. See
+  [`docs/future/0006-environment-overlay-network.md`](./docs/future/0006-environment-overlay-network.md).
 - **Multi-VM execution (tentative v1.1)**: single control plane plus
   outbound-connecting worker agents driving local Docker on registered VMs;
   explicit placement first, single-VM remains the default; no HA control plane,
@@ -172,6 +186,8 @@ explicit migrations rather than ad hoc changes:
 | Observability backend migration | v1.x | API history/stream interfaces separate from local storage |
 | Additional service types (worker/cron/static/function) | v1.x | Service type enum and backend intent boundaries kept extensible |
 | Multi-VM agents and placement | v1.1 (tentative) | Keep machine-specific IDs out of intent; backend seam owns placement/execution; single-VM default |
+| External overlay / environment networking | v1.x+ | Keep environment network boundary, service naming, and host/gateway seams independent of any chosen mesh provider |
+| Runbook recipes and expected-gap suites | v1.x | Keep runbooks executable through the same harness/API/CLI; do not encode provider-specific networking in baseline recipes |
 | Docker single-VM → K3s fleet backend | v1.x+ | Backend interface + intent model remain the only execution boundary |
 | Deploy-only git remote / embedded git server | v1.x+ discussion | Keep build/deploy pipeline independent of source trigger; no code-host features |
 | HA Postgres, object storage, preview environments, autoscaling, billing | v1.x+ | Explicit versioned schema migrations and capability flags |

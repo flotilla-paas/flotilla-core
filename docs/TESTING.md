@@ -107,8 +107,18 @@ diagnosed without starting the full stack.
 - Keep CI thin: `.github/workflows/ci.yml` and `.github/workflows/release.yml`
   call the same launcher and suites used locally.
 
+## Runbook recipes
+
+[`RUNBOOKS.md`](./RUNBOOKS.md) catalogs stack and operator runbooks. Baseline
+recipes should become harness suites over the same API/CLI path, starting with
+website/docs/status, web+DB+backup/restore, git monorepo, staging/production,
+and operator install/upgrade/restore. Expected-gap runbooks (forum, edge
+ingestion, game server, home cloud, Vercel-style previews) record missing
+capabilities as failures rather than hiding them with shims.
+
 ## Not automated yet
 
 The clean-host systemd VM install, v0 database upgrade fixture, real ACME
-issuance against a local Pebble server, and pinned nested image digests are
-follow-up work tracked in the workflow tickets.
+issuance against a local Pebble server, pinned nested image digests, and the
+runbook recipes cataloged in [`RUNBOOKS.md`](./RUNBOOKS.md) are follow-up work
+tracked in the workflow tickets.

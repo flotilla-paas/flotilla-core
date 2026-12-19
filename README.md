@@ -70,6 +70,10 @@ already has the required tools.
 - **Dogfood:** [`docs/V1-DOGFOOD.md`](./docs/V1-DOGFOOD.md),
   [`examples/dogfood/`](./examples/dogfood/), and
   [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md).
+- **Runbooks:** [`docs/RUNBOOKS.md`](./docs/RUNBOOKS.md) — setup-family and
+  operator runbook catalog, with v1.0 fit and gap labels.
+- **Future network model:** [`docs/future/0006-environment-overlay-network.md`](./docs/future/0006-environment-overlay-network.md)
+  — overlay/mesh/edge networking planning note.
 - **Release notes:** [`docs/release-notes-v1.0.0.md`](./docs/release-notes-v1.0.0.md).
 
 ---
@@ -235,7 +239,11 @@ Per the architecture contract, these are out of scope for v0. The interfaces ant
 them; nothing pretends they exist:
 
 - Multi-node scheduling / the `K3sBackend` (the `Backend` interface is the seam for it)
+- Cross-host overlay/mesh networking and edge-device agents; see
+  [`docs/future/0006-environment-overlay-network.md`](./docs/future/0006-environment-overlay-network.md)
 - Longhorn distributed storage, HA Postgres operator, Cilium service mesh
+- Generic persistent volumes for non-database services, object storage
+- Non-HTTP ingress (raw TCP/UDP protocols, cameras, game servers)
 - Preview environments, autoscaling (HPA/KEDA), scale-to-zero (rejected, not supported)
 - RBAC / SSO / audit log / teams
 - The **Console** (web UI) and **CLI** — next subtasks; the API is built to serve them

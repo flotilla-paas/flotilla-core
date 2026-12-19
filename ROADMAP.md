@@ -12,7 +12,8 @@ version gets a separate roadmap for the concrete work and acceptance criteria:
   operator experience (planning stage).
 
 Future ideas that are not yet assigned to a version live as numbered notes in
-[`docs/future/`](./docs/future/). They are not commitments.
+[`docs/future/`](./docs/future/). They are not commitments. The setup and
+operator runbook catalog is in [`docs/RUNBOOKS.md`](./docs/RUNBOOKS.md).
 
 ## Direction
 
@@ -22,13 +23,18 @@ genuinely usable single-VM PaaS: projects, web and database services, image and
 git builds, rolling deploys with health gating, rollback, env/secrets,
 attachments, logs and metrics.
 
-**v1 — make the same model span a fleet.** Keep the API, intent store, and
-service model stable while adding a multi-node execution backend, a Console and
-CLI, and safer lifecycle coordination for asynchronous operations.
+**v1 — make the model self-hostable and ready for a fleet.** Keep the API,
+intent store, and service model stable while shipping the Console and CLI,
+single-admin auth, explicit lifecycle/operations, domains/TLS, persistent
+database volumes/backups, and a single-VM self-host release. Multi-node
+execution and overlay/edge connectivity remain future work tracked in v1.x
+notes.
 
-**Later — deepen the platform.** Preview environments, managed database/storage
-operations, autoscaling, teams/RBAC, and other items listed in the architecture
-notes or future notes. These are deliberately not v0 requirements.
+**Later — deepen the platform.** Preview environments, overlay/mesh and edge
+connectivity, generic service volumes/object storage, workers/cron, managed
+database/storage operations, autoscaling, teams/RBAC, and other items listed in
+the architecture notes or future notes. These are deliberately not v0/v1.0
+requirements.
 
 ## Principles
 
