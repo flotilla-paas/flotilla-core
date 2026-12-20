@@ -32,6 +32,7 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 - [x] Nested test images pinned by digest; backup helper image pinned by digest (`2026-12-19`, commit `b2988f6`)
 - [x] No setup token or admin password leaked into daemon logs during dogfood (`2026-12-19`, commit `b2988f6`)
 - [x] `v1.0.0-rc.1` tagged after dogfood gate
+- [x] Remote GitHub Actions CI run passed on `main` (evidence: 2026-12-20, commit `c48b42c`, run `50570869314`; verify, Console, integration, release, clean-host VM, and dogfood)
 
 ## Self-host release gate (`v1.0.0`)
 
