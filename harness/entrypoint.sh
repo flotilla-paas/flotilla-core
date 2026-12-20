@@ -13,6 +13,9 @@ if [ -d /src ]; then
     -cf - . | tar -C /workspace -xf -
 fi
 cd /workspace
+if [ -d /workspace/.git ]; then
+  git config --system --add safe.directory /workspace
+fi
 
 if [ "${FLOTILLA_HARNESS_NO_DOCKER:-0}" != "1" ]; then
   export DOCKER_HOST=unix:///var/run/docker.sock
