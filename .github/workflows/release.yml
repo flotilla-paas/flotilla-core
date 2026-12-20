@@ -19,19 +19,19 @@ jobs:
         with:
           fetch-depth: 0
       - name: Verify
-        run: ./scripts/test-harness.sh verify
+        run: ./scripts/ci-step.sh "Verify" ./scripts/test-harness.sh verify
       - name: Console
-        run: ./scripts/test-harness.sh console
+        run: ./scripts/ci-step.sh "Console" ./scripts/test-harness.sh console
       - name: Integration
-        run: ./scripts/test-harness.sh integration
+        run: ./scripts/ci-step.sh "Integration" ./scripts/test-harness.sh integration
       - name: Release smoke
-        run: ./scripts/test-harness.sh release
+        run: ./scripts/ci-step.sh "Release smoke" ./scripts/test-harness.sh release
       - name: Clean-host VM
-        run: ./scripts/test-harness.sh clean-host
+        run: ./scripts/ci-step.sh "Clean-host VM" ./scripts/test-harness.sh clean-host
       - name: Dogfood
-        run: ./scripts/test-harness.sh dogfood
+        run: ./scripts/ci-step.sh "Dogfood" ./scripts/test-harness.sh dogfood
       - name: Build release artifacts
-        run: ./scripts/test-harness.sh release-build "${{ github.ref_name }}"
+        run: ./scripts/ci-step.sh "Release smoke" ./scripts/test-harness.sh release-build "${{ github.ref_name }}"
       - name: Extract Console assets for the OCI image
         run: |
           rm -rf console/out /tmp/flotilla-console-out
