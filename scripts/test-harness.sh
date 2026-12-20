@@ -26,6 +26,7 @@ Suites:
 Environment:
   FLOTILLA_TEST_RUNTIME   docker or podman (auto-detected)
   FLOTILLA_REBUILD_HARNESS=1 to rebuild the test environment image
+  FLOTILLA_HARNESS_CACHE=gha to use GitHub Actions buildx cache
 USAGE
 }
 
@@ -61,6 +62,13 @@ IMAGE="${FLOTILLA_TEST_IMAGE:-flotilla-test-env:$HASH}"
 
 build_image() {
   echo "==> building test environment $IMAGE with $RUNTIME" >&2
+  if [ "${FLOTILLA_HARNESS_CACHE:-}" = "gha" ] && "$RUNTIME" buildx version >/dev/null 2>&1; then
+    "$RUNTIME" buildx build --load \
+      --cache-from type=gha \
+      --cache-to type=gha,mode=max \
+      --file harness/Dockerfile --tag "$IMAGE" "$ROOT"
+    return
+  fi
   "$RUNTIME" build --file harness/Dockerfile --tag "$IMAGE" "$ROOT"
 }
 

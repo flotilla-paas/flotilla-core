@@ -32,6 +32,7 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 - [x] Nested test images pinned by digest; backup helper image pinned by digest (`2026-12-19`, commit `b2988f6`)
 - [x] No setup token or admin password leaked into daemon logs during dogfood (`2026-12-19`, commit `b2988f6`)
 - [x] `v1.0.0-rc.1` tagged after dogfood gate
+- [x] Next-release process: push an RC tag through the full remote release workflow before the final tag; use `workflow_dispatch` to retry without moving tags
 - [x] Remote GitHub Actions CI run passed on `main` (evidence: 2026-12-20, commit `c48b42c`, run `50570869314`; verify, Console, integration, release, clean-host VM, and dogfood)
 - [x] Remote GitHub Actions release workflow passed for `v1.0.0` (evidence: 2026-12-20, commit `6159d68`, run `50574653020`; all suites, release build, GitHub release, GHCR login, and Console image push)
 
@@ -43,7 +44,7 @@ Run the same launcher locally and remotely (see `docs/TESTING.md`):
 - [x] `flotillad` and `flotilla` report the tagged version (evidence: 2026-12-20, `v1.0.0` amd64 release archive reports `v1.0.0 (6159d688a050)`)
 - [x] Linux amd64 and arm64 release archives and `checksums.txt` present (evidence: 2026-12-20, GitHub release `v1.0.0` assets downloaded and SHA-256 verified)
 - [x] Console OCI image published to GHCR with the release tag and static assets in archive (evidence: 2026-12-20, `ghcr.io/flotilla-paas/flotilla-console:v1.0.0` pushed by release workflow)
-- [ ] Console GHCR package visibility switched to Public in GitHub package settings (one-time manual UI step; GitHub API cannot change organization package visibility)
+- [x] Console GHCR package visibility switched to Public in GitHub package settings (evidence: 2026-12-20, user confirmed public package; one-time manual step because GitHub API cannot change organization package visibility)
 - [x] Pinned installer URL verified: `https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0/deploy/install.sh` (evidence: 2026-12-20, fetched raw URL matches tag `deploy/install.sh` and passes `bash -n`)
 - [x] Installer refuses missing Docker with clear guidance; no unpinned URL; checksum enforced (evidence: 2026-12-19, commit `b2988f6`, `./scripts/test-harness.sh release` covers missing Docker, tamper rejection, and checksum verification; pinned tag URL reviewed in `deploy/install.sh`)
 - [x] Upgrade from v0 SQLite database migrates in place and services attach to `production` (evidence: 2026-12-19, commit `010acec`, `scripts/test-clean-host.sh` legacy fixture + `scripts/fixtures/v0-legacy.sql`)

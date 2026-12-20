@@ -4,46 +4,62 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish (for example v1.0.0)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    permissions:
+      contents: write
+      packages: write
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CI_STEP_LOG_DIR: .ci-logs
+      FLOTILLA_HARNESS_CACHE: gha
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate release tag
+        run: |
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *) echo "error: release tag must start with v (got $RELEASE_TAG)" >&2; exit 2 ;;
+          esac
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - name: Verify
-        run: ./scripts/ci-step.sh "Verify" ./scripts/test-harness.sh verify
-      - name: Console
-        run: ./scripts/ci-step.sh "Console" ./scripts/test-harness.sh console
-      - name: Integration
-        run: ./scripts/ci-step.sh "Integration" ./scripts/test-harness.sh integration
-      - name: Release smoke
-        run: ./scripts/ci-step.sh "Release smoke" ./scripts/test-harness.sh release
-      - name: Clean-host VM
-        run: ./scripts/ci-step.sh "Clean-host VM" ./scripts/test-harness.sh clean-host
-      - name: Dogfood
-        run: ./scripts/ci-step.sh "Dogfood" ./scripts/test-harness.sh dogfood
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      - name: Verify checked-out release tag
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build release artifacts
-        run: ./scripts/ci-step.sh "Release smoke" ./scripts/test-harness.sh release-build "${{ github.ref_name }}"
+        run: ./scripts/ci-step.sh "Release build" ./scripts/test-harness.sh release-build "$RELEASE_TAG"
       - name: Extract Console assets for the OCI image
         run: |
           rm -rf console/out /tmp/flotilla-console-out
           mkdir -p /tmp/flotilla-console-out
-          tar -xzf "dist/flotilla_${{ github.ref_name }}_linux_amd64.tar.gz" -C /tmp/flotilla-console-out
+          tar -xzf "dist/flotilla_${RELEASE_TAG}_linux_amd64.tar.gz" -C /tmp/flotilla-console-out
           cp -a /tmp/flotilla-console-out/console console/out
-      - name: Publish GitHub release
+      - name: Publish draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/ci-step.sh "Publish GitHub release" ./scripts/release-publish.sh "${{ github.ref_name }}" dist
+        run: ./scripts/ci-step.sh "Publish draft GitHub release" ./scripts/release-publish.sh "$RELEASE_TAG" dist draft
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -51,4 +67,15 @@ jobs:
       - name: Build and push Console OCI image
         env:
           PUSH_IMAGE: "1"
-        run: ./scripts/ci-step.sh "Console image" ./scripts/release-image.sh "ghcr.io/${{ github.repository_owner }}/flotilla-console" "${{ github.ref_name }}"
+        run: ./scripts/ci-step.sh "Console image" ./scripts/release-image.sh "ghcr.io/${{ github.repository_owner }}/flotilla-console" "$RELEASE_TAG"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/ci-step.sh "Publish GitHub release" ./scripts/release-publish.sh "$RELEASE_TAG" dist publish
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-failure-logs
+          path: .ci-logs
+          if-no-files-found: ignore

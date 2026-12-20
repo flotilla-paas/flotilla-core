@@ -55,8 +55,10 @@ curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0-
 
 Each release workflow publishes the static Console as
 `ghcr.io/flotilla-paas/flotilla-console:<tag>` (static export from the same
-release archive, served by nginx). Set the package visibility to Public in
-GitHub package settings before expecting anonymous `docker pull` access.
+release archive, served by nginx). The `flotilla-console` package is public, so anonymous `docker pull` works.
+If a future release introduces a new GHCR package name, set visibility to
+Public in GitHub package settings once; GitHub has no API for changing
+organization package visibility.
 
 ## Manual download, inspect, and install
 

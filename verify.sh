@@ -49,6 +49,14 @@ fi
 step "opinion checks"
 go run ./tools/checkopinions . || fail "opinion checks"
 
+step "actionlint"
+if command -v actionlint >/dev/null 2>&1; then
+  actionlint .github/workflows/*.yml || fail "actionlint"
+else
+  printf 'error: actionlint not installed\n' >&2
+  fail "actionlint"
+fi
+
 step "shell syntax"
 mapfile -t shell_files < <(find . -type f \( -name '*.sh' -o -name '*.bash' \) -not -path './.git/*' | sort)
 if ((${#shell_files[@]})); then

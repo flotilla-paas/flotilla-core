@@ -47,4 +47,6 @@ RUN cd /tmp/console && npm ci --no-audit --no-fund >/dev/null 2>&1 && rm -rf /tm
 COPY harness/entrypoint.sh /usr/local/bin/flotilla-harness-entrypoint
 RUN chmod 0755 /usr/local/bin/flotilla-harness-entrypoint
 
+RUN apk add --no-cache actionlint
+
 ENTRYPOINT ["/usr/local/bin/flotilla-harness-entrypoint"]

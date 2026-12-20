@@ -1,0 +1,35 @@
+name: verify
+
+on:
+  workflow_call:
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CI_STEP_LOG_DIR: .ci-logs
+      FLOTILLA_HARNESS_CACHE: gha
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Verify
+        run: ./scripts/ci-step.sh "Verify" ./scripts/test-harness.sh verify
+      - name: Console
+        run: ./scripts/ci-step.sh "Console" ./scripts/test-harness.sh console
+      - name: Integration
+        run: ./scripts/ci-step.sh "Integration" ./scripts/test-harness.sh integration
+      - name: Release smoke
+        run: ./scripts/ci-step.sh "Release smoke" ./scripts/test-harness.sh release
+      - name: Clean-host VM
+        run: ./scripts/ci-step.sh "Clean-host VM" ./scripts/test-harness.sh clean-host
+      - name: Dogfood
+        run: ./scripts/ci-step.sh "Dogfood" ./scripts/test-harness.sh dogfood
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ci-failure-logs
+          path: .ci-logs
+          if-no-files-found: ignore

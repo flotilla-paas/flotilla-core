@@ -52,6 +52,8 @@ Other useful entry points:
 
 The first local run builds the test environment image and is slower. Later runs
 reuse the cached image; set `FLOTILLA_REBUILD_HARNESS=1` to force a rebuild.
+Remote jobs set `FLOTILLA_HARNESS_CACHE=gha` to use the GitHub Actions buildx
+cache for the harness image.
 
 Nested test images are pinned by digest: the harness base (`docker:29-dind`),
 dogfood service bases (`nginx:1.27-alpine`, `python:3.12-alpine`), PostgreSQL,
@@ -63,7 +65,7 @@ SHA-512. Update these deliberately when refreshing test dependencies.
 
 | Suite | What it proves | Runs locally | Runs in CI |
 |---|---|---|---|
-| `verify` | Go formatting, vet, unit/component tests, build, golangci-lint, opinion checks, shell syntax and shellcheck | yes | yes |
+| `verify` | Go formatting, vet, unit/component tests, build, golangci-lint, opinion checks, actionlint workflow checks, shell syntax and shellcheck | yes | yes |
 | `console` | Locked `npm ci`, Console lint, typecheck, Vitest tests, Next static export | yes | yes |
 | `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge, and real ACME HTTP-01 issuance/failure/expiry-window handling against pinned Pebble | yes | yes |
 | `release` | Staged release build via the harness, checksum verification, clean-prefix install, idempotent reinstall, tamper rejection, missing-Docker guidance, unit rendering, uninstall state retention, and explicit state purge | yes | yes |
@@ -128,7 +130,12 @@ environment/service/release/attachment rows.
 - Do not print secrets. Tests generate ephemeral credentials and keep them in
   `0600` temporary files.
 - Keep CI thin: `.github/workflows/ci.yml` and `.github/workflows/release.yml`
-  call the same launcher and suites used locally.
+  call the same launcher and suites used locally. The shared suite workflow is
+  `.github/workflows/verify.yml`; both push/PR CI and the release workflow call
+  it.
+- CI steps run through `scripts/ci-step.sh`, which emits a public `::error`
+  annotation, appends the failure tail to the step summary, and writes the full
+  log to `.ci-logs/` for upload as a failure artifact.
 
 ## Runbook recipes
 
@@ -139,8 +146,23 @@ and operator install/upgrade/restore. Expected-gap runbooks (forum, edge
 ingestion, game server, home cloud, Vercel-style previews) record missing
 capabilities as failures rather than hiding them with shims.
 
+## Release workflow
+
+- `push` of a `v*.*.*` tag and `workflow_dispatch` with an existing `tag` input
+  both run the release workflow. Use `workflow_dispatch` to rerun a failed
+  publish without moving a tag.
+- Release tags containing a hyphen (for example `v1.1.0-rc.1`) publish as
+  prereleases. Push an RC tag through the full release workflow before creating
+  the final release tag.
+- The release job runs after the shared verification workflow, creates a dark
+  draft release with assets, builds and pushes the Console OCI image, and only
+  then publishes the GitHub release. A failure leaves the draft unpublished
+  for an idempotent retry.
+- The Console GHCR package must exist and be public; changing organization
+  package visibility is a one-time manual GitHub UI operation because the API
+  does not expose it.
+
 ## Not automated yet
 
-The broader runbook recipes cataloged in [`RUNBOOKS.md`](./RUNBOOKS.md) and
-remote delivery of the pinned GitHub installer URL after push/tag are
+The broader runbook recipes cataloged in [`RUNBOOKS.md`](./RUNBOOKS.md) are
 follow-up work tracked in the workflow tickets.

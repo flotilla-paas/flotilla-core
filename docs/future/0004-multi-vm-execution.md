@@ -1,8 +1,7 @@
 # 0004 — Multi-VM execution with worker agents
 
-Status: future candidate for v1.1 (tentative); first intended personal
-deployment target. Not planned for v1.0; evaluate after the v1.0 self-host
-release and a dedicated design spike.
+Status: v1.1 milestone (scope agreed for planning; design spike next). First
+intended personal deployment target. Not part of v1.0.
 
 ## Context
 
@@ -31,9 +30,13 @@ of thought in the Console, CLI, and API.
 Multi-VM needs an explicit machine record; v1.0 deliberately has no node
 registry or fleet screen because there is only one host.
 
-- A node is created by a one-time join token and an explicit join command
-  (`flotilla join --control-plane ... --token ...`), not by scanning the
-  network. Enrollment must support token expiry, single use, revocation, node
+- A node joins with a one-time enrollment key, not by scanning the network.
+  The UX should be as simple as Defined Networking's Nebula flow: install via
+  curl one-liner or apt package, then run
+  `flotilla-agent enroll <enrollment-key>` (one token, no hand-edited
+  certificate/config files). The key carries or resolves the control-plane
+  endpoint; the agent obtains and rotates its mTLS identity automatically.
+  Enrollment must support token expiry, single use, revocation, node
   decommission/drain, re-enrollment, and rotation of node credentials.
 - The outbound mTLS agent reports non-secret machine facts: hostname/addresses,
   OS/architecture, container runtime versions, resource capacity, labels,
@@ -56,11 +59,14 @@ registry or fleet screen because there is only one host.
 
 ## Narrow candidate / scope boundary
 
-- Single control plane VM with SQLite; no HA control plane or consensus layer.
+- Single control plane VM with SQLite; no HA control plane, succession, or
+  consensus layer (deferred to `0009`).
 - Worker VMs run a small outbound-connecting agent over mTLS.
 - Agent owns local container reconciliation using the existing Backend seam.
-- Explicit placement first: assign a service to a machine; all replicas remain
-  on that machine initially.
+- Automatic placement is the default: adding a service to the cluster lets
+  Flotilla choose an eligible node (and keep replicas on a node initially).
+  Explicit placement is an optional constraint/escape hatch when an operator
+  wants a service on a specific node.
 - Node registry, enrollment/revocation, machine facts, node listing, and
   copyable connection hints are required for this milestone; v1.0 keeps the
   single-host surface free of fake node controls.
@@ -74,7 +80,8 @@ registry or fleet screen because there is only one host.
   private network; Proxmox is the concrete first environment, not a hard
   product dependency.
 - Single-VM remains the default deployment mode and must not gain mandatory
-  machine/agent concepts.
+  machine/agent concepts. Multi-node users should not be forced to name machines
+  for ordinary services; explicit placement is available when needed.
 - Console/CLI expose placement and nodes as an advanced capability without
   turning machines or fleet health into the primary navigation or default
   vocabulary. No browser terminal or stored SSH keys.
@@ -101,8 +108,8 @@ later backend option behind the same execution seam.
   ingress and DNS; how ACME HTTP-01 challenges route to the right machine.
 - Secret distribution to agents and ensuring plaintext secrets are not persisted
   outside the control plane or leaked in logs.
-- Explicit placement only vs a minimal placement policy; how machine loss is
-  surfaced and handled without automatic stateful rescheduling.
+- Automatic placement policy and explicit placement constraints; how machine
+  loss is surfaced and handled without automatic stateful rescheduling.
 - Backup/restore targeting another machine and verifying that restored data is
   valid before serving.
 - Whether attachments require same-machine placement initially or a configured
@@ -130,5 +137,5 @@ later backend option behind the same execution seam.
    Kubernetes vocabulary stays out of the default UX, secrets remain
    control-plane owned, and API/CLI/Console parity holds.
 
-Verdict: defer to a tentative v1.1 milestone and design spike after the v1.0
-self-host release; do not add multi-VM implementation work to v1.0.
+Verdict: v1.1 milestone after the v1.0 self-host release; begin with a
+dedicated design spike, and keep control-plane succession deferred to `0009`.

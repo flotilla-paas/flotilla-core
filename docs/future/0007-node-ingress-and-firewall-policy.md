@@ -1,6 +1,7 @@
 # 0007 — Node ingress profile and firewall policy boundary
 
-Status: future idea, candidate for v1.x. Not part of v1.0.
+Status: preflight/recommended rules planned for v1.1; automatic host firewall
+mutation remains optional later work. Not part of v1.0.
 
 ## Context
 

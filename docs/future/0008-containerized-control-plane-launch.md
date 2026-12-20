@@ -1,5 +1,8 @@
 # Containerized control-plane launch
 
+Status: target v1.2 candidate; deferred from v1.1 to keep the multi-VM
+milestone focused.
+
 ## Idea
 
 Let users launch Flotilla itself in a Docker container from a published image,
