@@ -51,6 +51,24 @@ curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0-
   | FLOTILLA_VERSION=v1.0.0-rc.1 sh
 ```
 
+## Worker agents and multi-VM
+
+The release archive includes `flotilla-agent` and
+`deploy/flotilla-agent.service`. Set `FLOTILLA_AGENT_ADVERTISE=<control-plane
+LAN address>:9443` on the control plane so enrollment keys and the agent TLS
+certificate use an address workers can reach. Install the agent on a worker
+with the pinned installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/<tag>/deploy/install-agent.sh \
+  | FLOTILLA_VERSION=<tag> sh
+```
+
+Create a single-use key with `flotilla nodes enroll-key`, then run
+`sudo flotilla-agent enroll <key>` on the worker. See
+[`docs/V1.1-MULTI-VM.md`](./V1.1-MULTI-VM.md) for ports, placement, and the
+full local-network dogfood flow.
+
 ## Console container image
 
 Each release workflow publishes the static Console as
@@ -78,7 +96,8 @@ cp -a "/tmp/flotilla-$TAG/deploy" /usr/local/share/flotilla/deploy
 
 Then install `deploy/flotillad.service` after replacing the placeholders
 (`@BIN_DIR@`, `@STATE_ROOT@`, `@LISTEN@`, `@PUBLIC_SUFFIX@`, `@INGRESS_MODE@`,
-`@NGINX_CONF_DIR@`, `@TRUSTED_PROXIES@`).
+`@NGINX_CONF_DIR@`, `@TRUSTED_PROXIES@`, `@AGENT_LISTEN@`,
+`@AGENT_ADVERTISE@`).
 
 ## Upgrade
 

@@ -22,6 +22,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/config"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
+	"github.com/flotilla-paas/flotilla-core/internal/fleet"
 	"github.com/flotilla-paas/flotilla-core/internal/reconciler"
 	"github.com/flotilla-paas/flotilla-core/internal/router"
 	"github.com/flotilla-paas/flotilla-core/internal/store"
@@ -117,8 +118,21 @@ func main() {
 		}
 	}()
 
+	agentCP, err := fleet.NewControlPlane(st, fleet.ControlPlaneConfig{
+		Listen:    cfg.AgentListen,
+		Advertise: cfg.AgentAdvertise,
+		DataDir:   filepath.Join(cfg.Root, "data"),
+		Logf:      logf,
+	})
+	if err != nil {
+		logger.Fatalf("agent listener: %v", err)
+	}
+	defer agentCP.Close()
+
+	fleetBackend := fleet.NewFleetBackend(db, st, agentCP.Hub(), ng, store.LocalNodeID, logf)
 	bld := build.New()
-	ctrl := reconciler.NewController(st, db, bld, sealer, ng, ingress, logf)
+	ctrl := reconciler.NewController(st, fleetBackend, bld, sealer, ng, ingress, logf)
+	ctrl.SetFleet(agentCP)
 	ctrl.SetPublicSuffix(cfg.PublicSuffix)
 	ctrl.SetBackupsDir(cfg.BackupsDir)
 	ctrl.SetCertManager(certMgr)
@@ -143,9 +157,11 @@ func main() {
 		logf("recover interrupted releases: %v", err)
 	}
 
-	loop := reconciler.NewLoop(ctrl, 30*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go agentCP.Start(ctx)
+	logf("agent control plane listening on %s (endpoint %s)", cfg.AgentListen, agentCP.Endpoint())
+	loop := reconciler.NewLoop(ctrl, 30*time.Second)
 	loop.Start(ctx)
 	defer loop.Stop()
 	sampler := reconciler.NewMetricsSampler(st, db, logf)

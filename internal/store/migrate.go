@@ -129,6 +129,7 @@ var migrations = []migration{
 	{version: 11, up: migratePersistenceBackups},
 	{version: 12, up: migrateBackupRetention},
 	{version: 13, up: migrateMetricsSamples},
+	{version: 14, up: migrateNodes},
 }
 
 func migrate(db *sql.DB) error {
@@ -483,6 +484,47 @@ func migrateBackupRetention(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func migrateNodes(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS nodes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  draining INTEGER NOT NULL DEFAULT 0,
+  is_local INTEGER NOT NULL DEFAULT 0,
+  address TEXT NOT NULL DEFAULT '',
+  proxy_port INTEGER NOT NULL DEFAULT 0,
+  agent_version TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '',
+  arch TEXT NOT NULL DEFAULT '',
+  connection_hint TEXT NOT NULL DEFAULT '',
+  last_seen_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL,
+  updated_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_enrollment_keys (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  prefix TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  used_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_node_enrollment_keys_hash ON node_enrollment_keys(token_hash);
+ALTER TABLE services ADD COLUMN node_id TEXT NOT NULL DEFAULT 'node_local';
+`); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO nodes (id,name,status,draining,is_local,address,proxy_port,agent_version,os,arch,connection_hint,last_seen_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		LocalNodeID, "control-plane", NodeStatusOnline, 0, 1, "", 0, "", "", "", "", now, now, now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE services SET node_id=? WHERE node_id IS NULL OR node_id=''`, LocalNodeID)
+	return err
 }
 
 func migrationEnvironmentID(pid ProjectID) EnvironmentID {

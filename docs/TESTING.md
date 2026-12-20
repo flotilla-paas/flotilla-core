@@ -65,9 +65,9 @@ SHA-512. Update these deliberately when refreshing test dependencies.
 
 | Suite | What it proves | Runs locally | Runs in CI |
 |---|---|---|---|
-| `verify` | Go formatting, vet, unit/component tests, build, golangci-lint, opinion checks, actionlint workflow checks, shell syntax and shellcheck | yes | yes |
+| `verify` | Go formatting, vet, unit/component tests (including fleet mTLS agent RPC tests), build, golangci-lint, opinion checks, actionlint workflow checks, shell syntax and shellcheck | yes | yes |
 | `console` | Locked `npm ci`, Console lint, typecheck, Vitest tests, Next static export | yes | yes |
-| `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge, and real ACME HTTP-01 issuance/failure/expiry-window handling against pinned Pebble | yes | yes |
+| `integration` | Real Docker rolling deploy, health gate, scale, rollback, self-heal, volume backup/restore/purge, real ACME HTTP-01 issuance/failure/expiry-window handling against pinned Pebble, and real worker-agent mTLS enrollment/proxy/remote reconcile/logs/metrics lifecycle | yes | yes |
 | `release` | Staged release build via the harness, checksum verification, clean-prefix install, idempotent reinstall, tamper rejection, missing-Docker guidance, unit rendering, uninstall state retention, and explicit state purge | yes | yes |
 | `clean-host` | Clean Debian 12 VM built from a pinned cloud image: systemd install/start/restart/upgrade/uninstall, secret/token handling, state retention/purge, and installer-driven v0 SQLite migration | yes | yes |
 | `dogfood` | Release staging/install and the full product loop with real Docker/nginx/TLS, API, CLI, Console/Playwright, webhook rejection/replay, rollback/domain invariance, actual `flotilla-web` and `flotilla-demo` stacks, custom-domain verification, backup/restore/purge, and cleanup | yes | yes |

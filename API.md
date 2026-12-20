@@ -11,7 +11,7 @@ All request/response bodies are JSON unless noted; SSE endpoints stream
 Conventions:
 
 - IDs are opaque and prefixed: `prj_`, `env_`, `svc_`, `rel_`, `op_`, `dom_`, `att_`,
-  `evt_`, `bkp_`, `adm_`, `ses_`, `tok_`.
+  `evt_`, `bkp_`, `adm_`, `ses_`, `tok_`, `nod_`, `nek_`.
 - Timestamps are UTC RFC3339.
 - Lists use cursor pagination: `?limit=N&cursor=...`. Default limit is 50, maximum 200.
   Responses include `limit` and, when more items exist, `next_cursor`.
@@ -221,6 +221,31 @@ marked failed with `interrupted`, uncommitted target releases are not activated,
 reconciled from the last committed release.
 
 ---
+
+## Nodes and placement
+
+v1.1 adds a node registry and worker-agent placement. The local control-plane
+node is `node_local`; workers enroll with a single-use enrollment key and
+connect outbound over mTLS to the control-plane agent listener (default TCP
+`9443`).
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| GET | `/nodes` | — | Cursor-paginated list of registered nodes with status, draining, address, proxy port, agent/OS/arch, connection hint, and `is_local` |
+| GET | `/nodes/{id}` | — | Node detail |
+| PATCH | `/nodes/{id}` | `{"draining":true}` or `{"connection_hint":"user@host[:port]"}` | Drain/undrain for automatic placement, or store a non-secret SSH connection hint. The local node cannot be drained. |
+| DELETE | `/nodes/{id}` | — | Remove a worker node after its services are destroyed; disconnects its agent and rejects future connections. The local node cannot be removed. |
+| POST | `/nodes/enroll-keys` | `{"ttl_seconds":3600}` (optional) | Create a single-use enrollment key valid for up to the requested TTL. Returns `key`, `command` (`flotilla-agent enroll <key>`), and `expires_at`. The key embeds the control-plane endpoint and CA; only its hash is stored. |
+
+Service create/update accepts optional `node_id`. When omitted, Flotilla
+automatically places the service on an online, non-draining node with the
+fewest assigned services (workers preferred on ties). Explicit placement is
+allowed before the service has an active release. Attachments require both
+services on the same node in v1.1. Worker-hosted services are routed by the
+control-plane nginx to the owning worker's local proxy; volumes remain local to
+the node and backup/restore streams cross the authenticated agent channel.
+See [`docs/V1.1-MULTI-VM.md`](./docs/V1.1-MULTI-VM.md) for enrollment and
+local-network setup.
 
 ## Env vars / secrets
 

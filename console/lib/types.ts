@@ -7,6 +7,7 @@ export type DomainID = string;
 export type AttachmentID = string;
 export type BackupID = string;
 export type TokenID = string;
+export type NodeID = string;
 
 export type OperationStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 export type ServiceType = "web" | "database";
@@ -14,6 +15,7 @@ export type SourceType = "image" | "git";
 export type ReleaseStatus = "pending" | "building" | "built" | "active" | "inactive" | "failed";
 export type DomainStatus = "pending" | "verified" | "active" | "error";
 export type CertificateStatus = "none" | "pending" | "renewing" | "active" | "error";
+export type NodeStatus = "pending" | "online" | "offline";
 
 export interface Admin {
   id: string;
@@ -37,6 +39,23 @@ export interface APIToken {
   expires_at?: string;
   last_used_at?: string;
   revoked_at?: string;
+}
+
+export interface Node {
+  id: NodeID;
+  name: string;
+  status: NodeStatus;
+  draining: boolean;
+  is_local: boolean;
+  address?: string;
+  proxy_port?: number;
+  agent_version?: string;
+  os?: string;
+  arch?: string;
+  connection_hint?: string;
+  last_seen_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Project {
@@ -76,6 +95,7 @@ export interface Service {
   active_release_id?: ReleaseID;
   engine?: string;
   data_path?: string;
+  node_id?: NodeID;
   created_at: string;
   updated_at: string;
 }

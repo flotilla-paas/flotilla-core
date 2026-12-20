@@ -1007,3 +1007,111 @@ func TestValidationRejectsBadServiceInput(t *testing.T) {
 		}
 	}
 }
+
+func TestServicePlacementAutomaticAndExplicit(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	local, err := ctrl.Store().GetNode(ctx, store.LocalNodeID)
+	if err != nil {
+		t.Fatalf("local node: %v", err)
+	}
+	if !local.IsLocal {
+		t.Fatal("local node missing is_local")
+	}
+	p, err := ctrl.CreateProject(ctx, "Placement")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("envs: %v", err)
+	}
+	now := time.Now().UTC()
+	worker := &store.Node{ID: "nod_worker", Name: "worker", Status: store.NodeStatusOnline, Address: "10.0.0.5", ProxyPort: 18080, CreatedAt: now, UpdatedAt: now}
+	if err := ctrl.Store().CreateNode(ctx, worker); err != nil {
+		t.Fatalf("create worker: %v", err)
+	}
+	auto, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "auto", Type: store.TypeWeb, Source: store.SourceImage, Image: "nginx:latest",
+	})
+	if err != nil {
+		t.Fatalf("create auto service: %v", err)
+	}
+	if auto.NodeID != worker.ID {
+		t.Fatalf("auto placement node = %q, want %q", auto.NodeID, worker.ID)
+	}
+	explicit, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "explicit", Type: store.TypeWeb, Source: store.SourceImage, Image: "nginx:latest", NodeID: store.LocalNodeID,
+	})
+	if err != nil {
+		t.Fatalf("create explicit service: %v", err)
+	}
+	if explicit.NodeID != store.LocalNodeID {
+		t.Fatalf("explicit node = %q, want local", explicit.NodeID)
+	}
+	dbSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "db", Type: store.TypeDatabase, Source: store.SourceImage, Image: "postgres:16", Engine: store.EnginePostgres, NodeID: store.LocalNodeID,
+	})
+	if err != nil {
+		t.Fatalf("create db: %v", err)
+	}
+	if _, err := ctrl.Store().GetService(ctx, explicit.ID); err != nil {
+		t.Fatalf("get explicit: %v", err)
+	}
+	if err := ctrl.Attach(ctx, explicit.ID, dbSvc.ID, "DATABASE_URL"); err != nil {
+		t.Fatalf("same-node attach failed: %v", err)
+	}
+	if err := ctrl.Attach(ctx, auto.ID, dbSvc.ID, "DATABASE_URL"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("cross-node attach err = %v", err)
+	}
+	draining := true
+	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{Draining: &draining}); err != nil {
+		t.Fatalf("drain worker: %v", err)
+	}
+	if _, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "drained", Type: store.TypeWeb, Source: store.SourceImage, Image: "nginx:latest", NodeID: worker.ID,
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("draining placement err = %v", err)
+	}
+	if err := ctrl.DeleteNode(ctx, store.LocalNodeID); !errors.Is(err, ErrValidation) {
+		t.Fatalf("remove local node err = %v", err)
+	}
+	if err := ctrl.DeleteNode(ctx, worker.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("remove node with services err = %v", err)
+	}
+	hint := "root@10.0.0.5"
+	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{ConnectionHint: &hint}); err != nil {
+		t.Fatalf("set hint: %v", err)
+	}
+	badHint := "not a hint"
+	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{ConnectionHint: &badHint}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad hint err = %v", err)
+	}
+}
+
+func TestUpdateServicePlacementRules(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	sv := newTestService(t, ctrl)
+	now := time.Now().UTC()
+	worker := &store.Node{ID: "nod_worker", Name: "worker", Status: store.NodeStatusOnline, CreatedAt: now, UpdatedAt: now}
+	if err := ctrl.Store().CreateNode(ctx, worker); err != nil {
+		t.Fatalf("create worker: %v", err)
+	}
+	target := worker.ID
+	updated, err := ctrl.UpdateServiceSpec(ctx, sv.ID, UpdateSpecInput{NodeID: &target})
+	if err != nil {
+		t.Fatalf("update placement: %v", err)
+	}
+	if updated.NodeID != target {
+		t.Fatalf("node = %q, want %q", updated.NodeID, target)
+	}
+	updated.ActiveReleaseID = "rel_active"
+	if err := ctrl.Store().UpdateService(ctx, updated); err != nil {
+		t.Fatalf("set active: %v", err)
+	}
+	local := store.LocalNodeID
+	if _, err := ctrl.UpdateServiceSpec(ctx, sv.ID, UpdateSpecInput{NodeID: &local}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("move active service err = %v", err)
+	}
+}

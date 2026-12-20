@@ -75,6 +75,29 @@ if [ "$(cat "$STATE/data/setup-token")" != "$SECRET_MARKER" ]; then
   exit 1
 fi
 
+echo "==> agent install"
+AGENT_CONFIG_DIR="$TMP/agent-config"
+./deploy/install-agent.sh \
+  --version "$VERSION" \
+  --base-url "file://$OUT" \
+  --prefix "$PREFIX" \
+  --systemd-dir "$UNITS" \
+  --config-dir "$AGENT_CONFIG_DIR" >/dev/null
+if [ ! -x "$PREFIX/bin/flotilla-agent" ]; then
+  echo "error: installed agent binary missing" >&2
+  exit 1
+fi
+grep -Fq "$VERSION" <<< "$("$PREFIX/bin/flotilla-agent" version)"
+if [ ! -f "$UNITS/flotilla-agent.service" ]; then
+  echo "error: agent systemd unit not rendered" >&2
+  exit 1
+fi
+grep -Fq "ExecStart=$PREFIX/bin/flotilla-agent run" "$UNITS/flotilla-agent.service"
+if [ "$(stat -c %a "$AGENT_CONFIG_DIR")" != "700" ]; then
+  echo "error: agent config directory mode is not 0700" >&2
+  exit 1
+fi
+
 echo "==> idempotent reinstall"
 FLOTILLA_NO_START=1 ./deploy/install.sh \
   --version "$VERSION" \
@@ -109,11 +132,11 @@ echo "==> uninstall preserves state and removes installed files"
   --root "$STATE" \
   --systemd-dir "$UNITS" \
   --nginx-conf-dir "$NGINX_CONF" >/dev/null
-if [ -e "$PREFIX/bin/flotillad" ] || [ -e "$PREFIX/bin/flotilla" ] || [ -e "$PREFIX/share/flotilla" ]; then
+if [ -e "$PREFIX/bin/flotillad" ] || [ -e "$PREFIX/bin/flotilla" ] || [ -e "$PREFIX/bin/flotilla-agent" ] || [ -e "$PREFIX/share/flotilla" ]; then
   echo "error: uninstall left installed files behind" >&2
   exit 1
 fi
-if [ -e "$UNITS/flotillad.service" ]; then
+if [ -e "$UNITS/flotillad.service" ] || [ -e "$UNITS/flotilla-agent.service" ]; then
   echo "error: uninstall left systemd unit behind" >&2
   exit 1
 fi

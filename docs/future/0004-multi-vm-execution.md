@@ -1,6 +1,6 @@
 # 0004 — Multi-VM execution with worker agents
 
-Status: v1.1 milestone (scope agreed for planning; design spike next). First
+Status: v1.1 implementation in progress; see [`docs/V1.1-MULTI-VM.md`](../V1.1-MULTI-VM.md). First
 intended personal deployment target. Not part of v1.0.
 
 ## Context

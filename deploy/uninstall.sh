@@ -68,6 +68,18 @@ remove_path() {
 }
 
 UNIT="$SYSTEMD_DIR/flotillad.service"
+AGENT_UNIT="$SYSTEMD_DIR/flotilla-agent.service"
+if [ -f "$AGENT_UNIT" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      systemctl disable --now flotilla-agent >/dev/null 2>&1 || true
+    else
+      sudo systemctl disable --now flotilla-agent >/dev/null 2>&1 || true
+    fi
+  fi
+  remove_path "$AGENT_UNIT"
+  echo "==> removed systemd unit $AGENT_UNIT"
+fi
 if [ -f "$UNIT" ]; then
   if command -v systemctl >/dev/null 2>&1; then
     if [ "$(id -u)" -eq 0 ]; then
@@ -104,6 +116,7 @@ fi
 
 remove_path "$PREFIX/bin/flotillad"
 remove_path "$PREFIX/bin/flotilla"
+remove_path "$PREFIX/bin/flotilla-agent"
 remove_path "$PREFIX/share/flotilla"
 echo "==> removed Flotilla binaries and assets from $PREFIX"
 

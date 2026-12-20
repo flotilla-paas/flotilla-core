@@ -128,8 +128,8 @@ func renderService(a *App, raw []byte, s Service) error {
 	if a.global.JSON {
 		return a.writeJSON(raw)
 	}
-	return writeTable(a.stdout, []string{"ID", "ENVIRONMENT", "NAME", "SLUG", "TYPE", "SOURCE", "REPLICAS", "ACTIVE_RELEASE"}, [][]string{{
-		string(s.ID), string(s.EnvironmentID), s.Name, s.Slug, string(s.Type), string(s.Source), fmt.Sprintf("%d", s.Replicas), string(s.ActiveReleaseID),
+	return writeTable(a.stdout, []string{"ID", "ENVIRONMENT", "NAME", "SLUG", "TYPE", "SOURCE", "REPLICAS", "NODE", "ACTIVE_RELEASE"}, [][]string{{
+		string(s.ID), string(s.EnvironmentID), s.Name, s.Slug, string(s.Type), string(s.Source), fmt.Sprintf("%d", s.Replicas), string(s.NodeID), string(s.ActiveReleaseID),
 	}})
 }
 
@@ -143,9 +143,9 @@ func renderServices(a *App, items []json.RawMessage) error {
 		if err := json.Unmarshal(item, &s); err != nil {
 			return fmt.Errorf("decode service: %w", err)
 		}
-		rows = append(rows, []string{string(s.ID), string(s.EnvironmentID), s.Name, s.Slug, string(s.Type), string(s.Source), fmt.Sprintf("%d", s.Replicas), string(s.ActiveReleaseID)})
+		rows = append(rows, []string{string(s.ID), string(s.EnvironmentID), s.Name, s.Slug, string(s.Type), string(s.Source), fmt.Sprintf("%d", s.Replicas), string(s.NodeID), string(s.ActiveReleaseID)})
 	}
-	return writeTable(a.stdout, []string{"ID", "ENVIRONMENT", "NAME", "SLUG", "TYPE", "SOURCE", "REPLICAS", "ACTIVE_RELEASE"}, rows)
+	return writeTable(a.stdout, []string{"ID", "ENVIRONMENT", "NAME", "SLUG", "TYPE", "SOURCE", "REPLICAS", "NODE", "ACTIVE_RELEASE"}, rows)
 }
 
 func renderOperation(a *App, raw []byte, op Operation) error {

@@ -15,6 +15,7 @@ type Intent struct {
 	ServiceID       store.ServiceID
 	ProjectID       store.ProjectID
 	EnvironmentID   store.EnvironmentID
+	NodeID          store.NodeID
 	ServiceSlug     string
 	ProjectSlug     string
 	EnvironmentSlug string

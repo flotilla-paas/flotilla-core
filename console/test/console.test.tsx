@@ -27,7 +27,7 @@ const service: M.ServiceView = {
   backups: [],
 };
 
-const emptyModel: M.Model = { projects: [{ id: "prj_1", name: "demo", slug: "demo", environments: [{ id: "env_1", project_id: "prj_1", name: "Production", slug: "production", created_at: "" }] }], services: [service], operations: [], tokens: [], archives: [], admin: "admin" };
+const emptyModel: M.Model = { projects: [{ id: "prj_1", name: "demo", slug: "demo", environments: [{ id: "env_1", project_id: "prj_1", name: "Production", slug: "production", created_at: "" }] }], services: [service], operations: [], tokens: [], archives: [], nodes: [], admin: "admin" };
 
 function fakeClient(overrides: Partial<ApiClient> = {}): ApiClient {
   return {

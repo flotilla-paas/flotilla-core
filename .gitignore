@@ -1,6 +1,7 @@
 # --- Build artifacts ---
 /bin/
 /flotillad
+/flotilla-agent
 *.exe
 *.test
 *.out

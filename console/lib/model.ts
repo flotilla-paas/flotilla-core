@@ -4,6 +4,7 @@ import type {
   Domain,
   EnvVar,
   Environment,
+  Node,
   Operation,
   OperationEvent,
   Project,
@@ -139,12 +140,28 @@ export interface TokenView {
   lastUsed?: number;
 }
 
+export interface NodeView {
+  id: string;
+  name: string;
+  status: string;
+  draining: boolean;
+  local: boolean;
+  address: string;
+  port: number;
+  agent: string;
+  os: string;
+  arch: string;
+  hint: string;
+  lastSeen?: number;
+}
+
 export interface Model {
   projects: ProjectView[];
   services: ServiceView[];
   operations: OperationView[];
   tokens: TokenView[];
   archives: BackupView[];
+  nodes: NodeView[];
   admin: string;
 }
 
@@ -262,6 +279,23 @@ export function mapDomain(domain: Domain): DomainView {
     dnsInstructions: domain.dns_instructions,
     dnsTarget: domain.dns_verification_target,
     certError: domain.certificate_error,
+  };
+}
+
+export function mapNode(node: Node): NodeView {
+  return {
+    id: node.id,
+    name: node.name,
+    status: node.status,
+    draining: node.draining,
+    local: node.is_local,
+    address: node.address ?? "",
+    port: node.proxy_port ?? 0,
+    agent: node.agent_version ?? "",
+    os: node.os ?? "",
+    arch: node.arch ?? "",
+    hint: node.connection_hint ?? "",
+    lastSeen: node.last_seen_at ? Date.parse(node.last_seen_at) : undefined,
   };
 }
 
@@ -435,7 +469,7 @@ export function desired(service: ServiceView): ReleaseView | undefined {
 }
 
 export function emptyModel(): Model {
-  return { projects: [], services: [], operations: [], tokens: [], archives: [], admin: "" };
+  return { projects: [], services: [], operations: [], tokens: [], archives: [], nodes: [], admin: "" };
 }
 
 export function projectEnvironments(project: ProjectView | undefined): Environment[] {

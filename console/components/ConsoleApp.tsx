@@ -13,6 +13,7 @@ import type {
   MetricPoint,
   Operation,
   OperationEvent,
+  Node,
   Project,
   Release,
   Service,
@@ -107,6 +108,64 @@ function OperationFilters({ filter, setFilter, scope, setScope }: { filter: stri
 
 function Panel({ title, text, action, children }: { title: string; text?: string; action?: ReactNode; children: ReactNode }) {
   return <section className={card}><div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5"><div><h2 className="text-lg font-bold tracking-tight">{title}</h2>{text && <p className="mt-0.5 text-sm text-muted">{text}</p>}</div>{action}</div>{children}</section>;
+}
+
+export function NodesView({ client, nodes, refresh, notice }: { client: ApiClient; nodes: M.NodeView[]; refresh: () => void; notice: (value: string) => void }) {
+  const [command, setCommand] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const createKey = async () => {
+    setBusy("key");
+    setError("");
+    try {
+      const result = await client.post<{ command: string }>("/nodes/enroll-keys", {});
+      setCommand(result.command);
+      refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+  const toggleDrain = async (node: M.NodeView) => {
+    setBusy(node.id);
+    setError("");
+    try {
+      await client.patch(`/nodes/${encodeURIComponent(node.id)}`, { draining: !node.draining });
+      refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+  const removeNode = async (node: M.NodeView) => {
+    setBusy(node.id);
+    setError("");
+    try {
+      await client.delete(`/nodes/${encodeURIComponent(node.id)}`);
+      refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+  return <div className="grid gap-5">
+    <div><div className="mb-1.5 flex items-center gap-2 text-xs font-bold tracking-[.14em] text-muted uppercase"><Icon name="layers" size={15}/> Advanced</div><h1 className="text-[34px] leading-tight font-bold tracking-[-.05em]">Nodes</h1><p className="mt-1.5 text-sm text-muted">Control plane and worker machines available for automatic or explicit placement.</p></div>
+    <Panel title="Cluster nodes" text="Workers connect outbound with mTLS; public ingress stays on the control plane." action={<Button variant="primary" icon="plus" disabled={busy === "key"} onClick={() => void createKey()}>{busy === "key" ? "Creating…" : "Create enrollment key"}</Button>}>
+      {error && <div role="alert" className="border-b border-line bg-[#fff1f4] px-5 py-3 text-sm text-[#892d45]">{error}</div>}
+      {command && <div className="grid gap-2 border-b border-line bg-[#faf9fd] px-5 py-4"><p className="text-sm font-semibold">Install the agent on the worker, then run:</p><code className="block overflow-x-auto rounded-lg bg-white p-3 text-xs break-all">{command}</code><p className="text-sm text-muted">The key is single-use and expires automatically. Put the worker on a network reachable from this control plane.</p></div>}
+      {nodes.length ? <div role="table" aria-label="Nodes" className="divide-y divide-line">
+        {nodes.map(node => <div role="row" key={node.id} className="grid gap-3 px-5 py-3.5 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,.8fr)_minmax(0,.9fr)_auto] sm:items-center">
+          <div className="min-w-0"><p className="truncate font-mono text-sm font-semibold">{node.name}</p><p className="mt-0.5 truncate text-xs text-muted">{node.id}{node.local ? " · control plane" : node.os ? ` · ${node.os}/${node.arch}` : ""}</p></div>
+          <div><Badge>{node.local ? "Live" : node.status === "online" ? "Live" : node.status === "offline" ? "Inactive" : "Pending"}</Badge>{node.draining && <span className="ml-2 text-xs font-semibold text-[#815111]">Draining</span>}</div>
+          <div className="min-w-0 text-sm text-muted">{node.local ? "Local Docker" : node.address ? `${node.address}:${node.port}` : "—"}{node.agent && <span className="block text-xs">{node.agent}</span>}</div>
+          {!node.local && <div className="flex flex-wrap justify-end gap-2"><Button disabled={busy === node.id} onClick={() => void toggleDrain(node)}>{node.draining ? "Undrain" : "Drain"}</Button><Button variant="danger" disabled={busy === node.id} onClick={() => void removeNode(node)}>Remove</Button></div>}
+        </div>)}
+      </div> : <Empty title="No nodes yet" text="Create an enrollment key and run flotilla-agent enroll on a worker."/>}
+    </Panel>
+  </div>;
 }
 
 function Details({ rows }: { rows: [string, ReactNode][] }) {
@@ -600,7 +659,7 @@ export function ActionDialog({
       {source === "git" ? <>{input("Repository URL", "repo", { required: true, type: "url", placeholder: "https://github.com/owner/repo" })}{input("Branch or ref", "ref", { required: true, defaultValue: "main" })}</> : input("Image", "image", { required: true, placeholder: type === "database" ? "postgres:16" : "ghcr.io/owner/service:latest" })}
       {type === "database" && <Field label="Database engine"><select className={control} name="engine" value={engine} onChange={e => { setEngine(e.target.value); setPort(e.target.value === "redis" ? 6379 : ["mysql", "mariadb"].includes(e.target.value) ? 3306 : 5432) }}>{["postgresql", "postgres", "mysql", "mariadb", "redis"].map(x => <option key={x}>{x}</option>)}</select></Field>}
       <div className="grid gap-3 sm:grid-cols-2">{input("Port", "port", { type: "number", min: 1, max: 65535, required: true, value: port, onChange: e => setPort(Number(e.target.value)) })}{input("Replicas", "replicas", { type: "number", min: 1, step: 1, defaultValue: 1, required: true })}</div>
-      <details className="rounded-lg border border-line px-3"><summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold"><Icon name="down" size={14}/> Advanced runtime settings</summary><div className="grid gap-3 pb-3">{source === "git" && input("Build path", "path", { placeholder: "." })}{input("Start command", "command", { placeholder: "Use source default" })}{input("Health path", "health", { placeholder: "/health", defaultValue: type === "web" ? "/health" : "" })}{type === "database" && input("Data path", "dataPath", { placeholder: "Use engine default" })}</div></details>
+      <details className="rounded-lg border border-line px-3"><summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold"><Icon name="down" size={14}/> Advanced runtime settings</summary><div className="grid gap-3 pb-3">{source === "git" && input("Build path", "path", { placeholder: "." })}{input("Start command", "command", { placeholder: "Use source default" })}{input("Health path", "health", { placeholder: "/health", defaultValue: type === "web" ? "/health" : "" })}{type === "database" && input("Data path", "dataPath", { placeholder: "Use engine default" })}{model.nodes.length > 1 && <Field label="Placement" hint="Automatic chooses the least-loaded online node. Explicit placement can only be changed before the first deploy."><select className={control} name="node" defaultValue=""><option value="">Automatic</option>{model.nodes.filter(n => n.status === "online" && !n.draining).map(n => <option key={n.id} value={n.id}>{n.name}{n.local ? " (control plane)" : ""}</option>)}</select></Field>}</div></details>
     </>}
     {kind === "rollback" && selected && s && <div className="grid gap-3 rounded-lg bg-canvas p-3 text-sm sm:grid-cols-2">{([["Current active", M.active(s)], ["Rollback target", selected]] as const).map(([label, r]) => <div key={label}><h3 className="font-bold">{label}</h3>{r ? <><p className="mt-1 break-all font-mono text-accent">{r.id}</p><p className="mt-1 break-words text-muted">{r.runtime.image || r.runtime.repo} · {r.runtime.replicas} replicas · Port {r.runtime.port}</p><p className="mt-1 text-muted">{r.attachments.length} attachments · sealed env snapshot</p></> : <p className="text-muted">None</p>}</div>)}</div>}
     {kind === "scale" && input("Desired replicas", "replicas", { type: "number", min: 1, step: 1, required: true, defaultValue: s?.runtime.replicas || 1 })}
@@ -684,6 +743,10 @@ export function ConsoleApp() {
       let operations: M.OperationView[] = [];
       let tokens: M.TokenView[] = [];
       let archives: M.BackupView[] = [];
+      let nodes: M.NodeView[] = [];
+      const rawNodes = await client.list<Node>("/nodes", "nodes").catch(() => [] as Node[]);
+      if (requestId !== requestRef.current) return;
+      nodes = rawNodes.map(M.mapNode);
       if (project && env) {
         const rawByEnv = await Promise.all(
           project.environments.map(async (environment) => ({
@@ -732,7 +795,7 @@ export function ConsoleApp() {
         project: project?.id,
         env: env?.id,
       };
-      setModel({ projects: projectViews, services, operations, tokens, archives, admin: session.admin?.username ?? "" });
+      setModel({ projects: projectViews, services, operations, tokens, archives, nodes, admin: session.admin?.username ?? "" });
       const nextMode = mode === "push" ? "push" : mode === "replace" ? "replace" : "none";
       if (nextMode !== "none") applyRoute(resolved, nextMode);
       else if (resolved.project !== routeRef.current.project || resolved.env !== routeRef.current.env) applyRoute(resolved, "replace");
@@ -975,6 +1038,7 @@ export function ConsoleApp() {
         replicas: Number(str("replicas")),
         engine: type === "database" ? str("engine") : "",
         data_path: type === "database" ? str("dataPath") : "",
+        node_id: str("node") || undefined,
       };
       const created = await client.post<Service>(`/environments/${encodeURIComponent(env!.id)}/services`, payload);
       if (mode === "only") {
@@ -1156,6 +1220,7 @@ export function ConsoleApp() {
     if (loading && project && env) {
       return <section className={`${card} w-full`}><div role="status" className="p-8 text-sm text-muted">Loading {project.name} · {displayEnv}…</div></section>;
     }
+    if (route.view === "nodes") return <NodesView client={client} nodes={model.nodes} refresh={refreshCurrent} notice={setNotice}/>;
     if (!project) {
       return <div className="grid gap-5">
         <div><div className="mb-1.5 flex items-center gap-2 text-xs font-bold tracking-[.14em] text-muted uppercase"><Icon name="folder" size={15}/> Project</div><h1 className="break-all text-[34px] leading-tight font-bold tracking-[-.05em]">Workspace</h1><p className="mt-1.5 text-sm text-muted">Create a project to start deploying services.</p></div>
@@ -1226,7 +1291,7 @@ export function ConsoleApp() {
       <div className="min-h-0 flex-1 overflow-auto px-3 pt-5">
         <p className="px-3 pb-2 text-xs font-bold tracking-[.13em] text-muted uppercase">Workspace</p>
         <nav aria-label="Workspace" className="grid gap-1">
-          {[["grid", "Projects", "services"], ["activity", "Operations", "operations"]].map(([icon, label, view]) => <button key={label} aria-current={route.view === view && !service ? "page" : undefined} onClick={() => { setOpScope("Project"); go({ view }) }} className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold ${!service && route.view === view ? "bg-[#eee9ff] text-[#5138bf]" : "text-muted hover:bg-[#f2eff9]"}`}><Icon name={icon} size={17}/>{label}</button>)}
+          {[["grid", "Projects", "services"], ["activity", "Operations", "operations"], ["layers", "Nodes", "nodes"]].map(([icon, label, view]) => <button key={label} aria-current={route.view === view && !service ? "page" : undefined} onClick={() => { setOpScope("Project"); go({ view }) }} className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold ${!service && route.view === view ? "bg-[#eee9ff] text-[#5138bf]" : "text-muted hover:bg-[#f2eff9]"}`}><Icon name={icon} size={17}/>{label}</button>)}
         </nav>
         <div className="mt-6 flex items-center justify-between px-3"><p className="text-xs font-bold tracking-[.13em] text-muted uppercase">Projects</p><Button icon="plus" variant="quiet" className="-mr-2 px-0!" aria-label="Create project" onClick={() => modal("new-project")}/></div>
         <nav aria-label="Projects" className="grid gap-1">{model.projects.map((p, i) => <button key={p.id} aria-current={project?.id === p.id && route.view !== "account" ? "location" : undefined} onClick={() => { setOpScope("Environment"); const firstEnv = p.environments.find((item) => item.slug === "production") ?? p.environments[0]; go({ project: p.id, env: firstEnv?.id, view: "services" }) }} className={`flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm ${project?.id === p.id && route.view !== "account" ? "bg-[#f1edff] font-bold text-[#5138bf]" : "font-medium text-muted hover:bg-[#f2eff9]"}`}><span className={`grid size-6 shrink-0 place-items-center rounded-md ${["bg-[#e5dcff] text-[#6649cc]", "bg-[#e4eefc] text-[#37609e]", "bg-[#eceaf3] text-[#69637b]"][i % 3]}`}><Icon name="folder" size={14}/></span><span className="min-w-0 flex-1 truncate">{p.name}</span>{project?.id === p.id && <Icon name="chevron" size={14}/>}</button>)}</nav>
@@ -1239,8 +1304,8 @@ export function ConsoleApp() {
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm font-medium text-muted sm:gap-2">
           <Button variant="quiet" icon="menu" aria-label="Open navigation" className="px-0! lg:hidden" onClick={() => setMobile(true)}/>
           <span className="hidden items-center gap-2 sm:flex"><Icon name="grid" size={15}/> Workspace <Icon name="chevron" size={13}/></span>
-          <button className="min-h-11 max-w-[11rem] truncate px-1 font-semibold text-ink hover:text-accent" onClick={() => go({})}>{route.view === "account" ? "Account" : project?.name || "Workspace"}</button>
-          {route.view !== "account" && project && <><Icon name="chevron" size={13}/><button className="min-h-11 max-w-[9rem] truncate px-1 hover:text-accent" onClick={() => go({})}>{displayEnv}</button>{service && <><Icon name="chevron" size={13}/><button className="min-h-11 max-w-[8rem] truncate px-1 hover:text-accent" onClick={() => openService(service)}>{service.name}</button></>}</>}
+          <button className="min-h-11 max-w-[11rem] truncate px-1 font-semibold text-ink hover:text-accent" onClick={() => go({})}>{route.view === "account" ? "Account" : route.view === "nodes" ? "Nodes" : project?.name || "Workspace"}</button>
+          {route.view !== "account" && route.view !== "nodes" && project && <><Icon name="chevron" size={13}/><button className="min-h-11 max-w-[9rem] truncate px-1 hover:text-accent" onClick={() => go({})}>{displayEnv}</button>{service && <><Icon name="chevron" size={13}/><button className="min-h-11 max-w-[8rem] truncate px-1 hover:text-accent" onClick={() => openService(service)}>{service.name}</button></>}</>}
         </div>
         <span className="hidden items-center gap-2 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-semibold text-muted sm:flex"><Icon name="shield" size={14}/> Self-hosted</span>
       </header>

@@ -16,6 +16,8 @@ func clearAuthEnv(t *testing.T) {
 		"FLOTILLA_TRUSTED_PROXIES",
 		"FLOTILLA_LOCAL_TEST",
 		"FLOTILLA_LOCAL_TEST_MODE",
+		"FLOTILLA_AGENT_LISTEN",
+		"FLOTILLA_AGENT_ADVERTISE",
 	} {
 		t.Setenv(key, "")
 	}

@@ -286,6 +286,7 @@ func serviceFlagDefs() map[string]flagDef {
 		"replicas":       {Canonical: "replicas", TakesValue: true},
 		"engine":         {Canonical: "engine", TakesValue: true},
 		"data-path":      {Canonical: "data-path", TakesValue: true},
+		"node":           {Canonical: "node", TakesValue: true},
 		"yes":            {Canonical: "yes"},
 		"y":              {Canonical: "yes"},
 		"limit":          {Canonical: "limit", TakesValue: true},
@@ -304,7 +305,7 @@ func serviceBody(res parseResult, includeName bool) (map[string]any, error) {
 	if includeName && res.has("name") {
 		body["name"] = res.get("name")
 	}
-	for _, key := range []string{"type", "source", "image", "repo-url", "git-ref", "build-path", "start-cmd", "health-path", "engine", "data-path"} {
+	for _, key := range []string{"type", "source", "image", "repo-url", "git-ref", "build-path", "start-cmd", "health-path", "engine", "data-path", "node"} {
 		if !res.has(key) {
 			continue
 		}
@@ -315,6 +316,7 @@ func serviceBody(res parseResult, includeName bool) (map[string]any, error) {
 			"start-cmd":   "start_cmd",
 			"health-path": "health_path",
 			"data-path":   "data_path",
+			"node":        "node_id",
 		}[key]
 		if jsonKey == "" {
 			jsonKey = key

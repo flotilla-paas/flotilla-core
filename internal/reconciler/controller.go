@@ -16,6 +16,7 @@ import (
 	"github.com/flotilla-paas/flotilla-core/internal/build"
 	"github.com/flotilla-paas/flotilla-core/internal/certmanager"
 	"github.com/flotilla-paas/flotilla-core/internal/crypto"
+	"github.com/flotilla-paas/flotilla-core/internal/fleet"
 	"github.com/flotilla-paas/flotilla-core/internal/lifecycle"
 	"github.com/flotilla-paas/flotilla-core/internal/persistence"
 	"github.com/flotilla-paas/flotilla-core/internal/router"
@@ -50,6 +51,7 @@ type Controller struct {
 	systemRouteDirty    bool
 	systemRouteAttempts int
 	systemRouteNext     time.Time
+	fleet               *fleet.ControlPlane
 }
 
 type systemCertRetryState struct {
@@ -72,6 +74,146 @@ func NewController(st store.Store, be backend.Backend, bld *build.Builder, seale
 }
 
 func (c *Controller) SetPublicSuffix(suffix string) { c.publicSuffix = suffix }
+
+func (c *Controller) SetFleet(cp *fleet.ControlPlane) { c.fleet = cp }
+
+type NodeUpdateInput struct {
+	Draining       *bool
+	ConnectionHint *string
+}
+
+func (c *Controller) ListNodes(ctx context.Context) ([]*store.Node, error) {
+	nodes, err := c.st.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if nodes == nil {
+		nodes = []*store.Node{}
+	}
+	return nodes, nil
+}
+
+func (c *Controller) GetNode(ctx context.Context, id store.NodeID) (*store.Node, error) {
+	return c.st.GetNode(ctx, id)
+}
+
+func (c *Controller) UpdateNode(ctx context.Context, id store.NodeID, in NodeUpdateInput) (*store.Node, error) {
+	node, err := c.st.GetNode(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if in.Draining != nil {
+		if node.IsLocal && *in.Draining {
+			return nil, fmt.Errorf("%w: local control-plane node cannot be drained", ErrValidation)
+		}
+		node.Draining = *in.Draining
+	}
+	if in.ConnectionHint != nil {
+		hint := strings.TrimSpace(*in.ConnectionHint)
+		if hint != "" {
+			if len(strings.Fields(hint)) != 1 || !strings.Contains(hint, "@") || strings.HasPrefix(hint, "@") || strings.HasSuffix(hint, "@") {
+				return nil, fmt.Errorf("%w: connection hint must be user@host[:port]", ErrValidation)
+			}
+			if strings.ContainsAny(hint, "\r\n\t ") {
+				return nil, fmt.Errorf("%w: connection hint must not contain whitespace", ErrValidation)
+			}
+		}
+		node.ConnectionHint = hint
+	}
+	if err := c.st.UpdateNode(ctx, node); err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+func (c *Controller) DeleteNode(ctx context.Context, id store.NodeID) error {
+	node, err := c.st.GetNode(ctx, id)
+	if err != nil {
+		return err
+	}
+	if node.IsLocal {
+		return fmt.Errorf("%w: local control-plane node cannot be removed", ErrValidation)
+	}
+	services, err := c.st.ListAllServices(ctx)
+	if err != nil {
+		return err
+	}
+	for _, sv := range services {
+		if sv.NodeID == id {
+			return fmt.Errorf("%w: node %s still hosts service %s", ErrConflict, id, sv.ID)
+		}
+	}
+	if c.fleet != nil {
+		c.fleet.Hub().Disconnect(id)
+	}
+	return c.st.DeleteNode(ctx, id)
+}
+
+func (c *Controller) CreateNodeEnrollmentKey(ctx context.Context, ttl time.Duration) (string, string, *store.NodeEnrollmentKey, error) {
+	if c.fleet == nil {
+		return "", "", nil, fmt.Errorf("%w: agent listener is not configured", ErrValidation)
+	}
+	key, rec, err := c.fleet.NewEnrollmentKey(ctx, ttl)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return key, c.fleet.EnrollmentCommand(key), rec, nil
+}
+
+func (c *Controller) placeNode(ctx context.Context, explicit store.NodeID) (store.NodeID, error) {
+	if explicit != "" {
+		node, err := c.st.GetNode(ctx, explicit)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", fmt.Errorf("%w: node %s not found", ErrValidation, explicit)
+			}
+			return "", err
+		}
+		if node.Draining {
+			return "", fmt.Errorf("%w: node %s is draining", ErrValidation, explicit)
+		}
+		if node.Status != store.NodeStatusOnline {
+			return "", fmt.Errorf("%w: node %s is not online", ErrValidation, explicit)
+		}
+		return node.ID, nil
+	}
+	nodes, err := c.st.ListNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	services, err := c.st.ListAllServices(ctx)
+	if err != nil {
+		return "", err
+	}
+	counts := map[store.NodeID]int{}
+	for _, sv := range services {
+		counts[sv.NodeID]++
+	}
+	var candidates []*store.Node
+	for _, node := range nodes {
+		if node.Status != store.NodeStatusOnline || node.Draining {
+			continue
+		}
+		candidates = append(candidates, node)
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("%w: no eligible online nodes", ErrValidation)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		ci, cj := counts[candidates[i].ID], counts[candidates[j].ID]
+		if ci != cj {
+			return ci < cj
+		}
+		if candidates[i].IsLocal != candidates[j].IsLocal {
+			return !candidates[i].IsLocal
+		}
+		if !candidates[i].CreatedAt.Equal(candidates[j].CreatedAt) {
+			return candidates[i].CreatedAt.Before(candidates[j].CreatedAt)
+		}
+		return candidates[i].ID < candidates[j].ID
+	})
+	return candidates[0].ID, nil
+}
 
 func (c *Controller) SetBackupsDir(dir string) { c.backupsDir = dir }
 
@@ -377,6 +519,7 @@ type CreateServiceInput struct {
 	Replicas      int
 	Engine        store.EngineType
 	DataPath      string
+	NodeID        store.NodeID
 }
 
 func (c *Controller) CreateService(ctx context.Context, in CreateServiceInput) (*store.Service, error) {
@@ -449,6 +592,10 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 	if err := validatePersistence(in.Engine, &in.DataPath); err != nil {
 		return nil, "", err
 	}
+	nodeID, err := c.placeNode(ctx, in.NodeID)
+	if err != nil {
+		return nil, "", err
+	}
 	now := time.Now().UTC()
 	sv := &store.Service{
 		ID:            store.ServiceID(NewID("svc")),
@@ -468,6 +615,7 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 		Replicas:      in.Replicas,
 		Engine:        in.Engine,
 		DataPath:      in.DataPath,
+		NodeID:        nodeID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -554,6 +702,7 @@ type UpdateSpecInput struct {
 	HealthPath    *string
 	Engine        *store.EngineType
 	DataPath      *string
+	NodeID        *store.NodeID
 }
 
 func (c *Controller) ensureNoActiveOperation(ctx context.Context, serviceID store.ServiceID) error {
@@ -608,6 +757,18 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 	}
 	if in.DataPath != nil {
 		sv.DataPath = *in.DataPath
+	}
+	if in.NodeID != nil {
+		if sv.ActiveReleaseID != "" {
+			unlock()
+			return nil, fmt.Errorf("%w: cannot change placement of a service with an active release", ErrValidation)
+		}
+		nodeID, err := c.placeNode(ctx, *in.NodeID)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		sv.NodeID = nodeID
 	}
 	if err := validateServiceFields(sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.ContainerPort, sv.HealthPath, sv.Replicas); err != nil {
 		unlock()
@@ -1157,6 +1318,7 @@ func (c *Controller) buildIntent(ctx context.Context, sv *store.Service, rel *st
 		ServiceID:       sv.ID,
 		ProjectID:       sv.ProjectID,
 		EnvironmentID:   sv.EnvironmentID,
+		NodeID:          sv.NodeID,
 		ServiceSlug:     sv.Slug,
 		ProjectSlug:     p.Slug,
 		EnvironmentSlug: environment.Slug,
@@ -1321,6 +1483,10 @@ func (c *Controller) Attach(ctx context.Context, serviceID store.ServiceID, prov
 	if sv.EnvironmentID != provider.EnvironmentID {
 		unlock()
 		return fmt.Errorf("%w: attachment must stay within an environment", ErrValidation)
+	}
+	if sv.NodeID != provider.NodeID {
+		unlock()
+		return fmt.Errorf("%w: attachment requires services on the same node", ErrValidation)
 	}
 	if strings.TrimSpace(envKey) == "" || strings.ContainsAny(envKey, "= \t\r\n") {
 		unlock()

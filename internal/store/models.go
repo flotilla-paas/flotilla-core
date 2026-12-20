@@ -15,7 +15,18 @@ type DomainID string
 type AttachmentID string
 type EventID string
 type BackupID string
+type NodeID string
+type NodeEnrollmentKeyID string
+type NodeStatus string
 type EngineType string
+
+const (
+	NodeStatusPending NodeStatus = "pending"
+	NodeStatusOnline  NodeStatus = "online"
+	NodeStatusOffline NodeStatus = "offline"
+)
+
+const LocalNodeID NodeID = "node_local"
 
 const (
 	EnginePostgres   EngineType = "postgres"
@@ -69,6 +80,32 @@ const (
 	ReleaseInactive ReleaseStatus = "inactive"
 )
 
+type Node struct {
+	ID             NodeID     `json:"id"`
+	Name           string     `json:"name"`
+	Status         NodeStatus `json:"status"`
+	Draining       bool       `json:"draining"`
+	IsLocal        bool       `json:"is_local"`
+	Address        string     `json:"address,omitempty"`
+	ProxyPort      int        `json:"proxy_port,omitempty"`
+	AgentVersion   string     `json:"agent_version,omitempty"`
+	OS             string     `json:"os,omitempty"`
+	Arch           string     `json:"arch,omitempty"`
+	ConnectionHint string     `json:"connection_hint,omitempty"`
+	LastSeenAt     *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+type NodeEnrollmentKey struct {
+	ID        NodeEnrollmentKeyID `json:"id"`
+	TokenHash string              `json:"-"`
+	Prefix    string              `json:"prefix"`
+	CreatedAt time.Time           `json:"created_at"`
+	ExpiresAt time.Time           `json:"expires_at"`
+	UsedAt    *time.Time          `json:"used_at,omitempty"`
+}
+
 type Project struct {
 	ID        ProjectID `json:"id"`
 	Name      string    `json:"name"`
@@ -110,6 +147,7 @@ type Service struct {
 
 	Engine   EngineType `json:"engine,omitempty"`
 	DataPath string     `json:"data_path,omitempty"`
+	NodeID   NodeID     `json:"node_id,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

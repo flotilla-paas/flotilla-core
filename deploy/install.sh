@@ -9,6 +9,8 @@ PUBLIC_SUFFIX="${FLOTILLA_PUBLIC_SUFFIX:-flotilla.local}"
 INGRESS_MODE="${FLOTILLA_INGRESS_MODE:-generic}"
 TRUSTED_PROXIES="${FLOTILLA_TRUSTED_PROXIES-127.0.0.1,::1}"
 NGINX_CONF_DIR="${FLOTILLA_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
+AGENT_LISTEN="${FLOTILLA_AGENT_LISTEN:-0.0.0.0:9443}"
+AGENT_ADVERTISE="${FLOTILLA_AGENT_ADVERTISE:-}"
 SYSTEMD_DIR="${FLOTILLA_SYSTEMD_DIR:-/etc/systemd/system}"
 NO_SYSTEMD="${FLOTILLA_NO_SYSTEMD:-0}"
 NO_START="${FLOTILLA_NO_START:-0}"
@@ -33,6 +35,7 @@ Options:
 Environment: FLOTILLA_VERSION, FLOTILLA_PREFIX, FLOTILLA_RELEASE_BASE_URL
 (staging/tests only), FLOTILLA_ROOT, FLOTILLA_LISTEN, FLOTILLA_PUBLIC_SUFFIX,
 FLOTILLA_INGRESS_MODE, FLOTILLA_TRUSTED_PROXIES, FLOTILLA_NGINX_CONF_DIR,
+FLOTILLA_AGENT_LISTEN, FLOTILLA_AGENT_ADVERTISE,
 FLOTILLA_SYSTEMD_DIR, FLOTILLA_NO_SYSTEMD, FLOTILLA_NO_START.
 USAGE
 }
@@ -139,7 +142,7 @@ echo "==> checksum verified"
 
 mkdir -p "$TMPDIR/extract"
 tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR/extract"
-for required in flotillad flotilla deploy/flotillad.service deploy/flotilla-maps.conf deploy/uninstall.sh console/index.html; do
+for required in flotillad flotilla flotilla-agent deploy/flotillad.service deploy/flotilla-agent.service deploy/flotilla-maps.conf deploy/uninstall.sh console/index.html; do
   if [ ! -e "$TMPDIR/extract/$required" ]; then
     echo "error: release archive is missing $required" >&2
     exit 1
@@ -179,6 +182,7 @@ install_file() {
 ensure_dir "$PREFIX/bin"
 install_file "$TMPDIR/extract/flotillad" "$PREFIX/bin/flotillad" 0755
 install_file "$TMPDIR/extract/flotilla" "$PREFIX/bin/flotilla" 0755
+install_file "$TMPDIR/extract/flotilla-agent" "$PREFIX/bin/flotilla-agent" 0755
 ensure_dir "$PREFIX/share/flotilla"
 rm -rf "$PREFIX/share/flotilla/console" "$PREFIX/share/flotilla/deploy"
 cp -a "$TMPDIR/extract/console" "$PREFIX/share/flotilla/console"
@@ -229,6 +233,8 @@ if [ "$NO_SYSTEMD" != "1" ]; then
     -e "s|@INGRESS_MODE@|$(printf '%s' "$INGRESS_MODE" | sed -e 's/[\\&|]/\\&/g')|g" \
     -e "s|@NGINX_CONF_DIR@|$(printf '%s' "$NGINX_CONF_DIR" | sed -e 's/[\\&|]/\\&/g')|g" \
     -e "s|@TRUSTED_PROXIES@|$(printf '%s' "$TRUSTED_PROXIES" | sed -e 's/[\\&|]/\\&/g' -e 's/"/\\"/g')|g" \
+    -e "s|@AGENT_LISTEN@|$(printf '%s' "$AGENT_LISTEN" | sed -e 's/[\\&|]/\\&/g')|g" \
+    -e "s|@AGENT_ADVERTISE@|$(printf '%s' "$AGENT_ADVERTISE" | sed -e 's/[\\&|]/\\&/g')|g" \
     "$TMPDIR/extract/deploy/flotillad.service" > "$UNIT_TMP"
   install_file "$UNIT_TMP" "$SYSTEMD_DIR/flotillad.service" 0644
   echo "==> systemd unit installed at $SYSTEMD_DIR/flotillad.service"

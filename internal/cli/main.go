@@ -115,6 +115,8 @@ func (a *App) Run(args []string) error {
 		return a.runEnvironments(rest)
 	case "services":
 		return a.runServices(rest)
+	case "nodes":
+		return a.runNodes(rest)
 	case "deploy":
 		return a.runDeploy(rest)
 	case "scale":
@@ -183,6 +185,7 @@ Commands:
   projects list|get|create|update|delete
   environments list|get|create
   services list|get|create|update|delete
+  nodes list|get|enroll-key|drain|undrain|hint|remove|ssh
   deploy <service> [--wait]
   scale <service> --replicas N [--wait]
   rollback <service> --release <release> [--wait]

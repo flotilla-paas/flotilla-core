@@ -41,6 +41,15 @@ type Store interface {
 	ClearFailedRelease(ctx context.Context, sv *Service, rel *Release) error
 	DeleteService(ctx context.Context, id ServiceID) error
 
+	CreateNode(ctx context.Context, n *Node) error
+	GetNode(ctx context.Context, id NodeID) (*Node, error)
+	ListNodes(ctx context.Context) ([]*Node, error)
+	UpdateNode(ctx context.Context, n *Node) error
+	DeleteNode(ctx context.Context, id NodeID) error
+	CreateNodeEnrollmentKey(ctx context.Context, k *NodeEnrollmentKey) error
+	ConsumeNodeEnrollmentKey(ctx context.Context, tokenHash string, now time.Time) (*NodeEnrollmentKey, error)
+	DeleteNodeEnrollmentKey(ctx context.Context, id NodeEnrollmentKeyID) error
+
 	CreateRelease(ctx context.Context, r *Release) error
 	GetRelease(ctx context.Context, id ReleaseID) (*Release, error)
 	ListReleases(ctx context.Context, serviceID ServiceID) ([]*Release, error)

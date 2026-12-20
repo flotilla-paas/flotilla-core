@@ -127,6 +127,12 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /auth/console/verify", s.consoleVerify)
 
 	m.HandleFunc("POST /api/v1/projects", s.createProject)
+	m.HandleFunc("GET /api/v1/nodes", s.listNodes)
+	m.HandleFunc("GET /api/v1/nodes/{id}", s.getNode)
+	m.HandleFunc("PATCH /api/v1/nodes/{id}", s.patchNode)
+	m.HandleFunc("DELETE /api/v1/nodes/{id}", s.deleteNode)
+	m.HandleFunc("POST /api/v1/nodes/enroll-keys", s.createNodeEnrollmentKey)
+
 	m.HandleFunc("GET /api/v1/projects", s.listProjects)
 	m.HandleFunc("GET /api/v1/projects/{project}", s.getProject)
 	m.HandleFunc("PATCH /api/v1/projects/{project}", s.patchProject)
@@ -680,6 +686,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		Replicas      int               `json:"replicas"`
 		Engine        store.EngineType  `json:"engine"`
 		DataPath      string            `json:"data_path"`
+		NodeID        store.NodeID      `json:"node_id"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
@@ -701,6 +708,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		Replicas:      body.Replicas,
 		Engine:        body.Engine,
 		DataPath:      body.DataPath,
+		NodeID:        body.NodeID,
 	}
 	sv, secret, err := s.ctrl.CreateServiceWithSecret(r.Context(), in)
 	if err != nil {
@@ -733,6 +741,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 		HealthPath    *string           `json:"health_path"`
 		Engine        *store.EngineType `json:"engine"`
 		DataPath      *string           `json:"data_path"`
+		NodeID        *store.NodeID     `json:"node_id"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, r, http.StatusBadRequest, codeInvalid, "invalid body", nil)
@@ -748,6 +757,7 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 		HealthPath:    body.HealthPath,
 		Engine:        body.Engine,
 		DataPath:      body.DataPath,
+		NodeID:        body.NodeID,
 	})
 	if err != nil {
 		s.fail(w, r, err)

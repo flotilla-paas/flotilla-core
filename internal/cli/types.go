@@ -17,6 +17,32 @@ type ContainerID string
 type BackupID string
 type DomainID string
 type AttachmentID string
+type NodeID string
+
+type NodeStatus string
+
+const (
+	NodeStatusPending NodeStatus = "pending"
+	NodeStatusOnline  NodeStatus = "online"
+	NodeStatusOffline NodeStatus = "offline"
+)
+
+type Node struct {
+	ID             NodeID     `json:"id"`
+	Name           string     `json:"name"`
+	Status         NodeStatus `json:"status"`
+	Draining       bool       `json:"draining"`
+	IsLocal        bool       `json:"is_local"`
+	Address        string     `json:"address,omitempty"`
+	ProxyPort      int        `json:"proxy_port,omitempty"`
+	AgentVersion   string     `json:"agent_version,omitempty"`
+	OS             string     `json:"os,omitempty"`
+	Arch           string     `json:"arch,omitempty"`
+	ConnectionHint string     `json:"connection_hint,omitempty"`
+	LastSeenAt     *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
 
 type OperationStatus string
 type OperationKind string
@@ -72,6 +98,7 @@ type Service struct {
 	ActiveReleaseID  ReleaseID     `json:"active_release_id,omitempty"`
 	Engine           EngineType    `json:"engine,omitempty"`
 	DataPath         string        `json:"data_path,omitempty"`
+	NodeID           NodeID        `json:"node_id,omitempty"`
 	CreatedAt        time.Time     `json:"created_at"`
 	UpdatedAt        time.Time     `json:"updated_at"`
 }

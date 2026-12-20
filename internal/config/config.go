@@ -39,6 +39,8 @@ type Config struct {
 	LocalTLSKey         string
 	APIUpstream         string
 	ConsoleUpstream     string
+	AgentListen         string
+	AgentAdvertise      string
 }
 
 func Default() Config {
@@ -79,6 +81,8 @@ func Default() Config {
 		LocalTLSKey:         localTLSKey,
 		APIUpstream:         os.Getenv("FLOTILLA_API_UPSTREAM"),
 		ConsoleUpstream:     os.Getenv("FLOTILLA_CONSOLE_UPSTREAM"),
+		AgentListen:         envOr("FLOTILLA_AGENT_LISTEN", "0.0.0.0:9443"),
+		AgentAdvertise:      os.Getenv("FLOTILLA_AGENT_ADVERTISE"),
 	}
 }
 

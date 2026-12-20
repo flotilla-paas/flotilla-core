@@ -45,8 +45,9 @@ for arch in amd64 arm64; do
   mkdir -p "$staging/console" "$staging/deploy"
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$staging/flotillad" ./cmd/flotillad
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$staging/flotilla" ./cmd/flotilla
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$staging/flotilla-agent" ./cmd/flotilla-agent
   cp -a console/out/. "$staging/console/"
-  cp -a deploy/flotillad.service deploy/flotilla-maps.conf deploy/uninstall.sh "$staging/deploy/"
+  cp -a deploy/flotillad.service deploy/flotilla-agent.service deploy/flotilla-maps.conf deploy/uninstall.sh "$staging/deploy/"
   cp README.md API.md LICENSE "$staging/"
   archive="flotilla_${VERSION}_linux_${arch}.tar.gz"
   tar -C "$staging" -czf "$OUT/$archive" .
