@@ -14,8 +14,19 @@ if [ ! -f console/out/index.html ]; then
   echo "error: console/out is missing; run scripts/release-build.sh or npm run build first" >&2
   exit 1
 fi
-docker build -t "$IMAGE:$VERSION" -f console/Dockerfile console
+retry() {
+  local attempt=1
+  until "$@"; do
+    if [ "$attempt" -ge 3 ]; then
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    sleep 5
+  done
+}
+
+retry docker build -t "$IMAGE:$VERSION" -f console/Dockerfile console
 if [ "${PUSH_IMAGE:-0}" = "1" ]; then
-  docker push "$IMAGE:$VERSION"
+  retry docker push "$IMAGE:$VERSION"
 fi
 echo "release-image: $IMAGE:$VERSION"
