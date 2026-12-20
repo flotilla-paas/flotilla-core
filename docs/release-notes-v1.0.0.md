@@ -1,4 +1,4 @@
-# Flotilla v1.0.0 Release Notes (Draft)
+# Flotilla v1.0.0 Release Notes
 
 Flotilla v1.0 makes the self-hosted control plane usable day to day through the
 public API, `flotilla` CLI, and static Console.
@@ -24,6 +24,10 @@ public API, `flotilla` CLI, and static Console.
 - Static-exported Console and full CLI command surface.
 - Local verification gates for Go, Console, and Docker integration plus
   tag-triggered release packaging with checksums and pinned installer.
+- Clean-host Debian VM validation for systemd install/restart/upgrade/uninstall
+  and legacy v0 SQLite upgrade, plus real Pebble ACME HTTP-01 coverage.
+- Published Console OCI image: `ghcr.io/flotilla-paas/flotilla-console:v1.0.0`
+  (switch package visibility to Public in GitHub settings if it is still private).
 
 ## Upgrade notes
 

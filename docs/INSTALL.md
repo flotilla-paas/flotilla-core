@@ -51,6 +51,13 @@ curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/v1.0.0-
   | FLOTILLA_VERSION=v1.0.0-rc.1 sh
 ```
 
+## Console container image
+
+Each release workflow publishes the static Console as
+`ghcr.io/flotilla-paas/flotilla-console:<tag>` (static export from the same
+release archive, served by nginx). Set the package visibility to Public in
+GitHub package settings before expecting anonymous `docker pull` access.
+
 ## Manual download, inspect, and install
 
 ```bash
