@@ -25,10 +25,18 @@ RUN apk add --no-cache \
   && ln -sf /root/go/bin/golangci-lint /usr/local/bin/golangci-lint
 
 RUN mkdir -p /opt/flotilla \
-  && curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --http1.1 \
-       -o /opt/flotilla/debian-12-genericcloud-amd64.qcow2 \
-       https://cloud.debian.org/images/cloud/bookworm/20261217-2695/debian-12-genericcloud-amd64-20261217-2695.qcow2 \
-  && echo "13fdbdd402156a8ba32e985c5fdf25288d6be4e0adb24a99ae3201335d0ccc960cdb484dcb9378ed7706cf56f3294bba74a4e81e2def278f3e7881abbd16d368  /opt/flotilla/debian-12-genericcloud-amd64.qcow2" | sha512sum -c -
+  && IMAGE=/opt/flotilla/debian-12-genericcloud-amd64.qcow2 \
+  && URL=https://cloud.debian.org/images/cloud/bookworm/20261217-2695/debian-12-genericcloud-amd64-20261217-2695.qcow2 \
+  && SUM=13fdbdd402156a8ba32e985c5fdf25288d6be4e0adb24a99ae3201335d0ccc960cdb484dcb9378ed7706cf56f3294bba74a4e81e2def278f3e7881abbd16d368 \
+  && touch "$IMAGE" \
+  && OK=0 \
+  && for attempt in $(seq 1 25); do \
+       if echo "$SUM  $IMAGE" | sha512sum -c - >/dev/null 2>&1; then OK=1; break; fi; \
+       curl -fsSL --http1.1 --connect-timeout 15 --max-time 900 -C - -o "$IMAGE" "$URL" || true; \
+       sleep 2; \
+     done \
+  && test "$OK" = "1" \
+  && echo "$SUM  $IMAGE" | sha512sum -c -
 
 COPY go.mod go.sum /tmp/gomod/
 RUN cd /tmp/gomod && go mod download
