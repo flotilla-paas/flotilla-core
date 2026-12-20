@@ -8,8 +8,7 @@ if [ $# -lt 1 ]; then
   exit 2
 fi
 log="$(mktemp)"
-cleanup() { rm -f "$log"; }
-trap cleanup EXIT
+trap 'rm -f "$log"' EXIT
 
 set +e
 "$@" 2>&1 | tee "$log"
