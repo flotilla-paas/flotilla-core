@@ -7,7 +7,7 @@ Requires=docker.service
 [Service]
 Type=simple
 User=root
-ExecStart=@BIN_DIR@/flotilla-agent run --config /etc/flotilla-agent/config.json
+ExecStart=@BIN_DIR@/flotilla-agent run --config @CONFIG_FILE@
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

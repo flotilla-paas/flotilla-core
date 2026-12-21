@@ -169,9 +169,7 @@ func (cp *ControlPlane) markWorkersOffline(ctx context.Context) {
 		if n.IsLocal || n.Status == store.NodeStatusOffline {
 			continue
 		}
-		n.Status = store.NodeStatusOffline
-		n.LastSeenAt = nil
-		if err := cp.st.UpdateNode(ctx, n); err != nil {
+		if err := cp.st.SetNodeOffline(ctx, n.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			cp.logf("mark node %s offline: %v", n.ID, err)
 		}
 	}
@@ -252,13 +250,8 @@ func (cp *ControlPlane) handleConn(tlsConn *tls.Conn) {
 		return
 	}
 	reader := bufio.NewReaderSize(tlsConn, 64*1024)
-	line, err := reader.ReadBytes('\n')
+	msg, err := readWire(reader)
 	if err != nil {
-		ignoreErr(tlsConn.Close())
-		return
-	}
-	var msg WireMessage
-	if err := json.Unmarshal(line, &msg); err != nil {
 		ignoreErr(tlsConn.Close())
 		return
 	}
@@ -280,6 +273,10 @@ func (cp *ControlPlane) handleEnroll(conn *tls.Conn, reader *bufio.Reader, msg W
 		ignoreErr(writeWire(conn, WireMessage{Kind: MessageEnrolled, OK: false, Error: "invalid or expired enrollment key"}))
 		return
 	}
+	if !validNodeAddress(msg.Address) || msg.ProxyPort < 1 || msg.ProxyPort > 65535 {
+		rejectEnrollment(conn)
+		return
+	}
 	nodeID := store.NodeID(newID("nod"))
 	name := strings.TrimSpace(msg.Name)
 	if name == "" {
@@ -287,6 +284,10 @@ func (cp *ControlPlane) handleEnroll(conn *tls.Conn, reader *bufio.Reader, msg W
 	}
 	if name == "" {
 		name = "node-" + strings.TrimPrefix(string(nodeID), "nod_")[:8]
+	}
+	if len(name) > 100 || len(msg.OS) > 32 || len(msg.Arch) > 32 || len(msg.AgentVersion) > 64 {
+		rejectEnrollment(conn)
+		return
 	}
 	now := time.Now().UTC()
 	node := &store.Node{
@@ -312,14 +313,42 @@ func (cp *ControlPlane) handleEnroll(conn *tls.Conn, reader *bufio.Reader, msg W
 		ignoreErr(writeWire(conn, WireMessage{Kind: MessageEnrolled, OK: false, Error: "issue node credential failed"}))
 		return
 	}
-	ignoreErr(writeWire(conn, WireMessage{
+	if err := writeWire(conn, WireMessage{
 		Kind:       MessageEnrolled,
 		OK:         true,
 		NodeID:     nodeID,
 		ClientCert: string(certPEM),
 		ClientKey:  string(keyPEM),
-	}))
+	}); err != nil {
+		ignoreErr(cp.st.DeleteNode(context.Background(), nodeID))
+		return
+	}
 	cp.logf("enrolled node %s (%s)", nodeID, name)
+}
+
+func rejectEnrollment(conn *tls.Conn) {
+	ignoreErr(writeWire(conn, WireMessage{Kind: MessageEnrolled, OK: false, Error: "invalid node enrollment data"}))
+}
+
+func validNodeAddress(raw string) bool {
+	address := strings.TrimSpace(raw)
+	if address == "" || len(address) > 255 {
+		return false
+	}
+	if net.ParseIP(address) != nil {
+		return true
+	}
+	if strings.ContainsAny(address, " /\\:\t\r\n") {
+		return false
+	}
+	for i := 0; i < len(address); i++ {
+		c := address[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (cp *ControlPlane) handleHello(conn *tls.Conn, reader *bufio.Reader, msg WireMessage) {
@@ -341,29 +370,17 @@ func (cp *ControlPlane) handleHello(conn *tls.Conn, reader *bufio.Reader, msg Wi
 		ignoreErr(conn.Close())
 		return
 	}
-	now := time.Now().UTC()
-	node.Status = store.NodeStatusOnline
-	if addr := strings.TrimSpace(msg.Address); addr != "" {
-		node.Address = addr
-	}
-	if msg.ProxyPort > 0 {
-		node.ProxyPort = msg.ProxyPort
-	}
-	if msg.AgentVersion != "" {
-		node.AgentVersion = msg.AgentVersion
-	}
-	if msg.OS != "" {
-		node.OS = msg.OS
-	}
-	if msg.Arch != "" {
-		node.Arch = msg.Arch
-	}
-	node.LastSeenAt = &now
-	if err := cp.st.UpdateNode(context.Background(), node); err != nil {
-		ignoreErr(writeWire(conn, WireMessage{Kind: MessageHelloAck, OK: false, Error: "update node failed"}))
+	if !validNodeAddress(msg.Address) || msg.ProxyPort < 1 || msg.ProxyPort > 65535 {
+		ignoreErr(writeWire(conn, WireMessage{Kind: MessageHelloAck, OK: false, Error: "invalid node address"}))
 		ignoreErr(conn.Close())
 		return
 	}
+	if len(msg.OS) > 32 || len(msg.Arch) > 32 || len(msg.AgentVersion) > 64 {
+		ignoreErr(writeWire(conn, WireMessage{Kind: MessageHelloAck, OK: false, Error: "invalid node metadata"}))
+		ignoreErr(conn.Close())
+		return
+	}
+	now := time.Now().UTC()
 	ignoreErr(conn.SetDeadline(time.Time{}))
 	sess := newSession(peerNode, conn)
 	sess.reader = reader
@@ -371,8 +388,15 @@ func (cp *ControlPlane) handleHello(conn *tls.Conn, reader *bufio.Reader, msg Wi
 		ignoreErr(conn.Close())
 		return
 	}
-	cp.hub.Register(sess)
-	cp.logf("node %s connected at %s:%d", node.ID, node.Address, node.ProxyPort)
+	cp.hub.Register(sess, SessionInfo{
+		Address:      strings.TrimSpace(msg.Address),
+		ProxyPort:    msg.ProxyPort,
+		AgentVersion: msg.AgentVersion,
+		OS:           msg.OS,
+		Arch:         msg.Arch,
+		LastSeen:     now,
+	})
+	cp.logf("node %s connected at %s:%d", node.ID, msg.Address, msg.ProxyPort)
 }
 
 func writeWire(conn net.Conn, msg WireMessage) error {
@@ -382,18 +406,6 @@ func writeWire(conn net.Conn, msg WireMessage) error {
 	}
 	_, err = conn.Write(append(raw, '\n'))
 	return err
-}
-
-func readWire(reader *bufio.Reader) (WireMessage, error) {
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return WireMessage{}, err
-	}
-	var msg WireMessage
-	if err := json.Unmarshal(line, &msg); err != nil {
-		return WireMessage{}, err
-	}
-	return msg, nil
 }
 
 func newID(prefix string) string {

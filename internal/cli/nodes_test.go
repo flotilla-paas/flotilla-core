@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -90,5 +92,44 @@ func TestNodeCommandsAndServicePlacementFlag(t *testing.T) {
 	mu.Unlock()
 	if gotNode != "nod_1" {
 		t.Fatalf("service body node_id = %#v", gotNode)
+	}
+}
+
+func TestNodesSSHParsesPortAndRejectsUnsafeHint(t *testing.T) {
+	var gotArgs string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "nod_bad") {
+			writeBody(t, w, `{"id":"nod_bad","name":"bad","status":"online","draining":false,"is_local":false,"connection_hint":"-oProxyCommand=evil@host","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`)
+			return
+		}
+		writeBody(t, w, `{"id":"nod_1","name":"worker","status":"online","draining":false,"is_local":false,"connection_hint":"root@10.0.0.5:2222","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`)
+	}))
+	defer srv.Close()
+	caPath := writeServerCA(t, srv)
+	binDir := t.TempDir()
+	fakeSSH := filepath.Join(binDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nprintf '%s' \"$*\" > \"$SSH_LOG\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake ssh: %v", err)
+	}
+	logPath := filepath.Join(t.TempDir(), "ssh.log")
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("SSH_LOG", logPath)
+	base := []string{"--api-url", srv.URL, "--token", "flt_nodes", "--ca-file", caPath}
+	code, _, stderr := runCLI(t, append([]string{"nodes", "ssh", "nod_1", "echo", "hi"}, base...), "")
+	if code != 0 {
+		t.Fatalf("ssh exit=%d stderr=%q", code, stderr)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read ssh log: %v", err)
+	}
+	gotArgs = string(raw)
+	if gotArgs != "-p 2222 root@10.0.0.5 echo hi" {
+		t.Fatalf("ssh args = %q", gotArgs)
+	}
+	code, _, stderr = runCLI(t, append([]string{"nodes", "ssh", "nod_bad"}, base...), "")
+	if code == 0 || !strings.Contains(stderr, "unsafe connection hint") {
+		t.Fatalf("unsafe hint code=%d stderr=%q", code, stderr)
 	}
 }

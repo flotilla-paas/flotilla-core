@@ -164,7 +164,7 @@ func main() {
 	loop := reconciler.NewLoop(ctrl, 30*time.Second)
 	loop.Start(ctx)
 	defer loop.Stop()
-	sampler := reconciler.NewMetricsSampler(st, db, logf)
+	sampler := reconciler.NewMetricsSampler(st, fleetBackend, logf)
 	sampler.Start(ctx)
 	defer sampler.Stop()
 

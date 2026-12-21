@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +54,7 @@ type Controller struct {
 	systemRouteAttempts int
 	systemRouteNext     time.Time
 	fleet               *fleet.ControlPlane
+	nodeMu              sync.Mutex
 }
 
 type systemCertRetryState struct {
@@ -97,7 +100,50 @@ func (c *Controller) GetNode(ctx context.Context, id store.NodeID) (*store.Node,
 	return c.st.GetNode(ctx, id)
 }
 
+func validConnectionHint(hint string) error {
+	if hint == "" {
+		return nil
+	}
+	if len(hint) > 255 || strings.HasPrefix(hint, "-") || strings.ContainsAny(hint, "\r\n\t ") {
+		return fmt.Errorf("%w: connection hint must be user@host[:port]", ErrValidation)
+	}
+	at := strings.LastIndex(hint, "@")
+	if at <= 0 || at == len(hint)-1 {
+		return fmt.Errorf("%w: connection hint must be user@host[:port]", ErrValidation)
+	}
+	user := hint[:at]
+	hostport := hint[at+1:]
+	if strings.HasPrefix(user, "-") || strings.HasPrefix(hostport, "-") {
+		return fmt.Errorf("%w: connection hint must not begin with a hyphen", ErrValidation)
+	}
+	host := hostport
+	if strings.Contains(hostport, ":") {
+		h, p, err := net.SplitHostPort(hostport)
+		if err != nil || h == "" || p == "" {
+			return fmt.Errorf("%w: connection hint must be user@host[:port]", ErrValidation)
+		}
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%w: connection hint port is invalid", ErrValidation)
+		}
+		host = h
+	}
+	if host == "" || strings.HasPrefix(host, "-") {
+		return fmt.Errorf("%w: connection hint host is invalid", ErrValidation)
+	}
+	for i := 0; i < len(host); i++ {
+		ch := host[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']' {
+			continue
+		}
+		return fmt.Errorf("%w: connection hint host is invalid", ErrValidation)
+	}
+	return nil
+}
+
 func (c *Controller) UpdateNode(ctx context.Context, id store.NodeID, in NodeUpdateInput) (*store.Node, error) {
+	c.nodeMu.Lock()
+	defer c.nodeMu.Unlock()
 	node, err := c.st.GetNode(ctx, id)
 	if err != nil {
 		return nil, err
@@ -110,23 +156,20 @@ func (c *Controller) UpdateNode(ctx context.Context, id store.NodeID, in NodeUpd
 	}
 	if in.ConnectionHint != nil {
 		hint := strings.TrimSpace(*in.ConnectionHint)
-		if hint != "" {
-			if len(strings.Fields(hint)) != 1 || !strings.Contains(hint, "@") || strings.HasPrefix(hint, "@") || strings.HasSuffix(hint, "@") {
-				return nil, fmt.Errorf("%w: connection hint must be user@host[:port]", ErrValidation)
-			}
-			if strings.ContainsAny(hint, "\r\n\t ") {
-				return nil, fmt.Errorf("%w: connection hint must not contain whitespace", ErrValidation)
-			}
+		if err := validConnectionHint(hint); err != nil {
+			return nil, err
 		}
 		node.ConnectionHint = hint
 	}
-	if err := c.st.UpdateNode(ctx, node); err != nil {
+	if err := c.st.UpdateNodeSettings(ctx, id, node.Draining, node.ConnectionHint); err != nil {
 		return nil, err
 	}
 	return node, nil
 }
 
 func (c *Controller) DeleteNode(ctx context.Context, id store.NodeID) error {
+	c.nodeMu.Lock()
+	defer c.nodeMu.Unlock()
 	node, err := c.st.GetNode(ctx, id)
 	if err != nil {
 		return err
@@ -161,6 +204,12 @@ func (c *Controller) CreateNodeEnrollmentKey(ctx context.Context, ttl time.Durat
 }
 
 func (c *Controller) placeNode(ctx context.Context, explicit store.NodeID) (store.NodeID, error) {
+	c.nodeMu.Lock()
+	defer c.nodeMu.Unlock()
+	return c.placeNodeLocked(ctx, explicit)
+}
+
+func (c *Controller) placeNodeLocked(ctx context.Context, explicit store.NodeID) (store.NodeID, error) {
 	if explicit != "" {
 		node, err := c.st.GetNode(ctx, explicit)
 		if err != nil {
@@ -592,8 +641,16 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 	if err := validatePersistence(in.Engine, &in.DataPath); err != nil {
 		return nil, "", err
 	}
-	nodeID, err := c.placeNode(ctx, in.NodeID)
+	if in.Source == store.SourceGit {
+		if in.NodeID != "" && in.NodeID != store.LocalNodeID {
+			return nil, "", fmt.Errorf("%w: git-source builds are only supported on the control-plane node in v1.1", ErrValidation)
+		}
+		in.NodeID = store.LocalNodeID
+	}
+	c.nodeMu.Lock()
+	nodeID, err := c.placeNodeLocked(ctx, in.NodeID)
 	if err != nil {
+		c.nodeMu.Unlock()
 		return nil, "", err
 	}
 	now := time.Now().UTC()
@@ -620,8 +677,10 @@ func (c *Controller) CreateServiceWithSecret(ctx context.Context, in CreateServi
 		UpdatedAt:     now,
 	}
 	if err := c.st.CreateService(ctx, sv); err != nil {
+		c.nodeMu.Unlock()
 		return nil, "", err
 	}
+	c.nodeMu.Unlock()
 	if _, err := c.EnsureDomain(ctx, sv); err != nil {
 		if derr := c.st.DeleteService(ctx, sv.ID); derr != nil {
 			c.logf("rollback service %s: %v", sv.ID, derr)
@@ -718,6 +777,45 @@ func (c *Controller) ensureNoActiveOperation(ctx context.Context, serviceID stor
 	return nil
 }
 
+func (c *Controller) validateAttachmentLocality(ctx context.Context, sv *store.Service, target store.NodeID) error {
+	services, err := c.st.ListAllServices(ctx)
+	if err != nil {
+		return err
+	}
+	byID := map[store.ServiceID]*store.Service{}
+	for _, candidate := range services {
+		byID[candidate.ID] = candidate
+	}
+	for _, candidate := range services {
+		atts, err := c.st.ListAttachments(ctx, candidate.ID)
+		if err != nil {
+			return err
+		}
+		for _, att := range atts {
+			if att.ServiceID != sv.ID && att.ProviderID != sv.ID {
+				continue
+			}
+			consumer := byID[att.ServiceID]
+			provider := byID[att.ProviderID]
+			if consumer == nil || provider == nil {
+				continue
+			}
+			consumerNode := consumer.NodeID
+			if consumer.ID == sv.ID {
+				consumerNode = target
+			}
+			providerNode := provider.NodeID
+			if provider.ID == sv.ID {
+				providerNode = target
+			}
+			if consumerNode != providerNode {
+				return fmt.Errorf("%w: attachment %s requires both services on the same node", ErrValidation, att.ID)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.ServiceID, in UpdateSpecInput) (*store.Service, error) {
 	unlock := c.lockService(serviceID)
 	sv, err := c.st.GetService(ctx, serviceID)
@@ -759,16 +857,34 @@ func (c *Controller) UpdateServiceSpec(ctx context.Context, serviceID store.Serv
 		sv.DataPath = *in.DataPath
 	}
 	if in.NodeID != nil {
-		if sv.ActiveReleaseID != "" {
+		target := *in.NodeID
+		if sv.Source == store.SourceGit && target != "" && target != store.LocalNodeID {
 			unlock()
-			return nil, fmt.Errorf("%w: cannot change placement of a service with an active release", ErrValidation)
+			return nil, fmt.Errorf("%w: git-source builds are only supported on the control-plane node in v1.1", ErrValidation)
 		}
-		nodeID, err := c.placeNode(ctx, *in.NodeID)
+		nodeID, err := c.placeNode(ctx, target)
 		if err != nil {
 			unlock()
 			return nil, err
 		}
-		sv.NodeID = nodeID
+		if nodeID != sv.NodeID {
+			if sv.ActiveReleaseID != "" {
+				current, gerr := c.st.GetNode(ctx, sv.NodeID)
+				if gerr != nil {
+					unlock()
+					return nil, gerr
+				}
+				if current.Status != store.NodeStatusOffline {
+					unlock()
+					return nil, fmt.Errorf("%w: cannot change placement of a service with an active release unless the current node is offline", ErrValidation)
+				}
+			}
+			if err := c.validateAttachmentLocality(ctx, sv, nodeID); err != nil {
+				unlock()
+				return nil, err
+			}
+			sv.NodeID = nodeID
+		}
 	}
 	if err := validateServiceFields(sv.Type, sv.Source, sv.Image, sv.RepoURL, sv.ContainerPort, sv.HealthPath, sv.Replicas); err != nil {
 		unlock()

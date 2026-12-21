@@ -62,11 +62,17 @@ func LoadAgentConfig(path string) (*AgentConfig, error) {
 
 func SaveAgentConfig(path string, cfg *AgentConfig) error {
 	dir := filepath.Dir(path)
+	createdDir := false
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		createdDir = true
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
+	if createdDir {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -128,13 +134,13 @@ func EnrollAgent(ctx context.Context, key string, opts EnrollOptions) (*AgentCon
 	if err != nil {
 		return nil, err
 	}
-	proxyListen := opts.ProxyListen
-	if proxyListen == "" {
-		proxyListen = "0.0.0.0:18080"
-	}
 	address := opts.Address
 	if address == "" {
 		address = detectAdvertiseHost()
+	}
+	proxyListen := opts.ProxyListen
+	if proxyListen == "" {
+		proxyListen = net.JoinHostPort(address, "18080")
 	}
 	hostname, err := os.Hostname()
 	if err != nil {
@@ -207,7 +213,7 @@ func RunAgent(ctx context.Context, cfg *AgentConfig, executor backend.Backend, l
 			return
 		default:
 		}
-		err := runAgentConn(ctx, cfg, executor, logf)
+		err := runAgentConn(ctx, cfg, executor, logf, func() { backoff = time.Second })
 		if ctx.Err() != nil {
 			return
 		}
@@ -229,23 +235,66 @@ func RunAgent(ctx context.Context, cfg *AgentConfig, executor backend.Backend, l
 }
 
 type uploadState struct {
-	pr *io.PipeReader
-	pw *io.PipeWriter
-	mu sync.Mutex
+	pr     *io.PipeReader
+	pw     *io.PipeWriter
+	mu     sync.Mutex
+	cond   *sync.Cond
+	queue  [][]byte
+	ended  bool
+	endErr error
 }
 
-func (u *uploadState) write(data []byte) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if _, err := u.pw.Write(data); err != nil {
-		return
+func newUploadState() (*uploadState, *io.PipeReader) {
+	pr, pw := io.Pipe()
+	u := &uploadState{pr: pr, pw: pw}
+	u.cond = sync.NewCond(&u.mu)
+	go u.pump()
+	return u, pr
+}
+
+func (u *uploadState) pump() {
+	for {
+		u.mu.Lock()
+		for len(u.queue) == 0 && !u.ended {
+			u.cond.Wait()
+		}
+		if len(u.queue) == 0 && u.ended {
+			err := u.endErr
+			u.mu.Unlock()
+			ignoreErr(u.pw.CloseWithError(err))
+			return
+		}
+		chunk := u.queue[0]
+		u.queue = u.queue[1:]
+		u.mu.Unlock()
+		if _, err := u.pw.Write(chunk); err != nil {
+			return
+		}
 	}
 }
 
-func (u *uploadState) close(err error) {
+func (u *uploadState) push(data []byte) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	ignoreErr(u.pw.CloseWithError(err))
+	if !u.ended {
+		u.queue = append(u.queue, append([]byte{}, data...))
+	}
+	u.mu.Unlock()
+	u.cond.Signal()
+}
+
+func (u *uploadState) finish(err error) {
+	u.mu.Lock()
+	if !u.ended {
+		u.ended = true
+		u.endErr = err
+	}
+	u.mu.Unlock()
+	u.cond.Broadcast()
+}
+
+func (u *uploadState) abort(err error) {
+	u.finish(err)
+	ignoreErr(u.pr.CloseWithError(err))
 }
 
 type agentConn struct {
@@ -261,7 +310,7 @@ type agentConn struct {
 	logf     func(string, ...any)
 }
 
-func runAgentConn(ctx context.Context, cfg *AgentConfig, executor backend.Backend, logf func(string, ...any)) error {
+func runAgentConn(ctx context.Context, cfg *AgentConfig, executor backend.Backend, logf func(string, ...any), onConnected func()) error {
 	addr, host, err := endpointHostPort(cfg.Endpoint)
 	if err != nil {
 		return err
@@ -331,8 +380,29 @@ func runAgentConn(ctx context.Context, cfg *AgentConfig, executor backend.Backen
 	if !ack.OK {
 		return fmt.Errorf("hello rejected: %s", ack.Error)
 	}
+	if onConnected != nil {
+		onConnected()
+	}
+	stopHeartbeat := make(chan struct{})
+	defer close(stopHeartbeat)
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-ticker.C:
+				if err := ac.send(WireMessage{Kind: MessagePing}); err != nil {
+					ignoreErr(conn.Close())
+					return
+				}
+			}
+		}
+	}()
+	ignoreErr(conn.SetDeadline(time.Time{}))
 	for {
-		ignoreErr(conn.SetDeadline(time.Time{}))
+		ignoreErr(conn.SetReadDeadline(time.Now().Add(90 * time.Second)))
 		msg, err := readWire(ac.reader)
 		if err != nil {
 			select {
@@ -355,6 +425,9 @@ func runAgentConn(ctx context.Context, cfg *AgentConfig, executor backend.Backen
 			ac.handleUploadChunk(msg)
 		case MessageEnd:
 			ac.handleUploadEnd(msg.RequestID)
+		case MessagePing:
+			ignoreErr(ac.send(WireMessage{Kind: MessagePong}))
+		case MessagePong:
 		default:
 		}
 	}
@@ -423,7 +496,7 @@ func (a *agentConn) closeAll() {
 		ignoreErr(c.Close())
 	}
 	for _, u := range uploads {
-		u.close(ErrNodeOffline)
+		u.abort(ErrNodeOffline)
 	}
 }
 
@@ -443,7 +516,7 @@ func (a *agentConn) cancelRequest(id RequestID, err error) {
 		ignoreErr(closer.Close())
 	}
 	if upload != nil {
-		upload.close(err)
+		upload.abort(err)
 	}
 }
 
@@ -601,8 +674,7 @@ func (a *agentConn) startRestore(msg WireMessage) {
 		return
 	}
 	ctx, cancel := context.WithCancel(a.parent)
-	pr, pw := io.Pipe()
-	up := &uploadState{pr: pr, pw: pw}
+	up, pr := newUploadState()
 	a.mu.Lock()
 	a.cancels[msg.RequestID] = cancel
 	a.uploads[msg.RequestID] = up
@@ -610,6 +682,8 @@ func (a *agentConn) startRestore(msg WireMessage) {
 	go func() {
 		defer cancel()
 		err := a.executor.RestoreVolume(ctx, spec, pr)
+		ignoreErr(pr.CloseWithError(err))
+		up.finish(err)
 		a.mu.Lock()
 		delete(a.uploads, msg.RequestID)
 		delete(a.cancels, msg.RequestID)
@@ -627,7 +701,7 @@ func (a *agentConn) handleUploadChunk(msg WireMessage) {
 	up := a.uploads[msg.RequestID]
 	a.mu.Unlock()
 	if up != nil {
-		up.write(data)
+		up.push(data)
 	}
 }
 
@@ -636,6 +710,6 @@ func (a *agentConn) handleUploadEnd(id RequestID) {
 	up := a.uploads[id]
 	a.mu.Unlock()
 	if up != nil {
-		up.close(nil)
+		up.finish(nil)
 	}
 }

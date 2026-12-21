@@ -118,6 +118,7 @@ remove_path "$PREFIX/bin/flotillad"
 remove_path "$PREFIX/bin/flotilla"
 remove_path "$PREFIX/bin/flotilla-agent"
 remove_path "$PREFIX/share/flotilla"
+remove_path "$PREFIX/share/flotilla-agent"
 echo "==> removed Flotilla binaries and assets from $PREFIX"
 
 if [ "$PURGE_STATE" = "1" ]; then

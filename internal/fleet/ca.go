@@ -179,7 +179,7 @@ func (ca *CA) SignClientCert(nodeID store.NodeID) ([]byte, []byte, error) {
 func EnsureServerCert(ca *CA, certPath, keyPath, host string) ([]byte, []byte, error) {
 	if certPEM, err := os.ReadFile(certPath); err == nil {
 		if keyPEM, kerr := os.ReadFile(keyPath); kerr == nil {
-			if certMatchesHost(certPEM, host) {
+			if certMatchesHost(ca, certPEM, host) {
 				return certPEM, keyPEM, nil
 			}
 		}
@@ -197,7 +197,7 @@ func EnsureServerCert(ca *CA, certPath, keyPath, host string) ([]byte, []byte, e
 	return certPEM, keyPEM, nil
 }
 
-func certMatchesHost(certPEM []byte, host string) bool {
+func certMatchesHost(ca *CA, certPEM []byte, host string) bool {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
 		return false
@@ -207,6 +207,12 @@ func certMatchesHost(certPEM []byte, host string) bool {
 		return false
 	}
 	if time.Now().After(cert.NotAfter.Add(-30 * 24 * time.Hour)) {
+		return false
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:     ca.pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {

@@ -163,6 +163,7 @@ fi
 step "copy release artifacts and test scripts into the VM"
 ssh_vm "mkdir -p /home/flotilla/dist1 /home/flotilla/dist2"
 scp_vm deploy/install.sh flotilla@127.0.0.1:/home/flotilla/install.sh
+scp_vm deploy/install-agent.sh flotilla@127.0.0.1:/home/flotilla/install-agent.sh
 scp_vm scripts/fixtures/v0-legacy.sql flotilla@127.0.0.1:/home/flotilla/v0-legacy.sql
 scp_vm "$TMP/dist1/flotilla_${V1}_linux_amd64.tar.gz" "$TMP/dist1/checksums.txt" flotilla@127.0.0.1:/home/flotilla/dist1/
 scp_vm "$TMP/dist2/flotilla_${V2}_linux_amd64.tar.gz" "$TMP/dist2/checksums.txt" flotilla@127.0.0.1:/home/flotilla/dist2/
@@ -190,10 +191,36 @@ wait_health() {
 }
 install_release() {
   local version="$1" base="$2" log="$3"
-  if ! sudo /home/flotilla/install.sh --version "$version" --base-url "file://$base" >"$log" 2>&1; then
+  if ! sudo env FLOTILLA_AGENT_ADVERTISE=127.0.0.1:9443 /home/flotilla/install.sh --version "$version" --base-url "file://$base" >"$log" 2>&1; then
     cat "$log" >&2
     fail "install $version failed"
   fi
+}
+api_call() {
+  local method="$1" path="$2" data="${3:-}"
+  if [ -n "$data" ]; then
+    curl -sS -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' -X "$method" -d "$data" "http://127.0.0.1:8099/api/v1$path"
+  else
+    curl -sS -H "Authorization: Bearer $API_TOKEN" -X "$method" "http://127.0.0.1:8099/api/v1$path"
+  fi
+}
+json_id() { grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4; }
+json_field() { grep -o "\"$1\":\"[^\"]*\"" | head -1 | cut -d'"' -f4; }
+wait_operation() {
+  local op="$1" i body status
+  for i in $(seq 1 120); do
+    body="$(api_call GET "/operations/$op")"
+    status="$(printf '%s' "$body" | json_field status)"
+    if [ "$status" = "succeeded" ]; then
+      return 0
+    fi
+    if [ "$status" = "failed" ] || [ "$status" = "cancelled" ]; then
+      printf '%s\n' "$body" >&2
+      fail "operation $op ended with status $status"
+    fi
+    sleep 1
+  done
+  fail "operation $op did not finish"
 }
 login_ok() {
   local code
@@ -248,6 +275,83 @@ grep -Fq "$V2" <<< "$(/usr/local/bin/flotilla version)" || fail "flotilla versio
 [ "$(secret_key_hash)" = "$SECRET_KEY_HASH" ] || fail "upgrade changed secret key"
 sudo test ! -e /var/lib/flotilla/data/setup-token || fail "upgrade recreated setup token after admin setup"
 login_ok
+
+step "worker agent install, enroll, placement, and remote lifecycle"
+sudo bash /home/flotilla/install-agent.sh --version "$V2" --base-url "file:///home/flotilla/dist2" >/home/flotilla/install-agent.log 2>&1 || {
+  cat /home/flotilla/install-agent.log >&2
+  fail "install-agent failed"
+}
+[ -f /etc/systemd/system/flotilla-agent.service ] || fail "flotilla-agent unit missing"
+grep -Fq "$V2" <<< "$(/usr/local/bin/flotilla-agent version)" || fail "flotilla-agent version mismatch"
+LOGIN_BODY="$(curl -sS -c /home/flotilla/cookies -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" http://127.0.0.1:8099/api/v1/auth/login)"
+CSRF_TOKEN="$(printf '%s' "$LOGIN_BODY" | json_field csrf_token)"
+[ -n "$CSRF_TOKEN" ] || fail "login did not return csrf token"
+TOKEN_BODY="$(curl -sS -b /home/flotilla/cookies -H 'Content-Type: application/json' -H 'Origin: https://console.flotilla.local' -H "X-CSRF-Token: $CSRF_TOKEN" -d '{"name":"worker-smoke"}' http://127.0.0.1:8099/api/v1/auth/tokens)"
+API_TOKEN="$(printf '%s' "$TOKEN_BODY" | json_field token)"
+[ -n "$API_TOKEN" ] || fail "api token creation failed"
+ENROLL_BODY="$(api_call POST /nodes/enroll-keys '{}')"
+ENROLL_KEY="$(printf '%s' "$ENROLL_BODY" | json_field key)"
+[ -n "$ENROLL_KEY" ] || fail "enrollment key missing"
+sudo /usr/local/bin/flotilla-agent enroll "$ENROLL_KEY" --address 127.0.0.1 --proxy-listen 127.0.0.1:18080 >/home/flotilla/agent-enroll.log 2>&1 || {
+  cat /home/flotilla/agent-enroll.log >&2
+  fail "agent enroll failed"
+}
+systemctl is-active --quiet flotilla-agent || fail "flotilla-agent not active after enroll"
+systemctl is-enabled --quiet flotilla-agent || fail "flotilla-agent not enabled after enroll"
+[ "$(sudo stat -c '%a' /etc/flotilla-agent/config.json)" = "600" ] || fail "agent config mode is not 0600"
+NODE_ID=""
+for _ in $(seq 1 30); do
+  NODE_ID="$(sudo sqlite3 /var/lib/flotilla/data/flotilla.db "SELECT id FROM nodes WHERE is_local=0 AND status='online' LIMIT 1;")"
+  [ -n "$NODE_ID" ] && break
+  sleep 1
+done
+[ -n "$NODE_ID" ] || fail "worker node did not come online"
+PROJECT_ID="$(api_call POST /projects '{"name":"agent-demo"}' | json_id)"
+ENV_ID="$(api_call GET "/projects/$PROJECT_ID/environments" | grep -o '"id":"env_[^"]*"' | head -1 | cut -d'"' -f4)"
+[ -n "$ENV_ID" ] || fail "environment id missing"
+SERVICE_BODY="$(api_call POST "/environments/$ENV_ID/services" '{"name":"agentweb","type":"web","source":"image","image":"traefik/whoami@sha256:80f8bb74f634d45d55967820a702c5fddf01cf92968bb29ed7a3573dd16b0e55","container_port":80,"health_path":"/","replicas":1}')"
+SERVICE_ID="$(printf '%s' "$SERVICE_BODY" | grep -o '"id":"svc_[^"]*"' | head -1 | cut -d'"' -f4)"
+PLACED_NODE="$(printf '%s' "$SERVICE_BODY" | json_field node_id)"
+[ -n "$SERVICE_ID" ] || fail "service create failed: $SERVICE_BODY"
+[ "$PLACED_NODE" = "$NODE_ID" ] || fail "auto placement chose $PLACED_NODE instead of worker $NODE_ID"
+DEPLOY_OP="$(api_call POST "/services/$SERVICE_ID/deploy" '{}' | json_id)"
+wait_operation "$DEPLOY_OP"
+HOSTNAME="$(api_call GET "/services/$SERVICE_ID/domains" | json_field hostname)"
+[ -n "$HOSTNAME" ] || fail "service hostname missing"
+BODY="$(curl -sS -H "Host: $HOSTNAME" http://127.0.0.1/)" || fail "ingress curl failed"
+grep -Fq "Hostname" <<< "$BODY" || fail "worker service did not answer through control-plane ingress"
+sudo docker ps --filter "label=flotilla.service=$SERVICE_ID" --format '{{.ID}}' | grep -q . || fail "worker container missing"
+api_call PATCH "/nodes/$NODE_ID" '{"draining":true}' >/dev/null
+REMOVE_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8099/api/v1/nodes/$NODE_ID")"
+[ "$REMOVE_CODE" = "409" ] || fail "node delete with assigned service returned $REMOVE_CODE"
+DESTROY_OP="$(api_call DELETE "/services/$SERVICE_ID" '{"purge_data":false}' | json_id)"
+wait_operation "$DESTROY_OP"
+if sudo docker ps -a --filter "label=flotilla.service=$SERVICE_ID" --format '{{.ID}}' | grep -q .; then
+  fail "worker container remained after destroy"
+fi
+api_call DELETE "/nodes/$NODE_ID" >/dev/null
+[ -z "$(sudo sqlite3 /var/lib/flotilla/data/flotilla.db "SELECT id FROM nodes WHERE id='$NODE_ID';")" ] || fail "node remained after delete"
+REKEY_BODY="$(api_call POST /nodes/enroll-keys '{}')"
+REKEY="$(printf '%s' "$REKEY_BODY" | json_field key)"
+sudo /usr/local/bin/flotilla-agent enroll "$REKEY" --address 127.0.0.1 --proxy-listen 127.0.0.1:18080 >/home/flotilla/agent-reenroll.log 2>&1 || {
+  cat /home/flotilla/agent-reenroll.log >&2
+  fail "agent re-enroll failed"
+}
+NEW_NODE_ID=""
+for _ in $(seq 1 30); do
+  NEW_NODE_ID="$(sudo sqlite3 /var/lib/flotilla/data/flotilla.db "SELECT id FROM nodes WHERE is_local=0 AND status='online' LIMIT 1;")"
+  [ -n "$NEW_NODE_ID" ] && break
+  sleep 1
+done
+[ -n "$NEW_NODE_ID" ] || fail "re-enrolled worker did not come online"
+[ "$NEW_NODE_ID" != "$NODE_ID" ] || fail "re-enroll did not create a new node identity"
+api_call DELETE "/nodes/$NEW_NODE_ID" >/dev/null
+sudo /usr/local/share/flotilla-agent/uninstall-agent.sh --purge-config >/home/flotilla/uninstall-agent.log 2>&1
+if systemctl is-active --quiet flotilla-agent; then fail "flotilla-agent active after uninstall"; fi
+[ ! -e /etc/systemd/system/flotilla-agent.service ] || fail "agent unit remained after uninstall"
+[ ! -e /usr/local/bin/flotilla-agent ] || fail "agent binary remained after uninstall"
+[ ! -e /usr/local/share/flotilla-agent ] || fail "agent share remained after uninstall"
+[ ! -e /etc/flotilla-agent ] || fail "agent config remained after purge-config"
 
 step "uninstall preserves state"
 sudo /usr/local/share/flotilla/deploy/uninstall.sh >/home/flotilla/uninstall1.log 2>&1

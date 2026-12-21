@@ -19,7 +19,7 @@ Suites:
   clean-host   Disposable Debian VM clean-host systemd install/upgrade/uninstall + v0 upgrade
   release-build <tag>
                Build release artifacts into ./dist using the same environment
-  all          verify, console, integration, release
+  all          verify, console, integration, release, clean-host
   shell        Interactive shell inside the environment
   -- <cmd...>  Run an arbitrary command inside the environment
 

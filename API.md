@@ -240,8 +240,10 @@ connect outbound over mTLS to the control-plane agent listener (default TCP
 Service create/update accepts optional `node_id`. When omitted, Flotilla
 automatically places the service on an online, non-draining node with the
 fewest assigned services (workers preferred on ties). Explicit placement is
-allowed before the service has an active release. Attachments require both
-services on the same node in v1.1. Worker-hosted services are routed by the
+allowed before the service has an active release, or to move an active service
+off a node that is offline. Git-source services are restricted to the
+control-plane node in v1.1. Attachments require both services on the same node
+and a placement change is rejected if it would separate an attached pair. Worker-hosted services are routed by the
 control-plane nginx to the owning worker's local proxy; volumes remain local to
 the node and backup/restore streams cross the authenticated agent channel.
 See [`docs/V1.1-MULTI-VM.md`](./docs/V1.1-MULTI-VM.md) for enrollment and

@@ -1,9 +1,11 @@
 package fleet
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/flotilla-paas/flotilla-core/internal/store"
@@ -22,7 +24,11 @@ const (
 	MessageChunk    MessageKind = "chunk"
 	MessageEnd      MessageKind = "end"
 	MessageCancel   MessageKind = "cancel"
+	MessagePing     MessageKind = "ping"
+	MessagePong     MessageKind = "pong"
 )
+
+const maxWireMessageBytes = 2 * 1024 * 1024
 
 const (
 	MethodReconcile     = "reconcile"
@@ -76,6 +82,29 @@ type ServiceReleaseRequest struct {
 
 type NetworkRequest struct {
 	Name string `json:"name"`
+}
+
+func readWire(reader *bufio.Reader) (WireMessage, error) {
+	var raw []byte
+	for {
+		part, err := reader.ReadSlice('\n')
+		if len(raw)+len(part) > maxWireMessageBytes {
+			return WireMessage{}, errors.New("message too large")
+		}
+		raw = append(raw, part...)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return WireMessage{}, err
+	}
+	var msg WireMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return WireMessage{}, err
+	}
+	return msg, nil
 }
 
 func newRequestID() RequestID {

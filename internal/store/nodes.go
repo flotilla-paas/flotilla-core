@@ -58,6 +58,53 @@ func (s *SQLiteStore) UpdateNode(ctx context.Context, n *Node) error {
 	return nil
 }
 
+func (s *SQLiteStore) SetNodeOnline(ctx context.Context, id NodeID, address string, proxyPort int, agentVersion, osName, arch string, lastSeen time.Time) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE nodes SET status=?,address=CASE WHEN ?<>'' THEN ? ELSE address END,proxy_port=CASE WHEN ?>0 THEN ? ELSE proxy_port END,agent_version=CASE WHEN ?<>'' THEN ? ELSE agent_version END,os=CASE WHEN ?<>'' THEN ? ELSE os END,arch=CASE WHEN ?<>'' THEN ? ELSE arch END,last_seen_at=?,updated_at=? WHERE id=?`,
+		NodeStatusOnline, address, address, proxyPort, proxyPort, agentVersion, agentVersion, osName, osName, arch, arch, lastSeen, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SetNodeOffline(ctx context.Context, id NodeID) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE nodes SET status=?,last_seen_at=NULL,updated_at=? WHERE id=?`, NodeStatusOffline, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateNodeSettings(ctx context.Context, id NodeID, draining bool, connectionHint string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE nodes SET draining=?,connection_hint=?,updated_at=? WHERE id=?`, boolInt(draining), connectionHint, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *SQLiteStore) DeleteNode(ctx context.Context, id NodeID) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM nodes WHERE id=?`, id)
 	if err != nil {

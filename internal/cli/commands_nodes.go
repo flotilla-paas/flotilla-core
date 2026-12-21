@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -205,7 +207,39 @@ func (a *App) runNodeSSH(args []string) error {
 	if n.ConnectionHint == "" {
 		return usagef("node %s has no connection hint; set one with: flotilla nodes hint %s user@host", ref, ref)
 	}
-	sshArgs := []string{n.ConnectionHint}
+	user := ""
+	hostport := n.ConnectionHint
+	if at := strings.LastIndex(hostport, "@"); at > 0 {
+		user = hostport[:at]
+		hostport = hostport[at+1:]
+	}
+	host := hostport
+	port := ""
+	if strings.Count(hostport, ":") == 1 {
+		h, p, splitErr := net.SplitHostPort(hostport)
+		if splitErr == nil {
+			host = h
+			port = p
+		}
+	} else if net.ParseIP(hostport) == nil {
+		h, p, splitErr := net.SplitHostPort(hostport)
+		if splitErr == nil {
+			host = h
+			port = p
+		}
+	}
+	if host == "" || strings.HasPrefix(host, "-") || strings.HasPrefix(user, "-") {
+		return usagef("node %s has an unsafe connection hint", ref)
+	}
+	target := host
+	if user != "" {
+		target = user + "@" + host
+	}
+	sshArgs := []string{}
+	if port != "" {
+		sshArgs = append(sshArgs, "-p", port)
+	}
+	sshArgs = append(sshArgs, target)
 	sshArgs = append(sshArgs, extra...)
 	cmd := exec.Command("ssh", sshArgs...)
 	cmd.Stdin = a.stdin

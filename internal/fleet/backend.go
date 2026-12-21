@@ -57,7 +57,7 @@ func (f *FleetBackend) reconcile(ctx context.Context, in backend.Intent) (backen
 	if err != nil {
 		return backend.ServiceState{}, err
 	}
-	if node.Address == "" || node.ProxyPort == 0 {
+	if !validNodeAddress(node.Address) || node.ProxyPort < 1 || node.ProxyPort > 65535 {
 		return backend.ServiceState{}, fmt.Errorf("node %s has no reachable proxy address", node.ID)
 	}
 	upstream := net.JoinHostPort(node.Address, strconv.Itoa(node.ProxyPort))

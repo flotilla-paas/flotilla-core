@@ -37,7 +37,9 @@ registry or fleet screen because there is only one host.
   certificate/config files). The key carries or resolves the control-plane
   endpoint; the agent obtains and rotates its mTLS identity automatically.
   Enrollment must support token expiry, single use, revocation, node
-  decommission/drain, re-enrollment, and rotation of node credentials.
+  decommission/drain, and re-enrollment. Certificate rotation and agent
+  upgrade orchestration are follow-up work (`0039`) after the first v1.1 RC;
+  v1.1 node certificates are valid for 365 days.
 - The outbound mTLS agent reports non-secret machine facts: hostname/addresses,
   OS/architecture, container runtime versions, resource capacity, labels,
   agent version, last seen, and health. The control plane owns the node record;
@@ -66,7 +68,8 @@ registry or fleet screen because there is only one host.
 - Automatic placement is the default: adding a service to the cluster lets
   Flotilla choose an eligible node (and keep replicas on a node initially).
   Explicit placement is an optional constraint/escape hatch when an operator
-  wants a service on a specific node.
+  wants a service on a specific node. In v1.1 git-source builds remain on the
+  control-plane node until remote build/transfer exists.
 - Node registry, enrollment/revocation, machine facts, node listing, and
   copyable connection hints are required for this milestone; v1.0 keeps the
   single-host surface free of fake node controls.

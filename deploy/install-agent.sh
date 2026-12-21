@@ -125,7 +125,7 @@ echo "==> checksum verified"
 
 mkdir -p "$TMPDIR/extract"
 tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR/extract"
-for required in flotilla-agent deploy/flotilla-agent.service; do
+for required in flotilla-agent deploy/flotilla-agent.service deploy/uninstall-agent.sh; do
   if [ ! -e "$TMPDIR/extract/$required" ]; then
     echo "error: release archive is missing $required" >&2
     exit 1
@@ -164,20 +164,31 @@ install_file() {
 
 ensure_dir "$PREFIX/bin"
 install_file "$TMPDIR/extract/flotilla-agent" "$PREFIX/bin/flotilla-agent" 0755
+ensure_dir "$PREFIX/share/flotilla-agent"
+install_file "$TMPDIR/extract/deploy/uninstall-agent.sh" "$PREFIX/share/flotilla-agent/uninstall-agent.sh" 0755
 ensure_dir "$CONFIG_DIR"
 if [ -w "$CONFIG_DIR" ]; then chmod 0700 "$CONFIG_DIR"; else priv chmod 0700 "$CONFIG_DIR"; fi
 
 if [ "$NO_SYSTEMD" != "1" ]; then
   ensure_dir "$SYSTEMD_DIR"
   UNIT_TMP="$TMPDIR/flotilla-agent.service"
-  sed -e "s|@BIN_DIR@|$(printf '%s' "$PREFIX/bin" | sed -e 's/[\\&|]/\\&/g')|g" \
+  sed \
+    -e "s|@BIN_DIR@|$(printf '%s' "$PREFIX/bin" | sed -e 's/[\\&|]/\\&/g')|g" \
+    -e "s|@CONFIG_FILE@|$(printf '%s' "$CONFIG_DIR/config.json" | sed -e 's/[\\&|]/\\&/g')|g" \
     "$TMPDIR/extract/deploy/flotilla-agent.service" > "$UNIT_TMP"
   install_file "$UNIT_TMP" "$SYSTEMD_DIR/flotilla-agent.service" 0644
   echo "==> systemd unit installed at $SYSTEMD_DIR/flotilla-agent.service"
   if command -v systemctl >/dev/null 2>&1; then
     if [ "$(id -u)" -eq 0 ]; then systemctl daemon-reload; else sudo systemctl daemon-reload; fi
+    if systemctl is-active --quiet flotilla-agent 2>/dev/null; then
+      if [ "$(id -u)" -eq 0 ]; then systemctl restart flotilla-agent; else sudo systemctl restart flotilla-agent; fi
+    fi
   fi
 fi
 
 echo "==> Installed Flotilla agent $VERSION at $PREFIX/bin/flotilla-agent"
-echo "    next: flotilla-agent enroll <enrollment-key>"
+if [ "$CONFIG_DIR" = "/etc/flotilla-agent" ]; then
+  echo "    next: sudo flotilla-agent enroll <enrollment-key>"
+else
+  echo "    next: sudo flotilla-agent enroll --config $CONFIG_DIR/config.json <enrollment-key>"
+fi

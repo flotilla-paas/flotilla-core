@@ -19,9 +19,10 @@ import (
 var ErrNodeOffline = errors.New("node offline")
 
 type pendingCall struct {
-	stream bool
-	chunks chan []byte
-	done   chan WireMessage
+	stream     bool
+	chunks     chan []byte
+	done       chan WireMessage
+	readerDone chan struct{}
 }
 
 type session struct {
@@ -127,8 +128,13 @@ func (s *session) handleIncoming(msg WireMessage) {
 		}
 		select {
 		case call.chunks <- data:
+		case <-call.readerDone:
+			return
 		case <-s.closed:
 		}
+	case MessagePing:
+		ignoreErr(s.send(WireMessage{Kind: MessagePong}))
+	case MessagePong:
 	case MessageResponse:
 		call := s.takePending(msg.RequestID)
 		if call == nil {
@@ -147,12 +153,9 @@ func (s *session) handleIncoming(msg WireMessage) {
 
 func (s *session) readLoop() error {
 	for {
-		line, err := s.reader.ReadBytes('\n')
+		ignoreErr(s.conn.SetReadDeadline(time.Now().Add(90 * time.Second)))
+		msg, err := readWire(s.reader)
 		if err != nil {
-			return err
-		}
-		var msg WireMessage
-		if err := json.Unmarshal(line, &msg); err != nil {
 			return err
 		}
 		s.handleIncoming(msg)
@@ -173,8 +176,24 @@ func NewHub(st store.Store, logf func(string, ...any)) *Hub {
 	return &Hub{st: st, logf: logf, sessions: map[store.NodeID]*session{}}
 }
 
-func (h *Hub) Register(s *session) {
+type SessionInfo struct {
+	Address      string
+	ProxyPort    int
+	AgentVersion string
+	OS           string
+	Arch         string
+	LastSeen     time.Time
+}
+
+func (h *Hub) Register(s *session, info SessionInfo) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	h.mu.Lock()
+	if err := h.st.SetNodeOnline(ctx, s.nodeID, info.Address, info.ProxyPort, info.AgentVersion, info.OS, info.Arch, info.LastSeen); err != nil {
+		h.mu.Unlock()
+		s.close()
+		return
+	}
 	old := h.sessions[s.nodeID]
 	h.sessions[s.nodeID] = s
 	h.mu.Unlock()
@@ -190,33 +209,19 @@ func (h *Hub) Register(s *session) {
 }
 
 func (h *Hub) unregister(s *session) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	h.mu.Lock()
 	current := h.sessions[s.nodeID]
 	if current == s {
 		delete(h.sessions, s.nodeID)
+		if err := h.st.SetNodeOffline(ctx, s.nodeID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			h.logf("mark node %s offline: %v", s.nodeID, err)
+		}
 	}
 	h.mu.Unlock()
 	s.close()
 	s.failPending(ErrNodeOffline)
-	if current == s {
-		h.markNodeStatus(s.nodeID, store.NodeStatusOffline)
-	}
-}
-
-func (h *Hub) markNodeStatus(nodeID store.NodeID, status store.NodeStatus) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	node, err := h.st.GetNode(ctx, nodeID)
-	if err != nil {
-		return
-	}
-	node.Status = status
-	if status == store.NodeStatusOffline {
-		node.LastSeenAt = nil
-	}
-	if err := h.st.UpdateNode(ctx, node); err != nil {
-		h.logf("update node %s status: %v", nodeID, err)
-	}
 }
 
 func (h *Hub) Disconnect(nodeID store.NodeID) {
@@ -337,6 +342,7 @@ func (r *streamReader) Read(p []byte) (int, error) {
 func (r *streamReader) Close() error {
 	r.closeOnce.Do(func() {
 		close(r.closed)
+		close(r.call.readerDone)
 		r.session.dropPending(r.requestID)
 		ignoreErr(r.session.send(WireMessage{Kind: MessageCancel, RequestID: r.requestID}))
 	})
@@ -353,13 +359,23 @@ func (h *Hub) CallStream(ctx context.Context, nodeID store.NodeID, method string
 		return nil, err
 	}
 	id := newRequestID()
-	call := &pendingCall{stream: true, chunks: make(chan []byte, 128), done: make(chan WireMessage, 1)}
+	call := &pendingCall{stream: true, chunks: make(chan []byte, 128), done: make(chan WireMessage, 1), readerDone: make(chan struct{})}
 	s.addPending(id, call)
 	if err := s.send(WireMessage{Kind: MessageRequest, RequestID: id, Method: method, Params: paramsRaw}); err != nil {
 		s.dropPending(id)
 		return nil, err
 	}
 	return &streamReader{ctx: ctx, session: s, requestID: id, call: call, closed: make(chan struct{})}, nil
+}
+
+func responseError(resp WireMessage, fallback string) error {
+	if resp.OK {
+		return nil
+	}
+	if resp.Error == "" {
+		return errors.New(fallback)
+	}
+	return errors.New(resp.Error)
 }
 
 func (h *Hub) Upload(ctx context.Context, nodeID store.NodeID, method string, params any, src io.Reader) error {
@@ -378,9 +394,27 @@ func (h *Hub) Upload(ctx context.Context, nodeID store.NodeID, method string, pa
 	if err := s.send(WireMessage{Kind: MessageRequest, RequestID: id, Method: method, Params: paramsRaw}); err != nil {
 		return err
 	}
+	checkEarly := func() (bool, error) {
+		select {
+		case resp := <-call.done:
+			return true, responseError(resp, "agent upload failed")
+		default:
+			return false, nil
+		}
+	}
+	reader := bufio.NewReaderSize(src, 32*1024)
 	buf := make([]byte, 32*1024)
 	for {
-		n, readErr := src.Read(buf)
+		select {
+		case <-ctx.Done():
+			ignoreErr(s.send(WireMessage{Kind: MessageCancel, RequestID: id}))
+			return ctx.Err()
+		default:
+		}
+		if done, err := checkEarly(); done {
+			return err
+		}
+		n, readErr := reader.Read(buf)
 		if n > 0 {
 			if err := s.send(WireMessage{Kind: MessageChunk, RequestID: id, Data: base64.StdEncoding.EncodeToString(buf[:n])}); err != nil {
 				return err
@@ -393,12 +427,6 @@ func (h *Hub) Upload(ctx context.Context, nodeID store.NodeID, method string, pa
 			ignoreErr(s.send(WireMessage{Kind: MessageCancel, RequestID: id}))
 			return readErr
 		}
-		select {
-		case <-ctx.Done():
-			ignoreErr(s.send(WireMessage{Kind: MessageCancel, RequestID: id}))
-			return ctx.Err()
-		default:
-		}
 	}
 	if err := s.send(WireMessage{Kind: MessageEnd, RequestID: id}); err != nil {
 		return err
@@ -410,13 +438,7 @@ func (h *Hub) Upload(ctx context.Context, nodeID store.NodeID, method string, pa
 	case <-s.closed:
 		return ErrNodeOffline
 	case resp := <-call.done:
-		if !resp.OK {
-			if resp.Error == "" {
-				return errors.New("agent upload failed")
-			}
-			return errors.New(resp.Error)
-		}
-		return nil
+		return responseError(resp, "agent upload failed")
 	}
 }
 

@@ -1087,6 +1087,14 @@ func TestServicePlacementAutomaticAndExplicit(t *testing.T) {
 	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{ConnectionHint: &badHint}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("bad hint err = %v", err)
 	}
+	injectionHint := "-oProxyCommand=touch@host"
+	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{ConnectionHint: &injectionHint}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("injection hint err = %v", err)
+	}
+	portHint := "root@10.0.0.5:2222"
+	if _, err := ctrl.UpdateNode(ctx, worker.ID, NodeUpdateInput{ConnectionHint: &portHint}); err != nil {
+		t.Fatalf("port hint err = %v", err)
+	}
 }
 
 func TestUpdateServicePlacementRules(t *testing.T) {
@@ -1113,5 +1121,59 @@ func TestUpdateServicePlacementRules(t *testing.T) {
 	local := store.LocalNodeID
 	if _, err := ctrl.UpdateServiceSpec(ctx, sv.ID, UpdateSpecInput{NodeID: &local}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("move active service err = %v", err)
+	}
+}
+
+func TestGitServicesRestrictedToControlPlaneAndAttachmentMoveValidation(t *testing.T) {
+	ctx := context.Background()
+	ctrl, _ := newTestController(t)
+	p, err := ctrl.CreateProject(ctx, "Placement Extra")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	envs, err := ctrl.Store().ListEnvironments(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("envs: %v", err)
+	}
+	now := time.Now().UTC()
+	worker := &store.Node{ID: "nod_worker2", Name: "worker2", Status: store.NodeStatusOnline, CreatedAt: now, UpdatedAt: now}
+	if err := ctrl.Store().CreateNode(ctx, worker); err != nil {
+		t.Fatalf("create worker: %v", err)
+	}
+	gitSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "gitapp", Type: store.TypeWeb, Source: store.SourceGit, RepoURL: "https://example.com/app.git",
+	})
+	if err != nil {
+		t.Fatalf("create git service: %v", err)
+	}
+	if gitSvc.NodeID != store.LocalNodeID {
+		t.Fatalf("git service node = %q, want local", gitSvc.NodeID)
+	}
+	if _, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "gitremote", Type: store.TypeWeb, Source: store.SourceGit, RepoURL: "https://example.com/app.git", NodeID: worker.ID,
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("explicit remote git err = %v", err)
+	}
+	dbSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "db", Type: store.TypeDatabase, Source: store.SourceImage, Image: "postgres:16", Engine: store.EnginePostgres,
+	})
+	if err != nil {
+		t.Fatalf("create db: %v", err)
+	}
+	appSvc, err := ctrl.CreateService(ctx, CreateServiceInput{
+		ProjectID: p.ID, EnvironmentID: envs[0].ID, Name: "app", Type: store.TypeWeb, Source: store.SourceImage, Image: "nginx:latest", NodeID: dbSvc.NodeID,
+	})
+	if err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	if err := ctrl.Attach(ctx, appSvc.ID, dbSvc.ID, "DATABASE_URL"); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	target := store.LocalNodeID
+	if dbSvc.NodeID == target {
+		target = worker.ID
+	}
+	if _, err := ctrl.UpdateServiceSpec(ctx, dbSvc.ID, UpdateSpecInput{NodeID: &target}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("move attached provider err = %v", err)
 	}
 }

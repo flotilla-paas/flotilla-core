@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${FLOTILLA_VERSION:-v1.0.0}"
+VERSION="${FLOTILLA_VERSION:-v1.1.0}"
 PREFIX="${FLOTILLA_PREFIX:-/usr/local}"
 STATE_ROOT="${FLOTILLA_ROOT:-/var/lib/flotilla}"
 LISTEN="${FLOTILLA_LISTEN:-127.0.0.1:8099}"
@@ -20,10 +20,10 @@ usage() {
   cat <<'USAGE'
 Usage: install.sh [options]
 
-Install Flotilla from a pinned GitHub release tag (default v1.0.0).
+Install Flotilla from a pinned GitHub release tag (default v1.1.0).
 
 Options:
-  --version <tag>       Release tag to install (default: v1.0.0 or FLOTILLA_VERSION)
+  --version <tag>       Release tag to install (default: v1.1.0 or FLOTILLA_VERSION)
   --prefix <dir>        Install prefix for bin/ and share/ (default: /usr/local)
   --base-url <url>      Override release asset base URL (tests/staging only)
   --no-systemd          Skip systemd unit installation
@@ -142,7 +142,7 @@ echo "==> checksum verified"
 
 mkdir -p "$TMPDIR/extract"
 tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR/extract"
-for required in flotillad flotilla flotilla-agent deploy/flotillad.service deploy/flotilla-agent.service deploy/flotilla-maps.conf deploy/uninstall.sh console/index.html; do
+for required in flotillad flotilla flotilla-agent deploy/flotillad.service deploy/flotilla-agent.service deploy/flotilla-maps.conf deploy/install.sh deploy/install-agent.sh deploy/uninstall.sh deploy/uninstall-agent.sh console/index.html; do
   if [ ! -e "$TMPDIR/extract/$required" ]; then
     echo "error: release archive is missing $required" >&2
     exit 1
@@ -264,9 +264,16 @@ if [ "$NO_SYSTEMD" != "1" ]; then
       esac
       healthy=0
       for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-        if curl -fsS "http://$HEALTH_ADDR/api/v1/health" >/dev/null 2>&1; then
-          healthy=1
-          break
+        if command -v curl >/dev/null 2>&1; then
+          if curl -fsS "http://$HEALTH_ADDR/api/v1/health" >/dev/null 2>&1; then
+            healthy=1
+            break
+          fi
+        elif command -v wget >/dev/null 2>&1; then
+          if wget -q -O /dev/null "http://$HEALTH_ADDR/api/v1/health" 2>/dev/null; then
+            healthy=1
+            break
+          fi
         fi
         sleep 1
       done

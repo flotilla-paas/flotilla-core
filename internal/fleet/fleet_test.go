@@ -265,3 +265,63 @@ func TestParseAdvertise(t *testing.T) {
 		t.Fatalf("detected host=%s port=%d err=%v", host, port, err)
 	}
 }
+
+type failingRestoreExecutor struct {
+	fakeExecutor
+}
+
+func (f *failingRestoreExecutor) RestoreVolume(_ context.Context, _ backend.VolumeSpec, src io.Reader) error {
+	buf := make([]byte, 1)
+	if _, err := src.Read(buf); err != nil {
+		return err
+	}
+	return errors.New("restore rejected")
+}
+
+func TestAgentUploadFailureAndAbandonedStreamDoNotWedgeSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := openTestStore(t)
+	cp, err := NewControlPlane(st, ControlPlaneConfig{Listen: "127.0.0.1:0", Advertise: "127.0.0.1", DataDir: t.TempDir(), Logf: t.Logf})
+	if err != nil {
+		t.Fatalf("control plane: %v", err)
+	}
+	defer cp.Close()
+	go cp.Start(ctx)
+	key, _, err := cp.NewEnrollmentKey(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	cfg, err := EnrollAgent(ctx, key, EnrollOptions{Name: "worker", Address: "127.0.0.1", ProxyListen: "127.0.0.1:18083"})
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	exec := &failingRestoreExecutor{fakeExecutor: fakeExecutor{logs: strings.Repeat("log line\n", 200000)}}
+	agentCtx, stopAgent := context.WithCancel(ctx)
+	defer stopAgent()
+	go RunAgent(agentCtx, cfg, exec, t.Logf)
+	deadline := time.Now().Add(5 * time.Second)
+	for !cp.Hub().Online(cfg.NodeID) {
+		if time.Now().After(deadline) {
+			t.Fatal("agent offline")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	uploadCtx, uploadCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer uploadCancel()
+	err = cp.Hub().Upload(uploadCtx, cfg.NodeID, MethodRestoreVolume, backend.VolumeSpec{ServiceID: "svc_1", Name: "vol"}, bytes.NewReader(bytes.Repeat([]byte("x"), 2*1024*1024)))
+	if err == nil || !strings.Contains(err.Error(), "restore rejected") {
+		t.Fatalf("upload err = %v", err)
+	}
+	rc, err := cp.Hub().CallStream(ctx, cfg.NodeID, MethodLogs, LogRequest{ServiceID: "svc_1"})
+	if err != nil {
+		t.Fatalf("log stream: %v", err)
+	}
+	ignoreErr(rc.Close())
+	callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer callCancel()
+	var stats backend.ResourceStats
+	if err := cp.Hub().Call(callCtx, cfg.NodeID, MethodMetrics, ServiceRequest{ServiceID: "svc_1"}, &stats); err != nil {
+		t.Fatalf("metrics after abandoned stream: %v", err)
+	}
+}

@@ -120,13 +120,21 @@ func runEnroll(args []string) error {
 	}
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		if _, err := exec.LookPath("systemctl"); err == nil {
-			cmd := exec.Command("systemctl", "enable", "--now", "flotilla-agent")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not start flotilla-agent service: %v: %s\n", err, strings.TrimSpace(string(out)))
-				ignoreWrite(fmt.Fprintln(os.Stdout, "start it manually with: systemctl enable --now flotilla-agent"))
+			enableCmd := exec.Command("systemctl", "enable", "flotilla-agent")
+			enableOut, enableErr := enableCmd.CombinedOutput()
+			restartCmd := exec.Command("systemctl", "restart", "flotilla-agent")
+			restartOut, restartErr := restartCmd.CombinedOutput()
+			if enableErr != nil || restartErr != nil {
+				if enableErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not enable flotilla-agent service: %v: %s\n", enableErr, strings.TrimSpace(string(enableOut)))
+				}
+				if restartErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not restart flotilla-agent service: %v: %s\n", restartErr, strings.TrimSpace(string(restartOut)))
+				}
+				ignoreWrite(fmt.Fprintln(os.Stdout, "start or restart it manually with: systemctl restart flotilla-agent"))
 				return nil
 			}
-			ignoreWrite(fmt.Fprintln(os.Stdout, "flotilla-agent service enabled and started"))
+			ignoreWrite(fmt.Fprintln(os.Stdout, "flotilla-agent service enabled and restarted"))
 			return nil
 		}
 	}
@@ -157,6 +165,9 @@ func runAgent(args []string) error {
 	cfg, err := fleet.LoadAgentConfig(cfgPath)
 	if err != nil {
 		return err
+	}
+	if override := strings.TrimSpace(os.Getenv("FLOTILLA_AGENT_PROXY_LISTEN")); override != "" {
+		cfg.ProxyListen = override
 	}
 	logger := log.New(os.Stdout, "flotilla-agent ", log.LstdFlags|log.Lmsgprefix)
 	logf := func(f string, a ...any) { logger.Printf(f, a...) }

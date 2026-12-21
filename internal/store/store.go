@@ -45,6 +45,9 @@ type Store interface {
 	GetNode(ctx context.Context, id NodeID) (*Node, error)
 	ListNodes(ctx context.Context) ([]*Node, error)
 	UpdateNode(ctx context.Context, n *Node) error
+	SetNodeOnline(ctx context.Context, id NodeID, address string, proxyPort int, agentVersion, osName, arch string, lastSeen time.Time) error
+	SetNodeOffline(ctx context.Context, id NodeID) error
+	UpdateNodeSettings(ctx context.Context, id NodeID, draining bool, connectionHint string) error
 	DeleteNode(ctx context.Context, id NodeID) error
 	CreateNodeEnrollmentKey(ctx context.Context, k *NodeEnrollmentKey) error
 	ConsumeNodeEnrollmentKey(ctx context.Context, tokenHash string, now time.Time) (*NodeEnrollmentKey, error)

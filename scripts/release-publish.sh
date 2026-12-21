@@ -54,29 +54,27 @@ create_release() {
 }
 
 if [ "$MODE" = "draft" ]; then
+  if [ "$exists" -eq 1 ] && [ "$is_draft" != "true" ]; then
+    echo "release-publish: $VERSION already published; leaving assets unchanged"
+    exit 0
+  fi
   if [ "$exists" -eq 0 ]; then
     create_release draft
-  elif [ "$is_draft" != "true" ]; then
-    echo "release-publish: $VERSION already published; refreshing draftable assets" >&2
   fi
   upload_assets
   echo "release-publish: $VERSION (draft)"
   exit 0
 fi
 
-if [ "$exists" -eq 0 ]; then
-  create_release publish
-  upload_assets
-  echo "release-publish: $VERSION"
-  exit 0
-fi
-
-upload_assets
-if [ "$is_draft" != "true" ]; then
+if [ "$exists" -eq 1 ] && [ "$is_draft" != "true" ]; then
   echo "release-publish: $VERSION already published"
   exit 0
 fi
 
+if [ "$exists" -eq 0 ]; then
+  create_release draft
+fi
+upload_assets
 edit_args=(release edit "$VERSION" --draft=false)
 if [ "$prerelease" = "true" ]; then
   edit_args+=(--prerelease=true)

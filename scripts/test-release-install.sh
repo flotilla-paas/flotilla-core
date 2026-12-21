@@ -58,6 +58,29 @@ if [ ! -x "$PREFIX/share/flotilla/deploy/uninstall.sh" ]; then
   echo "error: installed uninstall script missing" >&2
   exit 1
 fi
+if [ ! -f "$PREFIX/share/flotilla/deploy/install-agent.sh" ] || [ ! -f "$PREFIX/share/flotilla/deploy/install.sh" ]; then
+  echo "error: installed installer scripts missing" >&2
+  exit 1
+fi
+DEB_VERSION="$(printf '%s' "${VERSION#v}" | tr '-' '~')"
+DEB="$OUT/flotilla-agent_${DEB_VERSION}_amd64.deb"
+if [ ! -f "$DEB" ]; then
+  echo "error: agent deb package missing: $DEB" >&2
+  exit 1
+fi
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb -I "$DEB" >/dev/null
+  mkdir -p "$TMP/deb-extract"
+  dpkg-deb -x "$DEB" "$TMP/deb-extract"
+  if [ ! -x "$TMP/deb-extract/usr/bin/flotilla-agent" ] || [ ! -f "$TMP/deb-extract/lib/systemd/system/flotilla-agent.service" ]; then
+    echo "error: agent deb package contents missing" >&2
+    exit 1
+  fi
+  if [ "$(stat -c %a "$TMP/deb-extract/etc/flotilla-agent")" != "700" ]; then
+    echo "error: agent deb config directory mode is not 0700" >&2
+    exit 1
+  fi
+fi
 grep -Fq "$VERSION" <<< "$("$PREFIX/bin/flotillad" version)"
 grep -Fq "$VERSION" <<< "$("$PREFIX/bin/flotilla" version)"
 if [ ! -f "$UNITS/flotillad.service" ]; then
@@ -92,7 +115,11 @@ if [ ! -f "$UNITS/flotilla-agent.service" ]; then
   echo "error: agent systemd unit not rendered" >&2
   exit 1
 fi
-grep -Fq "ExecStart=$PREFIX/bin/flotilla-agent run" "$UNITS/flotilla-agent.service"
+grep -Fq "ExecStart=$PREFIX/bin/flotilla-agent run --config $AGENT_CONFIG_DIR/config.json" "$UNITS/flotilla-agent.service"
+if [ ! -x "$PREFIX/share/flotilla-agent/uninstall-agent.sh" ]; then
+  echo "error: agent uninstall script missing" >&2
+  exit 1
+fi
 if [ "$(stat -c %a "$AGENT_CONFIG_DIR")" != "700" ]; then
   echo "error: agent config directory mode is not 0700" >&2
   exit 1
@@ -121,8 +148,23 @@ if FLOTILLA_NO_START=1 ./deploy/install.sh \
 fi
 
 echo "==> missing Docker guidance"
-if PATH="$TMP/no-docker" ./deploy/install.sh --version "$VERSION" --base-url "file://$OUT" --prefix "$TMP/nodocker-prefix" --root "$STATE" --no-systemd >/dev/null 2>&1; then
+NO_DOCKER="$TMP/no-docker"
+mkdir -p "$NO_DOCKER"
+for dir in /bin /usr/bin /usr/local/bin; do
+  [ -d "$dir" ] || continue
+  for file in "$dir"/*; do
+    name="$(basename "$file")"
+    [ "$name" = "docker" ] && continue
+    [ -e "$NO_DOCKER/$name" ] || ln -s "$file" "$NO_DOCKER/$name"
+  done
+done
+NO_DOCKER_OUTPUT=""
+if NO_DOCKER_OUTPUT="$(PATH="$NO_DOCKER" ./deploy/install.sh --version "$VERSION" --base-url "file://$OUT" --prefix "$TMP/nodocker-prefix" --root "$STATE" --no-systemd 2>&1)"; then
   echo "error: installer should fail without Docker" >&2
+  exit 1
+fi
+if ! grep -Fq "Docker is required" <<< "$NO_DOCKER_OUTPUT"; then
+  echo "error: missing-Docker failure did not mention Docker: $NO_DOCKER_OUTPUT" >&2
   exit 1
 fi
 
