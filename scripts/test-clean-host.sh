@@ -298,6 +298,8 @@ sudo /usr/local/bin/flotilla-agent enroll "$ENROLL_KEY" --address 127.0.0.1 --pr
 }
 systemctl is-active --quiet flotilla-agent || fail "flotilla-agent not active after enroll"
 systemctl is-enabled --quiet flotilla-agent || fail "flotilla-agent not enabled after enroll"
+if grep -Fq "$ENROLL_KEY" /home/flotilla/agent-enroll.log; then fail "agent enroll output leaked enrollment key"; fi
+if sudo grep -Fq "$ENROLL_KEY" /var/lib/flotilla/data/flotillad.log; then fail "daemon log leaked enrollment key"; fi
 [ "$(sudo stat -c '%a' /etc/flotilla-agent/config.json)" = "600" ] || fail "agent config mode is not 0600"
 NODE_ID=""
 for _ in $(seq 1 30); do
