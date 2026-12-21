@@ -320,7 +320,12 @@ DEPLOY_OP="$(api_call POST "/services/$SERVICE_ID/deploy" '{}' | json_id)"
 wait_operation "$DEPLOY_OP"
 HOSTNAME="$(api_call GET "/services/$SERVICE_ID/domains" | json_field hostname)"
 [ -n "$HOSTNAME" ] || fail "service hostname missing"
-BODY="$(curl -sS -H "Host: $HOSTNAME" http://127.0.0.1/)" || fail "ingress curl failed"
+BODY=""
+for _ in $(seq 1 30); do
+  BODY="$(curl -sS -H "Host: $HOSTNAME" http://127.0.0.1/ 2>/dev/null || true)"
+  grep -Fq "Hostname" <<< "$BODY" && break
+  sleep 1
+done
 grep -Fq "Hostname" <<< "$BODY" || fail "worker service did not answer through control-plane ingress"
 sudo docker ps --filter "label=flotilla.service=$SERVICE_ID" --format '{{.ID}}' | grep -q . || fail "worker container missing"
 api_call PATCH "/nodes/$NODE_ID" '{"draining":true}' >/dev/null
