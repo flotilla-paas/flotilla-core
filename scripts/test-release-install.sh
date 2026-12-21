@@ -38,6 +38,15 @@ chmod 0600 "$STATE/data/setup-token"
 echo "==> release checksums verify"
 (cd "$OUT" && sha256sum -c checksums.txt >/dev/null)
 
+echo "==> curl HTTPS protocol allowlist works"
+if command -v curl >/dev/null 2>&1; then
+  if curl -fsSL --proto '=https,file' --max-time 2 https://127.0.0.1:1/ -o /dev/null 2>"$TMP/curl.err" || true; then :; fi
+  if grep -q 'Protocol "https" is disabled' "$TMP/curl.err"; then
+    echo "error: curl protocol allowlist disables HTTPS" >&2
+    exit 1
+  fi
+fi
+
 echo "==> clean-prefix install with checksum verification"
 OUTPUT="$(FLOTILLA_NO_START=1 ./deploy/install.sh \
   --version "$VERSION" \

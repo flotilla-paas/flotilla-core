@@ -86,7 +86,7 @@ trap 'rm -rf "$TMPDIR"' EXIT
 fetch() {
   local url="$1" dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https,=file' "$url" -o "$dest"
+    curl -fsSL --proto '=https,file' "$url" -o "$dest"
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O "$dest" "$url"
   else
