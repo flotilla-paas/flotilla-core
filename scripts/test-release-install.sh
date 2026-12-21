@@ -35,6 +35,9 @@ SECRET_MARKER="smoke-secret-marker-value"
 printf '%s' "$SECRET_MARKER" > "$STATE/data/setup-token"
 chmod 0600 "$STATE/data/setup-token"
 
+echo "==> release checksums verify"
+(cd "$OUT" && sha256sum -c checksums.txt >/dev/null)
+
 echo "==> clean-prefix install with checksum verification"
 OUTPUT="$(FLOTILLA_NO_START=1 ./deploy/install.sh \
   --version "$VERSION" \
@@ -62,7 +65,7 @@ if [ ! -f "$PREFIX/share/flotilla/deploy/install-agent.sh" ] || [ ! -f "$PREFIX/
   echo "error: installed installer scripts missing" >&2
   exit 1
 fi
-DEB_VERSION="$(printf '%s' "${VERSION#v}" | tr '-' '~')"
+DEB_VERSION="${VERSION#v}"
 DEB="$OUT/flotilla-agent_${DEB_VERSION}_amd64.deb"
 if [ ! -f "$DEB" ]; then
   echo "error: agent deb package missing: $DEB" >&2
@@ -70,6 +73,15 @@ if [ ! -f "$DEB" ]; then
 fi
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb -I "$DEB" >/dev/null
+  DEB_CONTROL_VERSION="$(dpkg-deb -f "$DEB" Version)"
+  case "$VERSION" in
+    *-*) EXPECTED_CONTROL_VERSION="$(printf '%s' "${VERSION#v}" | tr '-' '~')" ;;
+    *) EXPECTED_CONTROL_VERSION="${VERSION#v}" ;;
+  esac
+  if [ "$DEB_CONTROL_VERSION" != "$EXPECTED_CONTROL_VERSION" ]; then
+    echo "error: deb control version $DEB_CONTROL_VERSION, want $EXPECTED_CONTROL_VERSION" >&2
+    exit 1
+  fi
   mkdir -p "$TMP/deb-extract"
   dpkg-deb -x "$DEB" "$TMP/deb-extract"
   if [ ! -x "$TMP/deb-extract/usr/bin/flotilla-agent" ] || [ ! -f "$TMP/deb-extract/lib/systemd/system/flotilla-agent.service" ]; then

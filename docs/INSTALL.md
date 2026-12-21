@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/flotilla-paas/flotilla-core/<tag>/d
 Or download the per-architecture `.deb` asset from the release and use apt:
 
 ```bash
-curl -fSLO "https://github.com/flotilla-paas/flotilla-core/releases/download/<tag>/flotilla-agent_$(printf '%s' <tag> | sed 's/^v//; s/-/~/g')_amd64.deb"
+curl -fSLO "https://github.com/flotilla-paas/flotilla-core/releases/download/<tag>/flotilla-agent_$(printf '%s' <tag> | sed 's/^v//')_amd64.deb"
 sudo apt install ./flotilla-agent_*_amd64.deb
 ```
 

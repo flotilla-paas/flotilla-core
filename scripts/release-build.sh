@@ -32,7 +32,8 @@ build_agent_deb() {
     exit 1
   fi
   local deb_version="${VERSION#v}"
-  deb_version="$(printf '%s' "$deb_version" | tr '-' '~')"
+  local deb_control_version
+  deb_control_version="$(printf '%s' "$deb_version" | tr '-' '~')"
   local root="$TMP/deb_${arch}"
   rm -rf "$root"
   mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/lib/systemd/system" "$root/etc/flotilla-agent"
@@ -44,7 +45,7 @@ build_agent_deb() {
   chmod 0644 "$root/lib/systemd/system/flotilla-agent.service"
   cat > "$root/DEBIAN/control" <<EOF
 Package: flotilla-agent
-Version: $deb_version
+Version: $deb_control_version
 Section: admin
 Priority: optional
 Architecture: $arch
