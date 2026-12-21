@@ -39,7 +39,7 @@ are loose and not date commitments; details live in
 |---|---|
 | **v0.0.0 (shipped)** | Single-VM control plane API with Docker backend, releases, rolling deploys, secrets, and ingress. |
 | **v1.0 (self-host release)** | Console + CLI, single-admin auth, async operations, push-to-deploy, domains/ACME TLS, persistent volumes/backups, and a self-host `v1.0.0` release. Internal dogfood on one VM; see [`docs/V1-RELEASE-CHECKLIST.md`](./docs/V1-RELEASE-CHECKLIST.md). |
-| **v1.1 (in progress)** | Multi-VM execution: one control plane with outbound mTLS worker agents, automatic placement with optional explicit `node_id`, one-line enrollment, node registry/access hints, and the Console Nodes view. See [`docs/V1.1-MULTI-VM.md`](./docs/V1.1-MULTI-VM.md). First personal deployment target on Proxmox. |
+| **v1.1 (RC: `v1.1.0-rc.3`)** | Multi-VM execution: one control plane with outbound mTLS worker agents, automatic placement with optional explicit `node_id`, one-line enrollment, node registry/access hints, and the Console Nodes view. See [`docs/V1.1-MULTI-VM.md`](./docs/V1.1-MULTI-VM.md) and [`docs/V1.1-RELEASE-CHECKLIST.md`](./docs/V1.1-RELEASE-CHECKLIST.md). First personal deployment target on Proxmox. |
 | **Later** | Commercial launch; portable fleet state, richer observability, additional service types, and incremental subsystem statechart refactors. |
 
 ## Quickstart
